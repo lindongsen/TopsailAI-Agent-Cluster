@@ -66,8 +66,8 @@ server-token. The daemon reads neither, so nothing fails at runtime and the disa
 `key_id.secret` pair". The value in force on every node is a bare 48-hex secret:
 
 ```text
-topsail node.conf AUTH_TOKEN = 2d253501063fa587606214d5b21dfaf4ea666bdafe4dfad1
-gd-dev endpoint node.conf    = 2d253501063fa5876062...
+topsail node.conf AUTH_TOKEN = <48-hex-secret-redacted>
+gd-dev endpoint node.conf    = <48-hex-secret-redacted>
 ```
 
 It matches none of the five `key_id.secret` pairs. `internal/client/api.go:85` refuses exactly this
@@ -92,7 +92,7 @@ That refusal is the only reason the unusable value never reached the CLI. A fres
 ## Why this is pre-existing, not introduced by the rotation
 
 The value before the rotation was also a bare 48-hex secret
-(`551ae42762032de30ccad72d792c804543409697ba0f29ee`, from
+(`<48-hex-secret-redacted>`, from
 `.tmp/acops/backup-20261120T010938/topsail/node.conf`). The rotation preserved the form and changed
 only the secret, so it neither created nor fixed this defect.
 
