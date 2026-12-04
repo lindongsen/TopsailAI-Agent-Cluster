@@ -40,7 +40,7 @@ var fieldHelp = []string{
 // does not print, which is the same defect as documenting none of them.
 var historyFieldHelp = []string{
 	"NO: display row number for this history render; use cd <no> to enter that session. History row numbers are a separate namespace from list row numbers, and a history render replaces the list row numbers, so a number typed after history addresses the history table.",
-	"PROVIDER_STATUS: the provider's own status string for the session, printed as reported and never translated into a cluster state; empty when the provider did not report one. It is provider vocabulary, so it is evidence rather than a cluster lifecycle value.",
+	"STATUS: the provider's own status string for the session, printed as reported and never translated into a cluster state; empty when the provider did not report one. It is provider vocabulary, so it is evidence rather than a cluster lifecycle value.",
 	"SESSION_NAME: session display name as reported by the provider; empty when the provider did not report one.",
 	"SESSION_ID: provider-native session ID; empty when the provider did not report one. The interactive table hides this column because the value is long and opaque, so select a row by its number or name; the standalone history command still prints it.",
 	"PROJECT_WORKSPACE: workspace the session was working on, as reported by the provider; empty when the provider did not report one. It is descriptive report data only and never selects a route, capability, or permission.",

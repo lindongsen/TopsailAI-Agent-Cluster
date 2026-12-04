@@ -19,6 +19,18 @@ func fieldHelpKeysOf(entries []string) []string {
 	return keys
 }
 
+// fieldHelpKeySet returns the same column names as a set, so a caller can compare
+// whole keys instead of searching the joined text. A substring search cannot tell
+// STATUS from SESSION_STATUS, because the shorter name is contained in the longer
+// one, and that difference is exactly what the layout tests must detect.
+func fieldHelpKeySet(entries []string) map[string]bool {
+	keys := make(map[string]bool, len(entries))
+	for _, key := range fieldHelpKeysOf(entries) {
+		keys[key] = true
+	}
+	return keys
+}
+
 // tableLayouts pairs each table with the columns it prints and the field list that
 // documents them. Every table is listed here, so the coverage rule below applies to
 // all of them rather than only to the session table.
@@ -190,25 +202,33 @@ func TestTableFieldHelpNamesEveryTableCommand(t *testing.T) {
 // sharing one list. A history row has no generation and no data-status stamp, so
 // lending it the session list would document columns it never prints, and lending
 // the session table the history list would drop the columns it does print.
+//
+// The comparison is by whole key, never by substring. The history status column is
+// documented as STATUS, and SESSION_STATUS is a session column, so a substring test
+// would find "STATUS:" inside "SESSION_STATUS:" and report a shared column that does
+// not exist. Comparing the parsed key names is the only form that distinguishes the
+// two columns.
 func TestTableFieldHelpSelectsTheLayoutThatMatchesTheTable(t *testing.T) {
 	session := strings.Join(tableFieldHelp("list"), "\n")
 	history := strings.Join(tableFieldHelp("history"), "\n")
 	if session == history {
 		t.Fatal("the session and history tables share one field list")
 	}
-	for _, want := range []string{"DATA_STATUS:", "DRIVER:", "MESSAGES:"} {
-		if !strings.Contains(session, want) {
+	sessionKeys := fieldHelpKeySet(tableFieldHelp("list"))
+	historyKeys := fieldHelpKeySet(tableFieldHelp("history"))
+	for _, want := range []string{"DATA_STATUS", "DRIVER", "MESSAGES"} {
+		if !sessionKeys[want] {
 			t.Errorf("session field list is missing %q", want)
 		}
-		if strings.Contains(history, want) {
+		if historyKeys[want] {
 			t.Errorf("history field list documents %q, a column history never prints", want)
 		}
 	}
-	for _, want := range []string{"LIVE:", "RESUMABLE:", "PROVIDER_STATUS:"} {
-		if !strings.Contains(history, want) {
+	for _, want := range []string{"LIVE", "RESUMABLE", "STATUS"} {
+		if !historyKeys[want] {
 			t.Errorf("history field list is missing %q", want)
 		}
-		if strings.Contains(session, want) {
+		if sessionKeys[want] {
 			t.Errorf("session field list documents %q, a column the session table never prints", want)
 		}
 	}
@@ -230,7 +250,10 @@ func TestHistoryHelpPrintsItsFields(t *testing.T) {
 		if !strings.Contains(out, "Fields:") {
 			t.Fatalf("%s help history has no Fields section: %q", name, out)
 		}
-		for _, want := range []string{"LIVE:", "RESUMABLE:", "PROVIDER_STATUS:"} {
+		// The status entry is matched with its leading indent, because a bare
+		// "STATUS:" is also contained in "SESSION_STATUS:" and would pass even if
+		// the history list documented the wrong column.
+		for _, want := range []string{"LIVE:", "RESUMABLE:", "  STATUS:"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("%s help history is missing %q", name, want)
 			}

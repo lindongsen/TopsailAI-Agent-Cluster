@@ -181,9 +181,16 @@ func assignHistoryRowNumbers(rows []HistoryViewRow) {
 // name without its _ms suffix, uppercased. A human label therefore never ends in
 // _ms, because that suffix promises a millisecond count and a rendered date and
 // clock time is not one.
+//
+// STATUS is the one header that does not follow that rule, and the exception is
+// deliberate. The wire field is provider_status, but the operator reads a status
+// column, and the provider qualifier is already carried by the field help and by
+// the fact that this whole table is a provider history read. The column key stays
+// provider_status, so the JSON document and the cell lookup are unchanged: only
+// the printed label is shorter.
 var historyColumns = []tableColumn{
 	{key: columnNo, header: "NO", cap: 4},
-	{key: "provider_status", header: "PROVIDER_STATUS", cap: 16},
+	{key: "provider_status", header: "STATUS", cap: 16},
 	{key: columnName, header: "SESSION_NAME", cap: 64, wide: true},
 	{key: columnID, header: "SESSION_ID", cap: 36},
 	{key: columnWorkspace, header: "PROJECT_WORKSPACE", cap: workspaceColumnCap, grow: true, leftClip: true},

@@ -76,10 +76,16 @@ func TestInteractiveHistoryRendersTableAndBindsRowNumbers(t *testing.T) {
 	if diagnostics != "" {
 		t.Fatalf("unexpected diagnostics: %q", diagnostics)
 	}
-	for _, want := range []string{"PROVIDER_STATUS", "LIVE", "RESUMABLE", "live work", "past work"} {
+	for _, want := range []string{"STATUS", "LIVE", "RESUMABLE", "live work", "past work"} {
 		if !strings.Contains(output, want) {
 			t.Fatalf("history table missing %q: %q", want, output)
 		}
+	}
+	// The status column is labelled STATUS, not PROVIDER_STATUS. The old label is
+	// asserted absent because it is the only evidence that the rename reached the
+	// rendered header rather than only the column definition.
+	if strings.Contains(output, "PROVIDER_STATUS") {
+		t.Fatalf("history table still prints the old PROVIDER_STATUS header: %q", output)
 	}
 	// The interactive history table prints SESSION_ID, because the provider
 	// session ID is the only selector that survives a refresh of the bounded
@@ -106,7 +112,7 @@ func TestInteractiveHistoryEndpointScopeUsesCurrentEndpoint(t *testing.T) {
 	if diagnostics != "" {
 		t.Fatalf("unexpected diagnostics: %q", diagnostics)
 	}
-	if !strings.Contains(output, "PROVIDER_STATUS") {
+	if !strings.Contains(output, "STATUS") {
 		t.Fatalf("history table not rendered: %q", output)
 	}
 	if len(stub.historyCalls) != 1 || stub.historyCalls[0] != "endpoint-1" {
