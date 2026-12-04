@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://topsailai.dev/agent-cluster/provider-cli/v1/session-detail-result.schema.json",
+  "title": "session-detail-result query_result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "provider_session_id",
+    "observed_at_ms"
+  ],
+  "properties": {
+    "provider_session_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^\\S(?:.*\\S)?$"
+    },
+    "provider_metadata": {
+      "type": "string",
+      "maxLength": 1048576
+    },
+    "provider_runtime": {
+      "type": "string",
+      "maxLength": 1048576
+    },
+    "observed_at_ms": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "description": "Validated after correlation with the v1 query in the common request envelope. provider_metadata and provider_runtime are seams: opaque provider documents whose shape the contract never models, so a second provider may report entirely different documents without a schema change. Both are optional, because a provider that reports neither is honest about it and the surface renders the absence as not reported. The contract bounds their size only, and a document that exceeds the bound is rejected rather than truncated."
+}

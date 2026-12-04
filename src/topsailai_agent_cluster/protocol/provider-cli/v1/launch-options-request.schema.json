@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://topsailai.dev/agent-cluster/provider-cli/v1/launch-options-request.schema.json",
+  "title": "launch-options-request payload",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [],
+  "properties": {},
+  "maxProperties": 0
+}

@@ -1,0 +1,72 @@
+---
+maintainer: AI
+status: active
+---
+
+# Product Requirements
+
+## Original request
+
+Make Agent Cluster channel failures recover promptly and visibly. A blocked network write must not leave a healthy process looking dead for an extended period. Both timeout handling and slow-write logging are required.
+
+## Approved requirement
+
+Agent Cluster must bound channel writes, report slow and failed writes without exposing payloads or credentials, and recover by replacing only the affected connection. A cancelled operator request must not destroy a healthy shared Endpoint connection. A channel handshake must also have a bounded total attempt time.
+
+## Goals
+
+- Fail a blocked channel write before either side's normal 30-second liveness window expires.
+- Preserve availability of unrelated Endpoint connections.
+- Make slow and failed writes diagnosable from logs.
+- Bound incomplete handshakes and release every candidate resource they own.
+- Preserve existing command journal, fencing, deduplication, reconnect, and uncertainty semantics.
+
+## Non-goals
+
+- Changing provider execution deadlines or Provider CLI process management.
+- Changing SQLite write-liveness behavior.
+- Adding automatic transport retries for mutating commands.
+- Adding cross-Endpoint communication or active-active Server routing.
+- Restarting containers that also host Agents.
+
+## Roles and user stories
+
+- As an operator, I want a blocked Endpoint connection to recover promptly so that a live process does not remain falsely offline.
+- As an operator, I want logs to identify slow and failed channel writes so that I can distinguish transport delay from process failure.
+- As an operator, I want one bad Endpoint connection to remain isolated so that other Endpoints continue working.
+- As an API caller, I want cancelling my own request to stop my wait without breaking the shared Endpoint channel for other callers.
+
+## Volume index
+
+| Volume ID | Scope | Status | Owning module |
+|---|---|---|---|
+| `PRD-M01` | Bounded and observable bidirectional channel writes and handshakes | active | `internal/channel` |
+
+## Priority
+
+`PRD-M01` is high priority because the defect has already produced an extended false-offline incident and can prompt an unnecessary process or container restart.
+
+## Global acceptance criteria
+
+- A blocked established-connection write fails within the configured write timeout, which is positive and shorter than the liveness window it protects.
+- The failed write retires only the exact affected peer; a replacement peer and unrelated peers remain active.
+- No mutating frame is automatically replayed after uncertain delivery.
+- A successful write crossing the slow-write threshold emits one warning with direction, Endpoint identity, generation, frame type, elapsed time, and threshold, but no payload or credential.
+- A write failure emits a diagnostic and causes the affected connection to be retired through the existing authoritative cleanup path.
+- Cancelling one operator request does not close an otherwise healthy shared Endpoint connection.
+- Endpoint-initiated and Server-initiated handshakes each have one bounded total attempt time and leave no routable peer or worker after failure.
+- Service shutdown cancels in-progress channel work promptly rather than waiting for the full normal timeout.
+- Component and integration verification runs through documented Makefile targets.
+- Deployment replaces Endpoint or Server processes only as required and never restarts a container that shares an Agent lifecycle boundary.
+
+## Assumptions and constraints
+
+- The normal liveness window is 30 seconds; the default write timeout is 10 seconds and the default slow-write threshold is 2 seconds.
+- Writes to one WebSocket connection are serialized, while different Endpoint connections are independent.
+- A transport timeout can make delivery uncertain and therefore cannot authorize an automatic command retry.
+- The project is under maintenance; each logical unit requires reviewed evidence before commit and rollout.
+
+## Open questions
+
+- Whether one channel-wide environment variable should replace the current Endpoint-worded variable is decided in the engineering contract and compatibility review before implementation.
+- Whether handshake timeout should reuse the channel write timeout or have a separate setting is decided from the complete handshake budget, not from one write call.

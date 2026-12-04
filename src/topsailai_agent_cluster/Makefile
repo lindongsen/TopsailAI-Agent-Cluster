@@ -1,0 +1,717 @@
+# Author: DawsonLin
+# Purpose: Build, verify, package and operate the Agent Cluster locally.
+#
+# Production binaries are written to bin/ because scripts/start-local-cluster.sh
+# loads them from there. The test-hooks variant stays in .tmp/artifacts/ so that
+# building instrumented binaries never overwrites the ones a running cluster uses.
+#
+# Debian packages are built into DEB_DIR and are the deployment artifact: a node
+# is provisioned with `dpkg -i` instead of copying a bundle directory. The package
+# carries the same payload as a bundle (controller, role binary, configuration and
+# TLS material), laid out according to Debian policy.
+#
+# DEB_DIR and DEB_BUILD_DIR are overridable so a release build can write the
+# artifacts outside the source tree, for example into a mounted volume or a CI
+# artifact directory. Both default to .tmp/, which is ignored by git. Override
+# them on the command line or through the environment:
+#
+#   make deb DEB_DIR=/srv/artifacts/deb
+#   DEB_DIR=/srv/artifacts/deb make deb
+#
+# The staging tree is kept separate from the output directory on purpose: a
+# staging tree inside the output directory would be swept by `deb-clean` and
+# would also be picked up by a `dpkg -i *.deb` glob if it ever held a package.
+
+SHELL := /bin/bash
+
+BIN_DIR := bin
+TESTHOOKS_DIR := .tmp/artifacts
+CONFORMANCE_DIR := .tmp/provider-conformance
+TOPSAILAI_CONFORMANCE_DIR := .tmp/provider-topsailai-conformance
+DEB_DIR ?= .tmp/deb
+DEB_BUILD_DIR ?= .tmp/deb/build
+LAUNCHER := scripts/start-local-cluster.sh
+DEB_BUILDER := scripts/make-deb.sh
+# Container image for the server. The tag defaults to the commit the image was
+# built from, so an image always identifies its source; `latest` is added as a
+# convenience alias for the same build.
+#
+# The build uses the host network because this host's containers have no outbound
+# route: the default bridge resolves nothing and even a direct IP connection
+# times out, so `go mod download` cannot reach a module proxy. The host network
+# borrows the host's resolver and route, which is the only path that works here.
+IMAGE_REPO := agent-cluster-server
+IMAGE_TAG := $(shell git rev-parse --short HEAD)
+IMAGE_DOCKERFILE := docker/Dockerfile
+IMAGE_NETWORK := host
+IMAGE_NAME := $(IMAGE_REPO):$(IMAGE_TAG)
+
+# Runtime wiring for `make image-run`. The container publishes both ports on the
+# host so endpoints reach it through a bridge gateway address instead of the
+# container IP, which changes on every recreate. TLS material and the SQLite
+# database are mounted from /opt/agent-cluster, the same real directories the
+# packaged node uses, and each mount point is the same path inside the container.
+# A host path that differs from the container path makes an operator translate
+# between two names for one file, so the image and a package would disagree about
+# where state lives even while pointing at the same bytes.
+IMAGE_CONTAINER := agent-cluster-server
+IMAGE_NET := bind9-net
+IMAGE_API_PORT := 53680
+IMAGE_CHANNEL_PORT := 53943
+IMAGE_CERTS_DIR := /opt/agent-cluster/certs
+# Absolute path on purpose: the container state directory must be a real
+# directory on a filesystem with free space. /opt/agent-cluster/data is now a real
+# directory, so it is the single state location for both the packaged node and the
+# container.
+IMAGE_DATA_DIR := /opt/agent-cluster/data
+IMAGE_TOKEN := $(shell sed -n 's/^AUTH_TOKEN=//p' /opt/agent-cluster/conf/server/node.conf 2>/dev/null | head -1)
+
+SERVER_PKG := ./src/main/agent-cluster-server
+ENDPOINT_PKG := ./src/main/agent-cluster-endpoint
+CLI_PKG := ./src/main/agent-cluster-cli
+
+# Test package groups, one per component. They are explicit lists rather than
+# directory patterns because package ownership is not the same as directory
+# nesting: internal/channel is shared by Server and Endpoint, so it belongs to
+# common and must not be verified twice, while internal/adapter is Endpoint-only
+# even though it sits beside shared packages. A new package therefore has to be
+# assigned to a group deliberately instead of being picked up by accident.
+#
+# common: packages both roles depend on, plus the module root.
+COMMON_TEST_PKGS := ./internal ./internal/protocol ./internal/providercli \
+                    ./internal/providerconformance ./internal/config ./internal/logging ./internal/security \
+                    ./internal/channel ./internal/version
+# server: the Server service, its storage and its command entry point.
+SERVER_TEST_PKGS := ./internal/server ./internal/storage/server \
+                    ./src/main/agent-cluster-server
+# endpoint: the Endpoint service, its adapters, its storage and its entry point.
+ENDPOINT_TEST_PKGS := ./internal/adapter ./internal/adapter/genericcli \
+                      ./internal/commandexec \
+                      ./internal/endpoint ./internal/storage/endpoint \
+                      ./src/main/agent-cluster-endpoint
+# cli: the operator client, the TUI and the CLI entry point.
+CLI_TEST_PKGS := ./internal/client ./internal/tui ./src/main/agent-cluster-cli
+
+# Site values baked into a config package. The binary packages carry no site
+# data, so a real deployment overrides these only when building the config
+# package for one site:
+#
+#   make deb-config-endpoint DEB_SITE=ai-dev DEB_CONFIG=conf/site/node.conf \
+#        DEB_CERT=... DEB_KEY=... DEB_CA=...
+#
+# The defaults build a config package from the example configuration and the
+# development certificates, which is enough to exercise the packaging path
+# locally. DEB_SITE has no default because a config package name must name its
+# site; the builder refuses a config build without it.
+DEB_VERSION :=
+DEB_REVISION := 1
+DEB_ARCH :=
+DEB_CONFIG :=
+DEB_CERT :=
+DEB_KEY :=
+DEB_CA :=
+DEB_ADAPTERS :=
+# Provider type the optional Provider CLI package is built for. A Provider CLI is
+# a standalone executable the Endpoint invokes, so its package is built on demand
+# rather than as part of `deb`: an Endpoint deployment must not depend on any
+# specific Provider, and a site that runs a different Provider must not receive
+# this one by accident.
+DEB_PROVIDER_TYPE ?= topsailai
+# Site identifier that suffixes a config package name. Two sites build config
+# packages with identical names and versions but different contents, so without
+# this suffix dpkg cannot tell them apart and accepts the wrong one silently.
+DEB_SITE :=
+
+# Passes one optional builder argument only when the variable is non-empty, so an
+# unset variable never becomes an empty positional value.
+deb_arg = $(if $(strip $(2)),$(1) $(2))
+
+# Argument groups shared by the package targets. Keeping them in variables makes
+# each recipe a single line, so the echoed command never shows dangling
+# continuations for arguments that were not supplied.
+DEB_COMMON_ARGS = $(call deb_arg,--version,$(DEB_VERSION)) \
+                  $(call deb_arg,--revision,$(DEB_REVISION)) \
+                  $(call deb_arg,--arch,$(DEB_ARCH))
+DEB_SITE_ARGS = $(call deb_arg,--site,$(DEB_SITE)) \
+                $(call deb_arg,--config,$(DEB_CONFIG)) \
+                $(call deb_arg,--cert,$(DEB_CERT)) \
+                $(call deb_arg,--key,$(DEB_KEY)) \
+                $(call deb_arg,--ca,$(DEB_CA))
+
+.DEFAULT_GOAL := build
+
+.PHONY: help build build-testhooks vet fmt fmt-check \
+        test test-all test-unit test-unit-common test-unit-server \
+        test-unit-endpoint test-unit-cli test-provider-schema test-conformance \
+        test-provider-topsailai test-provider-topsailai-conformance \
+        test-bdd test-integration test-packaging test-harness test-live-smoke \
+        test-live-smoke-bearer test-live-smoke-hmac test-live-smoke-hmac-no-grant \
+        test-live-smoke-modes \
+        test-clean \
+        bdd integration \
+        deb deb-node deb-server deb-endpoint deb-config-server deb-config-endpoint deb-provider \
+        deb-inspect deb-clean \
+        image image-build image-run image-stop image-inspect image-clean \
+        server-start server-stop server-restart server-status \
+        endpoint-start endpoint-stop endpoint-restart endpoint-status \
+        cluster-start cluster-stop cluster-restart cluster-status
+
+help:
+	@echo "Usage: make <target>"
+	@echo ""
+	@echo "Build"
+	@echo "  build             build server, endpoint and cli into $(BIN_DIR)/"
+	@echo "  build-testhooks   build test-hook binaries into $(TESTHOOKS_DIR)/"
+	@echo ""
+	@echo "Verify"
+	@echo "  vet               run go vet over all packages"
+	@echo "  fmt               format every tracked Go file in place"
+	@echo "  fmt-check         fail when any tracked Go file is not gofmt-clean"
+	@echo ""
+	@echo "  Test by kind"
+	@echo "  test              run every untagged test (unit, harness, packaging, bdd)"
+	@echo "  test-all          run every test kind, including the tagged integration suite"
+	@echo "  test-unit         run the unit tests of every component"
+	@echo "  test-provider-schema run the Provider CLI DTO and JSON Schema contract tests"
+	@echo "  test-conformance   build and verify the independent Mock Provider executable"
+	@echo "  test-provider-topsailai test the independent TopsailAI Provider module"
+	@echo "  test-provider-topsailai-conformance drive the real TopsailAI Provider executable through the conformance suite"
+	@echo "  test-bdd          run the BDD feature suite"
+	@echo "  test-integration  run the integration suite with test hooks"
+	@echo "  test-packaging    run the Debian packaging tests"
+	@echo "  test-harness      run the test-harness self-tests"
+	@echo "  test-clean        remove the test build cache and leftover scenario roots"
+	@echo "  test-live-smoke   run the bounded live smoke: real Server, Endpoint and"
+	@echo "                    Provider CLI, one asserted CLI answer, exact-PID stop"
+	@echo ""
+	@echo "  Test by component (unit tests)"
+	@echo "  test-unit-common  run the shared packages: protocol, provider CLI, config,"
+	@echo "                    logging, security, channel and the module root"
+	@echo "  test-unit-server  run the Server service, storage and entry point"
+	@echo "  test-unit-endpoint run the Endpoint service, adapters, storage and entry point"
+	@echo "  test-unit-cli     run the operator client, TUI and CLI entry point"
+	@echo ""
+	@echo "  bdd, integration  aliases kept for the older target names"
+	@echo ""
+	@echo "Package (Debian)"
+	@echo "  deb               build every package into $(DEB_DIR)/"
+	@echo "  deb-node          build the controller package only"
+	@echo "  deb-server        build the server binary package only"
+	@echo "  deb-endpoint      build the endpoint binary package only"
+	@echo "  deb-config-server build the server site configuration package only"
+	@echo "  deb-config-endpoint build the endpoint site configuration package only"
+	@echo "  deb-provider      build the optional Provider CLI package only"
+	@echo "                    (DEB_PROVIDER_TYPE, default $(DEB_PROVIDER_TYPE))"
+	@echo "  deb-inspect       list the packages and their control fields"
+	@echo "  deb-clean         remove the package output and staging trees"
+	@echo ""
+	@echo "  Site values: DEB_VERSION DEB_REVISION DEB_ARCH DEB_CONFIG DEB_CERT"
+	@echo "               DEB_KEY DEB_CA DEB_ADAPTERS"
+	@echo "  Config package: DEB_SITE is required and suffixes the package name,"
+	@echo "                  so two sites produce distinguishable artifacts"
+	@echo "  Output paths: DEB_DIR (default $(DEB_DIR))"
+	@echo "                DEB_BUILD_DIR (default $(DEB_BUILD_DIR))"
+	@echo "                override either to write outside the source tree,"
+	@echo "                e.g. make deb DEB_DIR=/srv/artifacts/deb"
+	@echo ""
+	@echo "Container image (server)"
+	@echo "  image             build the server image as $(IMAGE_NAME)"
+	@echo "  image-build       build the image only"
+	@echo "  image-run         run the image on $(IMAGE_NET) with published ports"
+	@echo "  image-stop        stop and remove the running container"
+	@echo "  image-inspect     report the image id, size and health"
+	@echo "  image-clean       remove the image built from this commit"
+	@echo ""
+	@echo "  Overrides: IMAGE_TAG IMAGE_NET IMAGE_API_PORT IMAGE_CHANNEL_PORT"
+	@echo "             IMAGE_CERTS_DIR IMAGE_DATA_DIR IMAGE_TOKEN"
+	@echo ""
+	@echo "Cluster lifecycle (both roles)"
+	@echo "  cluster-start     start server then endpoint"
+	@echo "  cluster-stop      stop endpoint then server"
+	@echo "  cluster-restart   restart both roles"
+	@echo "  cluster-status    report both roles"
+	@echo ""
+	@echo "Server lifecycle"
+	@echo "  server-start      start the server only"
+	@echo "  server-stop       stop the server only"
+	@echo "  server-restart    restart the server only"
+	@echo "  server-status     report the server only"
+	@echo ""
+	@echo "Endpoint lifecycle"
+	@echo "  endpoint-start    start the endpoint only"
+	@echo "  endpoint-stop     stop the endpoint only"
+	@echo "  endpoint-restart  restart the endpoint only"
+	@echo "  endpoint-status   report the endpoint only"
+# The version identity is injected rather than compiled in, so a binary can state
+# which release it came from. VERSION is overridable because a release build pins
+# one value for every artifact; the defaults describe a local build honestly
+# instead of claiming a release that was never made.
+#
+# The commit is resolved once per make invocation rather than per binary, so the
+# three binaries of one build cannot disagree about their source revision.
+VERSION ?= 0.0.0-unpackaged
+COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
+BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+VERSION_LDFLAGS := -X topsailai_agent_cluster/internal/version.Version=$(VERSION) \
+	-X topsailai_agent_cluster/internal/version.Commit=$(COMMIT) \
+	-X topsailai_agent_cluster/internal/version.BuildTime=$(BUILD_TIME)
+
+build:
+	@mkdir -p $(BIN_DIR)
+	go build -ldflags "$(VERSION_LDFLAGS)" -o $(BIN_DIR)/agent-cluster-server $(SERVER_PKG)
+	go build -ldflags "$(VERSION_LDFLAGS)" -o $(BIN_DIR)/agent-cluster-endpoint $(ENDPOINT_PKG)
+	go build -ldflags "$(VERSION_LDFLAGS)" -o $(BIN_DIR)/agent-cluster-cli $(CLI_PKG)
+
+build-testhooks:
+	@mkdir -p $(TESTHOOKS_DIR)
+	go build -tags=testhooks -o $(TESTHOOKS_DIR)/agent-cluster-server $(SERVER_PKG)
+	go build -tags=testhooks -o $(TESTHOOKS_DIR)/agent-cluster-endpoint $(ENDPOINT_PKG)
+	go build -tags=testhooks -o $(TESTHOOKS_DIR)/agent-cluster-cli $(CLI_PKG)
+
+vet:
+	go vet ./...
+
+# Unit tests are grouped by component so a failure names the component that owns
+# it, and so one component can be verified without paying for the others. The
+# groups are the explicit package lists above, not a directory pattern:
+# internal/channel is shared by Server and Endpoint, so it is verified once with
+# common instead of twice, and a new package has to be assigned deliberately.
+test-unit: test-unit-common test-unit-server test-unit-endpoint test-unit-cli
+
+test-unit-common:
+	@mkdir -p "$(TEST_TMP_DIR)"
+	TMPDIR="$(TEST_TMP_DIR)" go test -count=1 $(COMMON_TEST_PKGS)
+
+test-unit-server:
+	@mkdir -p "$(TEST_TMP_DIR)"
+	TMPDIR="$(TEST_TMP_DIR)" go test -count=1 $(SERVER_TEST_PKGS)
+
+test-unit-endpoint:
+	@mkdir -p "$(TEST_TMP_DIR)"
+	TMPDIR="$(TEST_TMP_DIR)" go test -count=1 $(ENDPOINT_TEST_PKGS)
+
+test-unit-cli:
+	@mkdir -p "$(TEST_TMP_DIR)"
+	TMPDIR="$(TEST_TMP_DIR)" go test -count=1 $(CLI_TEST_PKGS)
+
+# Provider CLI contract tests validate the strict Go DTO boundary and the
+# language-neutral JSON Schema inventory together. This target stays separate so
+# Provider implementations can run the seam contract without the whole project.
+test-provider-schema:
+	go test -count=1 ./internal/providercli
+
+# Executable conformance builds the independent Mock Provider module and drives
+# it only through the Provider CLI process boundary. All generated binaries, Go
+# cache data and compiler temporary files stay under .tmp/.
+test-conformance:
+	mkdir -p $(CONFORMANCE_DIR)/bin $(CONFORMANCE_DIR)/go-cache $(CONFORMANCE_DIR)/go-tmp
+	cd providers/mock && GOCACHE=$(abspath $(CONFORMANCE_DIR)/go-cache) GOTMPDIR=$(abspath $(CONFORMANCE_DIR)/go-tmp) go build -o $(abspath $(CONFORMANCE_DIR)/bin/agent-cluster-provider-mock) ./src
+	AGENT_CLUSTER_MOCK_EXECUTABLE=$(abspath $(CONFORMANCE_DIR)/bin/agent-cluster-provider-mock) \
+	AGENT_CLUSTER_PROVIDER_SESSION_ID=session:stable \
+	GOCACHE=$(abspath $(CONFORMANCE_DIR)/go-cache) GOTMPDIR=$(abspath $(CONFORMANCE_DIR)/go-tmp) go test -count=1 ./internal/providerconformance
+
+# The independent TopsailAI Provider module is tested outside the root Go module.
+# Its compiler cache and temporary files remain under .tmp/.
+test-provider-topsailai:
+	mkdir -p .tmp/provider-topsailai/go-cache .tmp/provider-topsailai/go-tmp
+	cd providers/topsailai && TMPDIR=$(abspath .tmp/provider-topsailai) GOCACHE=$(abspath .tmp/provider-topsailai/go-cache) GOTMPDIR=$(abspath .tmp/provider-topsailai/go-tmp) go test -count=1 ./...
+
+# The TopsailAI Provider is a separate executable, so the provider-neutral
+# conformance suite is driven against its real binary instead of the Mock. The
+# business CLI behind it is a conformance fixture owned by the Provider
+# workspace, because the suite must not require a real TopsailAI installation.
+# The fixture lives in that workspace so the Provider's own dependency stand-in
+# is versioned, built and tested together with the Provider it stands in for.
+# Every generated binary, cache entry and compiler temporary file stays under
+# .tmp/.
+test-provider-topsailai-conformance:
+	mkdir -p $(TOPSAILAI_CONFORMANCE_DIR)/bin $(TOPSAILAI_CONFORMANCE_DIR)/go-cache $(TOPSAILAI_CONFORMANCE_DIR)/go-tmp
+	cd providers/topsailai && GOCACHE=$(abspath $(TOPSAILAI_CONFORMANCE_DIR)/go-cache) GOTMPDIR=$(abspath $(TOPSAILAI_CONFORMANCE_DIR)/go-tmp) go build -o $(abspath $(TOPSAILAI_CONFORMANCE_DIR)/bin/topsailai-provider-conformance-fixture) ./tests/fixtures/topsailai_provider_conformance
+	cd providers/topsailai && GOCACHE=$(abspath $(TOPSAILAI_CONFORMANCE_DIR)/go-cache) GOTMPDIR=$(abspath $(TOPSAILAI_CONFORMANCE_DIR)/go-tmp) go build -o $(abspath $(TOPSAILAI_CONFORMANCE_DIR)/bin/agent-cluster-provider-topsailai) ./src
+	AGENT_CLUSTER_PROVIDER_EXECUTABLE=$(abspath $(TOPSAILAI_CONFORMANCE_DIR)/bin/agent-cluster-provider-topsailai) \
+	AGENT_CLUSTER_PROVIDER_ADAPTER_ID=topsailai \
+	AGENT_CLUSTER_PROVIDER_SESSION_ID=fixture-session \
+	AGENT_CLUSTER_PROVIDER_ENVIRONMENT=AGENT_CLUSTER_TOPSAILAI_EXECUTABLE \
+	AGENT_CLUSTER_PROVIDER_TIMEOUT_MS=5000 \
+	AGENT_CLUSTER_TOPSAILAI_EXECUTABLE=$(abspath $(TOPSAILAI_CONFORMANCE_DIR)/bin/topsailai-provider-conformance-fixture) \
+	GOCACHE=$(abspath $(TOPSAILAI_CONFORMANCE_DIR)/go-cache) GOTMPDIR=$(abspath $(TOPSAILAI_CONFORMANCE_DIR)/go-tmp) go test -count=1 ./internal/providerconformance
+
+# The BDD suite is cross-component on purpose: a scenario drives the real Server,
+# Endpoint and CLI together, so splitting it by component would either duplicate
+# scenarios or assert a component in isolation, which the unit groups already do.
+# The feature files are registered in tests/bdd/suite_test.go.
+# The suite drives real Server, Endpoint and CLI processes, and several scenarios
+# wait for a bounded liveness or settlement window to expire before they can
+# assert anything. That makes the whole run exceed Go's 10-minute default, which
+# would kill the suite mid-scenario and report a timeout panic instead of a test
+# result.
+#
+# The suite therefore runs as bounded groups, one `go test` process per group.
+# Go's -timeout is a budget for the whole test binary, so a group only gets its
+# own budget and its own report when it runs in its own process; a t.Run subtest
+# would share the parent's deadline and reproduce the original defect, where one
+# long group decides whether every other group reports at all.
+#
+# The groups are defined in tests/bdd/suite_groups_test.go and split by measured
+# duration, not by topic alone. Measured on 2026-11-18, the whole registry cost
+# 352.9s and two features dominated it: endpoint_server_rehome_receipts at 130.2s
+# and endpoint_server_rehome_fallback at 96.6s. Each of those is its own group so
+# neither can consume another feature's budget.
+#
+# BDD_GROUPS is overridable so a caller can run one group while debugging:
+#   make test-bdd BDD_GROUPS=policy
+BDD_GROUPS ?= rehome-receipts rehome-fallback rehome policy lifecycle surface
+
+# BDD_GROUP_TIMEOUT is the per-group ceiling. It is a ceiling for a hung
+# scenario, not an expected duration: the longest measured group is 130.2s, so a
+# group that reaches this budget has a real problem to investigate.
+BDD_GROUP_TIMEOUT ?= 20m
+
+# BDD_BUILD_DIR keeps the shared test binaries across groups. Without it each
+# group would rebuild the Server, the Endpoint and the provider fixture, which
+# would add the same cost to every group instead of paying it once.
+#
+# It defaults to the same path the harness uses on its own, so a direct
+# `go test ./tests/bdd` and `make test-bdd` share one build location instead of
+# creating two. One concept, one directory.
+BDD_BUILD_DIR ?= $(abspath .tmp/test-build)
+
+# TEST_TMP_DIR bounds the scenario roots that t.TempDir() creates.
+#
+# Go removes a t.TempDir() tree when the test function returns, so a killed,
+# timed-out or interrupted run leaves the whole tree behind. Under the system
+# temporary directory that residue is invisible to `du` on the project tree and
+# accumulates until someone notices the filesystem is full. Pointing TMPDIR at a
+# project-local directory keeps the residue where it can be seen and removed by
+# `make test-clean`.
+TEST_TMP_DIR ?= $(abspath .tmp/test-tmp)
+
+test-bdd:
+	@mkdir -p "$(BDD_BUILD_DIR)" "$(TEST_TMP_DIR)"; \
+	failed=""; \
+	for group in $(BDD_GROUPS); do \
+		echo "=== BDD group: $$group ==="; \
+		if TMPDIR="$(TEST_TMP_DIR)" \
+			AGENT_CLUSTER_TEST_BUILD_DIR="$(BDD_BUILD_DIR)" \
+			AGENT_CLUSTER_BDD_GROUP="$$group" \
+			go test ./tests/bdd -count=1 -v -timeout $(BDD_GROUP_TIMEOUT); then \
+			echo "=== BDD group $$group: PASS ==="; \
+		else \
+			echo "=== BDD group $$group: FAIL ==="; \
+			failed="$$failed $$group"; \
+		fi; \
+	done; \
+	if [ -n "$$failed" ]; then \
+		echo "=== BDD groups failed:$$failed ==="; \
+		exit 1; \
+	fi; \
+	echo "=== all BDD groups passed ==="
+
+# The integration suite is cross-component for the same reason, and it needs the
+# testhooks build tag because it exercises fault injection inside the binaries.
+test-integration:
+	@mkdir -p "$(TEST_TMP_DIR)"
+	TMPDIR="$(TEST_TMP_DIR)" go test -tags='integration testhooks' ./tests/integration -count=1
+
+# The packaging tests live in an untagged package so the default suite below
+# discovers them. This target runs them alone while iterating on the packager.
+test-packaging:
+	@mkdir -p "$(TEST_TMP_DIR)"
+	TMPDIR="$(TEST_TMP_DIR)" go test -count=1 ./tests/packaging
+
+# The bounded live smoke starts the real binaries and asserts one real CLI
+# answer. It is bounded by an explicit startup deadline, run deadline and stop
+# deadline, and it stops every child by its exact PID, so a hung provider can
+# never leave an orphan behind. Artifacts live under .tmp/unit8/live-smoke.
+test-live-smoke:
+	bash tests/manual/live-tmux/bounded_smoke.sh $(abspath .tmp/unit8/live-smoke)
+
+# The Endpoint credential is proven in both modes, because the two modes are two
+# different contracts and one passing says nothing about the other. Bearer is the
+# compatibility form and HMAC is the default, so a regression in either would be
+# invisible to a suite that only ran the other.
+#
+# Each mode gets its own run directory so a failure names the mode that produced
+# it and the artifacts of one run cannot be read as evidence for another.
+#
+# The HMAC pair is a literal test credential, not a secret: it exists only inside
+# this throwaway run directory and is written into the policy file the same run
+# generates. It is deliberately not a realistic value, so it cannot be mistaken for
+# a deployed credential.
+LIVE_SMOKE_HMAC_CREDENTIAL := ops.live-smoke-secret
+
+test-live-smoke-bearer:
+	ENDPOINT_AUTH_MODE=bearer \
+	ENDPOINT_CREDENTIAL=$(LIVE_SMOKE_HMAC_CREDENTIAL) \
+	bash tests/manual/live-tmux/bounded_smoke.sh $(abspath .tmp/unit8/live-smoke-bearer)
+
+test-live-smoke-hmac:
+	ENDPOINT_AUTH_MODE=hmac \
+	ENDPOINT_CREDENTIAL=$(LIVE_SMOKE_HMAC_CREDENTIAL) \
+	bash tests/manual/live-tmux/bounded_smoke.sh $(abspath .tmp/unit8/live-smoke-hmac)
+
+test-live-smoke-hmac-no-grant:
+	ENDPOINT_AUTH_MODE=hmac \
+	ENDPOINT_NO_GRANT=1 \
+	ENDPOINT_CREDENTIAL=$(LIVE_SMOKE_HMAC_CREDENTIAL) \
+	bash tests/manual/live-tmux/bounded_smoke.sh $(abspath .tmp/unit8/live-smoke-hmac-no-grant)
+
+# The aggregate target runs every mode in sequence. It is separate from
+# test-live-smoke so the original single-mode smoke keeps its exact behaviour and
+# its exact run directory.
+test-live-smoke-modes: test-live-smoke-bearer test-live-smoke-hmac test-live-smoke-hmac-no-grant
+
+# tests/harness is test support rather than a component: its tests start real
+# Server, Endpoint and fixture processes, so it is verified on its own instead of
+# being folded into a component group.
+test-harness:
+	@mkdir -p "$(TEST_TMP_DIR)"
+	TMPDIR="$(TEST_TMP_DIR)" go test -count=1 ./tests/harness
+
+# The default suite is every untagged test, which is what `go test ./...` already
+# covers: the unit groups, the harness package, the packaging tests and the BDD
+# suite. The tagged integration suite is not included, so `test-all` is the target
+# that verifies everything.
+test:
+	@mkdir -p "$(TEST_TMP_DIR)"
+	TMPDIR="$(TEST_TMP_DIR)" go test -count=1 ./...
+
+# Removes the test build cache and any scenario roots a killed run left behind.
+#
+# Both paths are guarded against an empty value, because `rm -rf $(TEST_TMP_DIR)`
+# with an empty variable becomes `rm -rf /`. Only the two test directories are
+# removed, so a concurrent build or a running cluster is unaffected.
+test-clean:
+	@[ -n "$(TEST_TMP_DIR)" ] || { echo "TEST_TMP_DIR is empty; refusing to clean" >&2; exit 1; }
+	@[ -n "$(BDD_BUILD_DIR)" ] || { echo "BDD_BUILD_DIR is empty; refusing to clean" >&2; exit 1; }
+	rm -rf $(TEST_TMP_DIR)
+	rm -rf $(BDD_BUILD_DIR)
+	@echo "removed $(TEST_TMP_DIR) and $(BDD_BUILD_DIR)"
+
+# Full verification: every test kind, including the tagged integration suite.
+# fmt-check runs first because it is the cheapest check and a formatting
+# violation is a defect in the change, not a test failure to investigate.
+test-all: fmt-check test-unit test-provider-schema test-conformance test-bdd test-integration test-packaging test-harness
+
+# Kept as aliases because earlier plans and habits refer to these names.
+bdd: test-bdd
+
+integration: test-integration
+
+# Formatting covers every tracked Go file, not a hand-maintained path list. The
+# previous list named src, internal and the two provider src directories, so it
+# could never reach tests/ (75 files) or the provider conformance fixture, and a
+# non-compliant file there stayed non-compliant forever because no command could
+# fix it. git ls-files excludes .tmp by identity rather than by path, which
+# matters because the build writes generated cgo files under .tmp that must never
+# be reformatted.
+fmt:
+	@git ls-files -z '*.go' | xargs -0 -r gofmt -w
+
+# fmt-check fails when any tracked Go file is not gofmt-clean. Without it the
+# defect is invisible: gofmt -w silently fixes what it is pointed at, so a file
+# outside the path list looks compliant because nothing ever looked at it.
+fmt-check:
+	@out=$$(git ls-files -z '*.go' | xargs -0 -r gofmt -l); \
+	if [ -n "$$out" ]; then \
+		echo "not gofmt-clean:"; echo "$$out"; exit 1; \
+	fi; \
+	echo "gofmt: all tracked Go files are clean"
+
+# Builds one package. The builder derives the version from git when DEB_VERSION is
+# empty, so a package always identifies the commit it was built from.
+deb-node:
+	@mkdir -p $(DEB_DIR)
+	@bash $(DEB_BUILDER) --role node --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS)
+
+deb-server:
+	@mkdir -p $(DEB_DIR)
+	@bash $(DEB_BUILDER) --role server --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS)
+
+deb-endpoint:
+	@mkdir -p $(DEB_DIR)
+	@bash $(DEB_BUILDER) --role endpoint --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS)
+
+# Builds the site configuration package for one role. It carries node.conf and the
+# TLS identity, so it is built per site and is not interchangeable between
+# machines. The binary packages stay generic, which is what keeps a private key out
+# of an artifact that is copied to every node.
+deb-config-server:
+	@mkdir -p $(DEB_DIR)
+	@bash $(DEB_BUILDER) --role config --config-role server --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS) $(DEB_SITE_ARGS)
+
+deb-config-endpoint:
+	@mkdir -p $(DEB_DIR)
+	@bash $(DEB_BUILDER) --role config --config-role endpoint --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS) $(DEB_SITE_ARGS) \
+		$(call deb_arg,--adapters,$(DEB_ADAPTERS))
+
+# Builds the optional Provider CLI package. It is deliberately not part of `deb`:
+# an Endpoint deployment must not depend on any specific Provider, and a site that
+# runs a different Provider must not receive this one by accident. The payload
+# installs to one fixed path per Provider type, so a site configuration never has
+# to name a version and installing a new package replaces the executable an
+# Adapter runs. A rollback is a reinstall of the previous package.
+deb-provider:
+	@mkdir -p $(DEB_DIR)
+	@bash $(DEB_BUILDER) --role provider --provider-type $(DEB_PROVIDER_TYPE) --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS)
+
+# Builds every package. Packages left by an earlier version are removed first: a
+# directory holding two versions of the same package is what `dpkg -i *.deb`
+# picks up, and it installs whichever file the shell happens to expand last. The
+# controller package is built first because every other package depends on it, so
+# a failure there stops before the large binaries build.
+#
+# The version is resolved once here and pinned for every build. Each builder
+# invocation otherwise re-derives it from git, so a commit landing mid-run yields
+# a set whose packages depend on a controller version that was never built, and
+# dpkg then refuses to install them.
+#
+# The config packages are built last because they depend on nothing else and are
+# the only artifacts that carry site data. A site that only needs to change its
+# certificate rebuilds one config package instead of the whole set.
+#
+# DEB_SITE is required because a config package name carries its site. Building
+# the whole set without one would produce a config package that cannot be told
+# apart from another site's, which is the defect the suffix exists to prevent.
+deb:
+	@[ -n "$(DEB_DIR)" ] || { echo "DEB_DIR is empty; refusing to build" >&2; exit 1; }
+	@[ -n "$(DEB_BUILD_DIR)" ] || { echo "DEB_BUILD_DIR is empty; refusing to build" >&2; exit 1; }
+	@[ -n "$(DEB_SITE)" ] || { echo "DEB_SITE is empty; a config package name carries its site, so pass DEB_SITE=<site>" >&2; exit 1; }
+	@rm -f $(DEB_DIR)/agent-cluster-*.deb
+	@version=$$(bash $(DEB_BUILDER) --print-version $(call deb_arg,--version,$(DEB_VERSION))) || exit 1; \
+	echo "building version $$version"; \
+	$(MAKE) --no-print-directory deb-node deb-server deb-endpoint \
+		deb-config-server deb-config-endpoint DEB_VERSION="$$version"
+	@echo ""
+	@echo "packages in $(DEB_DIR):"
+	@ls -1 $(DEB_DIR)/*.deb
+
+# Reports what each package contains and how it is declared, which is the check
+# that matters before handing a package to a node. conffiles is a separate
+# control file rather than a control field, so it is read from the control
+# archive; dpkg-deb -f cannot report it. Provides is printed because a config
+# package name carries its site, so the unsuffixed virtual name it provides is the
+# only thing that shows the generic binary package's dependency is satisfiable.
+deb-inspect:
+	@for package in $(DEB_DIR)/*.deb; do \
+		[ -f "$${package}" ] || continue; \
+		echo "=== $${package} ==="; \
+		dpkg-deb -f "$${package}" Package Version Architecture Depends Provides Conflicts; \
+		echo "--- conffiles ---"; \
+		dpkg-deb --ctrl-tarfile "$${package}" | tar -xO ./conffiles 2>/dev/null \
+			|| echo "(none)"; \
+		echo "--- contents ---"; \
+		dpkg-deb -c "$${package}" | awk '{print $$1, $$6, $$7, $$8}'; \
+		echo ""; \
+	done
+
+# Removes the staging tree and the built packages, which is what the help text
+# promises. Keeping the packages would leave a stale version behind for the next
+# `dpkg -i *.deb`.
+#
+# The staging tree is removed from DEB_BUILD_DIR, not from inside DEB_DIR, because
+# the two are independent overrides. Both are guarded against an empty value: an
+# empty override would turn the removal into a path relative to the filesystem
+# root, which is never what the caller meant.
+deb-clean:
+	@[ -n "$(DEB_DIR)" ] || { echo "DEB_DIR is empty; refusing to clean" >&2; exit 1; }
+	@[ -n "$(DEB_BUILD_DIR)" ] || { echo "DEB_BUILD_DIR is empty; refusing to clean" >&2; exit 1; }
+	rm -rf $(DEB_BUILD_DIR)
+	rm -f $(DEB_DIR)/agent-cluster-*.deb
+	@echo "removed $(DEB_BUILD_DIR) and $(DEB_DIR)/*.deb"
+
+# Builds the server image. The context is the project directory and .dockerignore
+# keeps the 183 MB .tmp tree, the databases and the TLS private keys out of it.
+# Both the commit tag and `latest` point at the same build so a run command can
+# use either name without silently picking a different image.
+image: image-build
+
+image-build:
+	docker build --network $(IMAGE_NETWORK) -f $(IMAGE_DOCKERFILE) \
+		--build-arg VERSION=$(VERSION) \
+		--build-arg COMMIT=$(COMMIT) \
+		--build-arg BUILD_TIME=$(BUILD_TIME) \
+		-t $(IMAGE_NAME) -t $(IMAGE_REPO):latest .
+
+# Runs the image with the ports published on the host. Publishing is what makes
+# the container address-independent: endpoints dial a bridge gateway address, so
+# a new container IP after a recreate changes nothing on their side.
+#
+# The state directory is shared with the host endpoint, so ownership is granted
+# per entry instead of recursively: the directory and the server database belong
+# to the image's unprivileged uid, while the endpoint database keeps its own
+# owner. A recursive chown would hand the endpoint database to the container and
+# weaken the isolation that keeps it unreadable there. SQLite reports a
+# permission failure as "out of memory (14)", which hides the real cause.
+image-run:
+	@test -n "$(IMAGE_TOKEN)" || { echo "ERROR: no AUTH_TOKEN found; set IMAGE_TOKEN"; exit 1; }
+	@mkdir -p $(IMAGE_CERTS_DIR) $(IMAGE_DATA_DIR)
+	@chown 10001:10001 $(IMAGE_DATA_DIR)
+	@chown 10001:10001 $(IMAGE_DATA_DIR)/server.sqlite* 2>/dev/null || true
+	docker run -d --name $(IMAGE_CONTAINER) --network $(IMAGE_NET) \
+		-p $(IMAGE_API_PORT):53680 -p $(IMAGE_CHANNEL_PORT):53943 \
+		-e AGENT_CLUSTER_SERVER_AUTH_TOKEN=$(IMAGE_TOKEN) \
+		-v $(IMAGE_CERTS_DIR):/opt/agent-cluster/certs:ro \
+		-v $(IMAGE_DATA_DIR):/opt/agent-cluster/data \
+		--restart unless-stopped \
+		$(IMAGE_NAME)
+	@echo "waiting for the health probe"
+	@for i in $$(seq 1 20); do \
+		status=$$(docker inspect $(IMAGE_CONTAINER) --format '{{.State.Health.Status}}' 2>/dev/null); \
+		[ "$$status" = "healthy" ] && { echo "container is healthy"; exit 0; }; \
+		sleep 1; \
+	done; \
+	echo "ERROR: container did not become healthy"; docker logs $(IMAGE_CONTAINER) 2>&1 | tail -20; exit 1
+
+image-stop:
+	@docker rm -f $(IMAGE_CONTAINER) 2>/dev/null || echo "no container named $(IMAGE_CONTAINER)"
+
+# Reports the facts that matter before trusting an image: which commit it came
+# from, its size, and whether the binary is static and runs as a non-root user.
+image-inspect:
+	@echo "=== $(IMAGE_NAME) ==="
+	@docker image inspect $(IMAGE_NAME) --format 'id={{.Id}} size={{.Size}} created={{.Created}}'
+	@echo "--- binary ---"
+	@docker run --rm --entrypoint sh $(IMAGE_NAME) -c \
+		'ls -l /opt/agent-cluster/bin/agent-cluster-server; id'
+	@echo "--- healthcheck ---"
+	@docker image inspect $(IMAGE_NAME) --format '{{json .Config.Healthcheck}}'
+
+image-clean:
+	@docker image rm $(IMAGE_NAME) 2>/dev/null || echo "no image named $(IMAGE_NAME)"
+
+cluster-start:
+	bash $(LAUNCHER) start
+
+cluster-stop:
+	bash $(LAUNCHER) stop
+
+cluster-restart:
+	bash $(LAUNCHER) restart
+
+cluster-status:
+	bash $(LAUNCHER) status
+
+server-start:
+	bash $(LAUNCHER) start-server
+
+server-stop:
+	bash $(LAUNCHER) stop-server
+
+server-restart:
+	bash $(LAUNCHER) restart-server
+
+server-status:
+	bash $(LAUNCHER) status-server
+
+endpoint-start:
+	bash $(LAUNCHER) start-endpoint
+
+endpoint-stop:
+	bash $(LAUNCHER) stop-endpoint
+
+endpoint-restart:
+	bash $(LAUNCHER) restart-endpoint
+
+endpoint-status:
+	bash $(LAUNCHER) status-endpoint

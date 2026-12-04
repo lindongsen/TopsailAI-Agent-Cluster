@@ -1,0 +1,652 @@
+---
+name: agent-cluster-cli-noninteractive
+description: Use when a user or agent needs to drive Agent Cluster from a script, CI job or another program through the standalone (non-interactive) `agent-cluster-cli` surface — listing sessions and endpoints, forcing a collection, reading output, history, messages, projects or models, and submitting lifecycle or control actions such as send, btw, interrupt, ctl, exec, start, resume, stop, clean, drive, model set, project add or project remove. Covers the exact command grammar, the global options and their placement, the `--yes` confirmation matrix, the `--json` document shapes, exit codes and the fact that a rejected receipt still exits 0, the credential and configuration precedence, the argument traps that silently change a command's meaning, how to choose between the local `topsailai runtime` surface and this cluster surface, when to use `send` versus `btw`, and how to read an agent's own output with `logs`.
+version: 1.0.0
+author: DawsonLin
+license: Apache-2.0
+metadata:
+  tags: [agent-cluster, cli, non-interactive, automation, json, scripting]
+  related_skills: [agent-cluster-cli-interactive, agent-cluster-watch-trigger]
+---
+
+# Agent Cluster CLI Non-Interactive Mode
+
+## Overview
+
+`agent-cluster-cli` has two surfaces over one implementation: an interactive REPL and a
+standalone command surface. This skill covers only the standalone surface, because it is the
+one a script, a CI job or another agent can drive without a terminal.
+
+The standalone surface is the contract. Every command has an explicit syntax, validates its
+own arguments, and offers a machine-readable `--json` mode. The REPL is a convenience layer
+over the same behaviour, so anything described here is also what the REPL does — but the
+reverse is not true: the REPL accepts row numbers, scope defaults and prompts that the
+standalone surface does not.
+
+Two properties decide how you must use this surface:
+
+- **A rejected command still exits `0`, and so does a missing target on an action command.** The
+  durable receipt is the authority, not the exit status. A command the Endpoint refused
+  (`target_still_active`, `generation_required`, `target_generation_mismatch`, `policy_denied`)
+  prints a receipt and exits `0`. Verified on 2026-11-30: `send`, `btw`, `stop`, `interrupt`,
+  `clean` and `resume` aimed at a nonexistent resource **also** exit `0`, with
+  `error_code: target_not_found` and `delivery_boundary: not_started` — provided the command's own
+  required arguments are present. `stop` without its `<generation>` exits `2` with a `usage:` line
+  before any receipt exists, so a missing argument is still a usage error. Only the read commands
+  (`show`, `info`, `logs`, `messages`) exit `2` for a missing target. Always read `status` /
+  `error_code` from the receipt or the `--json` document, and read the message before treating
+  exit `2` as a syntax error.
+- **The rendered status label and the JSON `Status` disagree on the same failure.** Verified: a
+  `send` to a nonexistent resource renders `failed` on stdout, while the `--json` document for the
+  identical call reports `"Status": "rejected"`. Do not compare a rendered label against a JSON
+  status in a script; pick one form and read `error_code` for the cause.
+- **Diagnostics go to stderr, data goes to stdout.** The resolved Server profile line
+  (`using server profile "primary" (http://...)`) is written to stderr, so `--json` output on
+  stdout stays parseable.
+
+## When to Use
+
+Use this skill when the task is to:
+
+- read the fleet: sessions, endpoints, one session's detail, output, history, messages,
+  projects, model registry;
+- force a fresh collection before reading, so the next read is not stale;
+- submit an action: `send`, `btw`, `interrupt`, `ctl`, `exec`, `start`, `resume`, `stop`,
+  `clean`, `drive start|stop`, `model set`, `project add|remove`;
+- poll a submitted command's durable result with `status`;
+- build automation that must parse results, so it needs the `--json` shapes and the exit-code
+  rules.
+
+Do not use this skill for the interactive REPL, for row-number selection, for `cd`/scope
+navigation, for `watch`, or for the `!` command prefix. Those exist only interactively, and they are
+covered by `agent-cluster-cli-interactive`.
+
+## The Daily Workflow: What Did the Agent Just Do
+
+The most common question is "what did this agent just do", and it needs two reads with **opposite
+identifier rules**. One `--json list` read resolves both identifiers, so no lookup is repeated.
+
+```bash
+# 1. Resolve both identifiers in one read
+agent-cluster-cli --json list 2>/dev/null \
+  | jq -r '.[] | [.endpoint_id,.cluster_session_id,.provider_session_id,.provider_generation] | @tsv'
+```
+
+```text
+ac.ai-dev	res_50da448edfd53f9b19032af9354c290e	20261123131848	636422598
+```
+
+```bash
+# 2. Conversation: the PROVIDER session ID, and it is oldest-first, so tail it
+agent-cluster-cli --json messages ac.ai-dev 20261123131848 -c 2000 2>/dev/null \
+  | jq -r '.messages[-2:][] | "--- #\(.no) \(.role) ---\n\(.content)"'
+
+# 3. Recent output: the CLUSTER resource ID; -n and --lines are the same bound
+agent-cluster-cli --json logs ac.ai-dev res_50da448edfd53f9b19032af9354c290e -n 50 2>/dev/null \
+  | jq -r '.data'
+```
+
+| Read | Accepts | Rejects |
+|---|---|---|
+| `messages <endpoint> <session>` | the **provider session ID** (`20261123131848`) | a cluster resource ID → `invalid_target: session_id must be the provider session ID, not a cluster resource ID` |
+| `logs <endpoint> <session>` | the **cluster resource ID** (`res_50da...`) | a provider session ID → `output snapshot failed: unknown_resource` |
+
+The two mismatches do **not** fail the same way, and the difference decides whether a script notices:
+
+| Mismatch | Human output | `--json` output | Exit |
+|---|---|---|---|
+| `messages` given a cluster resource ID | `server request failed (400): invalid_target: ...` on stderr | nothing on stdout | `2` |
+| `logs` given a provider session ID | `output snapshot failed: unknown_resource` on stderr | nothing on stdout | `2` |
+
+Both forms now fail the same way, because one shared guard performs the read and the check before
+either renderer runs. A script may therefore trust the exit status for `logs`, and `--json` never
+prints a document describing a read that failed.
+
+The reason the two reads take opposite identifiers is deliberate: `messages` reads persisted provider
+data, which a stopped session still has and which is keyed by the provider's own identifier, while
+`logs` addresses a cluster resource.
+
+`messages` prints oldest first, so the newest turn is the **last** element. Reading `.messages[0]`
+answers "how did this start", not "what just happened".
+
+## Choosing The Entry Point: Local Runtime Or Cluster
+
+Two command surfaces can reach an agent, and the choice depends on where the agent runs, not on
+which one looks shorter.
+
+| The agent runs... | Use | Why |
+|---|---|---|
+| on this host, as a local process | `topsailai runtime ...` | it addresses the process directly through its own control channel, with no Server hop |
+| on any endpoint of the cluster | `agent-cluster-cli ...` | it addresses the cluster resource, so it works for a container endpoint or a remote host |
+
+The human calls the cluster CLI `topsailai2` when speaking, and `ac` when naming the cluster. `ac` is
+a spoken name only. `topsailai2` is a real installed symlink to `agent-cluster-cli` on this host as of
+2026-12-01 (`/usr/local/sbin/topsailai2 -> agent-cluster-cli`, resolving to
+`/opt/agent-cluster/bin/agent-cluster-cli`), so it runs and reports the same version. Prefer the
+canonical name `agent-cluster-cli` in scripts, because the symlink is a local convenience that another
+host may not have. The cluster CLI is also reachable as `/usr/local/bin/topsailai_agent_cluster`.
+Resolve the target from the sentence, then run the canonical binary name.
+
+The local surface is documented in the `topsailai-agent-worker` skill. Verified traps on this host
+(2026-11-30), all read-only probes:
+
+- **`--is-task` belongs to `logs`, not to `info`.** `runtime logs -s <sid> -p <task-pid>` without the
+  flag exits `3` with `target_not_found`; adding `--is-task` reads the task stdout and exits `0`.
+  `runtime info` needs no flag at all: `runtime info -s <sid> -p <task-pid>` exits `0` and already
+  reports `is_task: true` and `session_qualifier: task`.
+- **`info` rejects `--is-task`.** `runtime info ... --is-task` exits `2` with `usage_error`, with or
+  without `--json`. The flag is accepted only by the actions whose help lists it.
+- **`-p` is mandatory for `info` only.** `runtime info -s <sid>` without `-p` exits `2` with
+  `usage_error`. `runtime logs -s <sid>` without `-p` resolves the session and exits `0`, and
+  `runtime btw -s <sid>` without `-p` also succeeds on a live session.
+- **`send` without `-p` does not fail fast.** Against a real session it waits and then exits `5` with
+  `timeout`, instead of the `3` that a bad PID returns. Always pass `-p` to `send`.
+- **An empty `-m` is a usage error**, not a no-op: `runtime send ... -m ''` exits `2`.
+- **A nonexistent target exits `3`** with `target_not_found` for `send`, `btw` and `logs`. This is the
+  local surface's counterpart to the cluster's exit `2` for a missing target, so do not read exit `3`
+  as a syntax problem.
+
+A verified local `btw` reports `Runtime btw: injection_queued` and exits `0`. That means queued, not
+consumed. Consumption is visible only in the target agent's own stdout, as
+`injected 1 runtime message(s) into Agent2LLM context` followed by a `--- runtime message 1/1 ---`
+block containing the text and its timestamp. Verified on 2026-11-30: the injected block appeared in
+the target's session stdout, while that session's `agent2llm_inject_messages.jsonl` stayed at zero
+bytes, so the injection is not persisted in that file. Do not use `messages` to confirm a `btw`;
+read the target's `logs`.
+
+## send Versus btw: Pick By What The Agent Is Doing
+
+The two actions carry different intent, and choosing the wrong one changes whether the agent treats
+the text as a task or as background context.
+
+| Action | Meaning | Use when |
+|---|---|---|
+| `send` | submit literal input to the agent | the agent is **waiting for input**, so the text becomes the next turn |
+| `btw` | queue side context, distinct from normal input | the agent is **still running**, so the text is injected as context without becoming a task |
+
+The two actions share one grammar and one confirmation requirement, so the choice is about intent
+only. `help send` describes `send` as submitting a message to one session; `help btw` describes
+`btw` as injecting context into the selected session, and notes that `btw` takes literal text with
+no JSON required. Neither help text promises a different transport, and no transport difference was
+observed: a delivered `btw` arrives in the target as a user message with `step_name: observation`,
+the same shape a `send` produces. Treat the difference as intent, not as a delivery guarantee.
+
+A cluster `send` that reaches the provider but fails to deliver still prints a full receipt and exits
+`0`. Verified shape on 2026-11-30, against a live session:
+
+```text
+confirmed result
+command_id: tui-1796035673080358429
+phase: receipt_recorded
+delivery_boundary: submitted
+effect_certainty: acknowledged
+provider_response:
+  action: send
+  bytes_written: 0
+  delivery_state: not_delivered
+  delivery_unknown: false
+  error_code: timeout
+  exit_code: 5
+  message: Runtime operation failed
+  ok: false
+```
+
+Read `provider_response.ok` and `provider_response.delivery_state`, not the exit status and not
+`delivery_boundary`. `delivery_boundary: submitted` with `effect_certainty: acknowledged` still
+described a delivery that wrote zero bytes. A successful cluster delivery receipt was not observed
+here, so do not assume `ok: true` is the only success marker; check `bytes_written` and
+`delivery_state` together.
+
+Read the session state before choosing. `--json list` reports `state`; a session in `running` takes
+`btw`, and a session blocked on input takes `send`. When the state is unclear, `btw` is the safer
+choice because it does not become a task the agent must answer.
+
+## Reading What An Agent Is Doing
+
+`logs` is the fastest answer to "what is this agent doing right now", because it shows the agent's
+own stdout: the tool calls it is issuing, the token statistics, and the model's reasoning markers.
+
+```bash
+# The cluster resource ID, not the provider session ID
+agent-cluster-cli logs ac.topsail res_6b6075f48fc06b7b4686448b595a49ff -n 50 2>/dev/null
+```
+
+The snapshot is bounded by `-n` and reports `truncated: true` when the bound cut the head, so a
+truncated snapshot still ends at the newest line. Verified on 2026-11-30: the `-n 3` payload is a
+byte-exact **suffix** of the `-n 100` payload, never a prefix, so truncation always drops the oldest
+output. `--json` returns `{data, observed_at_ms, truncated}`. The default bound is `100`, so omitting
+`-n` returned the same payload as `-n 100`. `-n 0` is accepted and exits `0`, but it is not
+"unbounded": it returned a shorter suffix than `-n 100` (4857 bytes against 12843 on the same
+session), so do not use `-n 0` to mean "everything". `-n -1` is rejected with
+`--lines -1 is negative; a bound must be zero or a positive count`, exit `2`, and empty stdout. Use
+`-f` to follow. Passing a provider session ID here fails with `output snapshot failed:
+unknown_resource` and exit `2`, which is the same trap as the table above.
+
+## Invocation and Global Options
+
+```text
+agent-cluster-cli [options] <command> [arguments]
+```
+
+Global options may be written **before or after** the command word; the parser hoists trailing
+options. Both `--json` and `-json` are accepted.
+
+Hoisting stops at the `--` separator. Everything after `--` is literal argv by contract, so a
+global option written there is a command argument and never an option. `exec` is the command with
+that separator, and `exec ep -- apt-get install --yes pkg` is a legitimate invocation in which the
+trailing `--yes` belongs to `apt-get`. Write the confirming `--yes` before `--`, as in
+`exec <endpoint> --yes -- <argv...>`.
+
+| Option | Meaning |
+|---|---|
+| `--json` | Write the structured document instead of the rendered form |
+| `--endpoint <id>` | Filter by endpoint ID; also required by `--endpoint-token` |
+| `--yes` | Confirm a mutating action |
+| `--server-url <url>` | Server API URL (default `http://127.0.0.1:8080`) |
+| `--token <token>` | Server credential; `hmac` mode needs `key_id.secret` form |
+| `--auth-mode <hmac\|bearer>` | Credential presentation mode (default `hmac`) |
+| `--server-profile <name[,name]>` | Named Server profile or ordered failover group (default `primary,secondary`) |
+| `--endpoint-token <token>` | Token the target Endpoint accepts; requires a single endpoint |
+| `--wait-timeout-ms <n>` | Maximum local wait for command completion |
+| `--max-bytes <n>` | Maximum output snapshot size in bytes (default `65536`) |
+| `--lines <n>` | Output lines for `logs` (default `100`; the standalone surface accepts any non-negative count, and a negative value is rejected) |
+| `--follow`, `-f` | Stream output records until interrupted; `logs` only |
+| `--limit <n>` | Maximum history rows; `0` keeps the provider's own window |
+| `--max-chars <n>`, `-c <n>` | Maximum characters per message; ceiling `100000` |
+| `--max-tokens <n>`, `-t <n>` | Maximum tokens per message; ceiling `200000`; `0` means no bound, and an absent value uses `5000` |
+| `--generation <g>` | Target generation, as an alternative to the positional slot |
+| `-s <id>`, `--session <id>` | Provider session identifier for `resume` |
+| `--profile <id>`, `--profile-revision <rev>` | Launch profile for `start` (both required); the id is a cluster resource ID `res_...`, see "Launching an agent non-interactively" |
+| `--folder <path>`, `--task <text>` | Working folder and literal initial task for `start` |
+| `--no-color`, `--no-truncate`, `--no-progress` | Presentation only; never change the data |
+| `--help`, `-h` | Detailed help for the command; same output as `help <command>`; exits `0` |
+| `--version`, `-v` | Print the binary identity; add `--json` for a structured document; exits `0` |
+
+`--` ends option parsing. Before it, `--help` and `-v` are meta-options; after it, everything is
+literal data. `exec` keeps its own `--` because the terminator is part of its syntax.
+
+## Command Reference
+
+### Read commands
+
+| Command | Syntax | Notes |
+|---|---|---|
+| `list` | `list [--clean] [-a\|--all] [--full] [--brief]` | Reads only the Server's persisted inventory. Offline endpoints are omitted; in the rendered form they are reported once as `offline endpoints hidden: N (use --all to include)` on stdout, and `--json` omits that line. `--all` includes them; `--clean` omits an online endpoint that failed to report |
+| `refresh` | `refresh [endpoint] [-a\|--all]` | Forces one fresh collection and waits for it to be committed, then renders the committed inventory. The only command that makes the next read fresh |
+| `endpoints` | `endpoints [endpoint-id]` | Registered endpoints with connection state, observation time and capability revision. Never forces discovery |
+| `show` | `show <endpoint-or-session>` | Endpoint or session detail; returns `{capabilities, command_history, endpoint, inventory, session}` |
+| `info` | `info <session-id>` | Session detail including the provider's own `provider_metadata` and `provider_runtime` documents |
+| `logs` | `logs <endpoint> <session> [-n N\|--lines N] [-f\|--follow]` | Bounded output snapshot, or a live tail with `--follow`; `-n` and `--lines` are one bound |
+| `history` | `history <endpoint-id-or-hostname> [--limit N]` | Live provider session history, never a persisted projection |
+| `messages` | `messages <endpoint> <session-id> [-c N] [-t N]` | Persisted conversation; a stopped session can still be read. The session must be a provider session ID, not a cluster resource ID |
+| `project` | `project <endpoint>` | Managed projects as standard Project resources; a live provider read |
+| `model registry` | `model registry <endpoint>` | Models a launch from this endpoint can use, with the one in use marked |
+| `model` | `model <endpoint> <session> [profile]` | Model profiles one session can select. This is a live provider query and can fail with `provider_error` |
+| `status` | `status <command-id>` | Durable result of a submitted command |
+| `drive status` | `drive status <endpoint> <session>` | Standard drive state from the persisted inventory; never probes the provider; takes no generation; accepts a cluster resource ID or a provider session ID |
+
+### Action commands
+
+| Command | Syntax | Confirmation |
+|---|---|---|
+| `send` | `send <endpoint> <resource> [text] [generation]` | `--yes`; use when the agent is waiting for input |
+| `btw` | `btw <endpoint> <resource> [text] [generation]` | `--yes`; use when the agent is still running |
+| `interrupt` | `interrupt [soft\|hard] <endpoint> <resource> [message] [generation]` — the action word is its own slot; both actions accept a message; the generation travels in `--generation` only | `--yes` |
+| `ctl` (alias `control`) | `ctl <endpoint> <resource> <action> [json] [generation]` | `--yes` |
+| `exec` | `exec <endpoint> <resource> <generation> -- <argv...>` or `exec <endpoint> -- <argv...>`; `--yes` goes **before** `--` | `--yes` |
+| `start` | `start <endpoint> <resource> [text] [generation] --profile <id> --profile-revision <rev>` | `--yes` |
+| `resume` | `resume <endpoint> <resource> [generation]` or `resume <endpoint> -s <session-id> [--generation g]` | `--yes` |
+| `stop` | `stop <endpoint> <resource> <generation>` | `--yes` |
+| `clean` | `clean <endpoint> <resource> [generation]` | `--yes` |
+| `drive start` / `drive stop` | `drive <start\|stop> <endpoint> <session> <generation>` | `--yes` |
+| `model set` | `model set <endpoint> <model-profile-id-or-name>` | `--yes` |
+| `project add` | `project add <endpoint> <folder> [name]` | `--yes` |
+| `project remove` | `project remove <endpoint> <project-id>` | `--yes` |
+
+### Launching an agent non-interactively
+
+`start` works without the REPL wizard. The only hard part is the `--profile` value.
+
+**`--profile` takes a cluster resource ID (`res_...`), not an adapter ID and not a provider key.** Passing either of those fails with a different error code, and both exit 0, so the exit status tells you nothing:
+
+| Value passed | error_code | Meaning |
+|---|---|---|
+| `topsailai-default` (provider key) | `adapter_not_configured` | no mapping, and no adapter by that name |
+| `topsailai-local` (adapter ID) | `profile_not_found` | resolves as a resource but is not a launch profile |
+| `res_5e008617bdff66ddb4a97da1741921de` | `null` | works |
+
+**How to find the resource ID.** No CLI subcommand lists launch profiles, so the two supported ways are the interactive wizard and the Server read API. `start` in the REPL queries `GET /api/v1/launch-options?endpoint_id=<id>` and prints one numbered row per handler, and the same route can be called directly when a script needs the catalog. Reading the endpoint's own SQLite is the fallback when neither is reachable; the server container bind-mounts that file from the host:
+
+```bash
+python3 -c "
+import sqlite3
+c=sqlite3.connect('file:/opt/agent-cluster/data/endpoint/ac.topsail/endpoint.sqlite?mode=ro',uri=True)
+cur=c.cursor()
+cur.execute(\"SELECT adapter_id,provider_resource_key,resource_id FROM resource_mapping WHERE resource_kind='launch_profile'\")
+for r in cur.fetchall(): print(r)
+"
+```
+
+Observed on `ac.topsail` (2026-12-03), the only row:
+`('topsailai-local', 'topsailai-default', 'res_5e008617bdff66ddb4a97da1741921de')`
+
+The path is per endpoint: `/opt/agent-cluster/data/endpoint/{endpoint_id}/endpoint.sqlite`. Only `ac.topsail` had a directory at the time of measurement; the other endpoints are unverified.
+
+**`--profile-revision` is validated.** The current value is `topsailai-launch-v1` (`providers/topsailai/src/query.go:17`). A wrong revision returns `profile_revision_mismatch`, so it is a real check, not decoration.
+
+**Working command, single-line task:**
+
+```bash
+agent-cluster-cli start ac.topsail ignored \
+  --profile res_5e008617bdff66ddb4a97da1741921de \
+  --profile-revision topsailai-launch-v1 \
+  --folder /path/to/project \
+  --task "the task text" \
+  --yes
+```
+
+**Working command, multi-line task via stdin.** This is the form to prefer: the non-interactive form reads a multi-line task and terminates on a standalone `EOF` line or Ctrl+D. The accepted task is echoed verbatim before submission, so it can be checked. The REPL wizard reaches the same multi-line reader when `start.task>` is answered with an empty line, so neither surface is limited to one line.
+
+```bash
+printf 'line one\nline two\nline three\nEOF\n' | agent-cluster-cli start ac.topsail ignored \
+  --profile res_5e008617bdff66ddb4a97da1741921de \
+  --profile-revision topsailai-launch-v1 \
+  --folder /path/to/project \
+  --yes
+```
+
+An empty multi-line task is rejected rather than submitting nothing.
+
+**`startup_confirmed: false` is normal.** The receipt says `Launch submitted; startup is not confirmed`. Confirm in two steps:
+
+```bash
+agent-cluster-cli --json list --all | jq -r '.[] | select(.provider_session_id=="<sid>") | [.cluster_session_id,.state,.provider_generation] | @tsv'
+agent-cluster-cli --json messages ac.topsail <sid> -c 2000 | jq -r '.messages[] | "--- \(.role) ---\n\(.content)"'
+```
+
+The `messages` read is the real proof the task arrived. A session row alone is not.
+
+**`--json` is rejected only in interactive mode.** `interactive` refuses `--json` and `--yes` with exit `2`, but a non-interactive `start --json` emits exactly one JSON document and appends no rendered table, so a script should parse that document instead of the rendered receipt.
+
+### Meta commands
+
+| Command | Meaning |
+|---|---|
+| `help [command]` | Command overview, or detailed help for one command; exits `0` |
+| `interactive` (or `-i`) | Start the REPL. Requires a terminal on stdin; refuses `--json` and `--yes`; exits `2` without a terminal |
+
+### Shorthands
+
+| Spelling | Expands to |
+|---|---|
+| `lf` | `list --full` |
+| `lb` | `list --brief` |
+| `logf` | `logs -f` (follow is implied; a repeated `--follow` is rejected) |
+| `control` | `ctl` |
+
+## Confirmation and `--yes`
+
+Every mutating command refuses to run without `--yes` and exits `2` with a message that names
+the operation, the target and the exact payload:
+
+```text
+confirmation required for send target=res_8e7ef4b41d733a75867ccbff38c1dcd0 parameters={"text":"probe"}; rerun with --yes
+```
+
+The target is rendered as whichever identity the request carries: a cluster resource ID, or
+`session=<provider-session-id>` for the `resume -s` form, or `endpoint=<endpoint-id>` for a
+target-less operation such as `model set` and `project add`.
+
+Read the `parameters=` fragment before adding `--yes`. It is the canonical payload the command
+will submit, so it is the cheapest way to confirm that the text, action word or argv you meant
+is the one that was parsed. This is how the argument traps below are caught before submission.
+
+## Argument Traps
+
+These are verified behaviours, not hypotheticals. Each one changes what a command means without
+reporting an error.
+
+- **Quote every text payload.** `send <endpoint> <resource> [text] [generation]` has two
+  optional positionals. `send ep res hello world` parses `hello` as the text and `world` as the
+  **generation**, and the confirmation line shows `parameters={"text":"hello"}`. Three or more
+  words are rejected with `unexpected arguments "..."; quote the message text so it stays one
+  argument`. Always pass one quoted argument, or omit the text and pipe a multi-line block.
+- **`interrupt` gives the action word its own slot.** The grammar is
+  `interrupt [soft|hard] <endpoint> <resource> [message] [generation]`. The action word is a
+  subcommand, exactly like `drive <start|stop|status>`, so the message is a **separate** positional
+  and never has to be prefixed with an action word:
+  `interrupt ep res soft "stop now"` submits `{"action":"soft_interrupt","message":"stop now"}`.
+  Both actions accept a message; the cluster forwards it without deciding which action may carry
+  one, because that is a provider implementation detail. A bare `interrupt ep res` submits the hard
+  default. A message with no action word is refused rather than guessed, so
+  `interrupt ep res "stop now"` reports `interrupt needs an action word (soft or hard) before the
+  message` instead of silently choosing an action.
+- **`interrupt` takes the generation only through `--generation`.** There is no positional
+  generation slot, because a positional generation is an unconstrained string and would be
+  indistinguishable from a second word of an unquoted message: `interrupt ep res soft stop now`
+  would send `stop` as the message and `now` as the expected generation. Use
+  `interrupt ep res soft "stop now" --generation <gen>`. An unquoted message is then refused with
+  `unexpected arguments "stop now"; quote the message text so it stays one argument`.
+- **`interrupt` accepts exactly two action words.** `soft` and `hard` are the only CLI words;
+  `s`, `h`, `soft_interrupt` and `hard_interrupt` are refused with
+  `interrupt needs an action word (soft or hard) before the message`. The wire names
+  `soft_interrupt` and `hard_interrupt` are what the provider decodes, so they appear in the
+  payload and never on the command line.
+- **The `interrupt` JSON form is validated locally.** A JSON object in the message slot is
+  accepted, but only with the fields `action` and `message`, and `action` must be the wire name
+  that agrees with the action word. `{"action":"soft_interrupt","msg":"x"}` is refused with
+  `JSON field "msg" is not part of the interrupt payload`, and `{"action":"soft"}` is refused
+  with `the document carries the wire action name`. An empty `{}` receives the action word, so
+  `interrupt soft ep res '{}'` submits `{"action":"soft_interrupt"}`. Prefer the plain form.
+- **A message on `hard` is refused by the shipped provider, not by the cluster.** The cluster
+  contract allows a message on both actions and forwards it without deciding which action may carry
+  one. The TopsailAI provider does not implement that: `interrupt hard ep res "please stop"` is
+  accepted by the cluster and then refused at the provider seam with
+  `hard_interrupt does not accept a message` as `invalid_request` / `not_applied`. Treat this as a
+  provider limitation rather than a syntax error, and use `soft` when a message must reach the agent.
+- **`exec` requires `--`, and `--yes` must come before it.** Without `--` the command reports
+  `usage: exec <endpoint-id> <resource-id> <generation> -- <argv...>`. The argv array comes from
+  the shell's own word splitting and is never re-tokenized. The endpoint-only form
+  (`exec <endpoint> -- <argv>`) must not carry a generation.
+  A `--yes` written after `--` becomes part of the argv, so the command stays unconfirmed and the
+  refusal says `the --yes after -- is part of the command argv, so it did not confirm; write --yes
+  before --`. That wording is the signal to move the flag, not to add it again. The tail is never
+  rewritten, because `exec ep -- apt-get install --yes pkg` legitimately passes `--yes` to
+  `apt-get`.
+- **The endpoint-only form needs `AGENT_CLUSTER_ENDPOINT_COMMAND_DIR` on that Endpoint.** The form
+  addresses the machine, so its working directory comes from Endpoint configuration rather than
+  from a session. When the setting is unset the request is refused with
+  `command_directory_unavailable` and a message naming the setting; the form is then unavailable
+  until an operator configures it. This is distinct from `session_directory_unavailable`, which
+  means a session-scoped request found no usable directory in provider evidence. Do not read the
+  endpoint-scope refusal as "this endpoint has no session" — the form addresses no session by
+  design.
+- **`stop` requires a generation positionally**; `clean` does not, because an expired session
+  may have no verified liveness.
+- **`drive status` takes no generation** and refuses one.
+- **`drive status` accepts a cluster resource ID or a provider session ID.** The resource ID
+  namespace is searched first, so a token that is both keeps its routing meaning; a provider session
+  ID that matches several rows is refused with the count and the remedy rather than resolved to the
+  first. `drive start` and `drive stop` still require the cluster resource ID, because they address a
+  live process and must carry a generation.
+- **`-n` and `--lines` are the same bound on both surfaces.** `logs ep res -n 3` works standalone.
+  Stating both with different values is refused with `--lines 5 and -n 3 disagree; state the bound
+  once`, because either choice would silently ignore a bound the operator stated.
+- **`resume` accepts either `-s <session-id>` or a positional resource ID, never both.** In the
+  `-s` form the generation must be stated with `--generation`, because the positional slot
+  belongs to the resource ID.
+- **`messages` rejects a disagreeing duplicate bound.** `-c 100 --max-chars 200` fails with
+  `--max-chars 200 and -c 100 disagree; state the bound once`. A value above the ceiling is
+  rejected rather than clamped, so the bound honoured is the bound asked for.
+- **`model` and `project` subcommands are recognised only as the first argument**, so an
+  endpoint identifier that happens to be spelled `set`, `registry`, `add` or `remove` is still
+  usable in the read form.
+- **`--endpoint-token` requires a single endpoint**, stated with `--endpoint` or as the
+  command's own endpoint argument.
+
+## JSON Output Shapes
+
+`--json` writes one document to stdout. Verified shapes:
+
+| Command | Document |
+|---|---|
+| `list`, `refresh` | Array of session rows: `endpoint_id`, `adapter_id`, `cluster_session_id`, `provider_session_id`, `provider_display_name`, `provider_project_workspace`, `provider_generation`, `state`, `collection_status`, `stale`, `unknown`, `last_success_at_ms`, `messages`, `drive` |
+| `endpoints` | Array: `endpoint_id`, `instance_id`, `display_name`, `hostname`, `connection_state`, `observed_at_ms`, `capability_revision` |
+| `show` | Object: `capabilities`, `command_history`, `endpoint`, `inventory`, `session` |
+| `info` | Object: `endpoint_id`, `session`, `provider_metadata`, `provider_runtime` |
+| `logs` | Object: `data`, `observed_at_ms`, `truncated` |
+| `logs --follow --json` | One document per record, carrying a `Lines` array |
+| `history` | Object: `endpoint_id`, `rows` |
+| `project` | Object: `projects` (each with `project_id`, `name`, `path`) |
+| `model registry` | Object: `endpoint_id`, `rows` (each with `no`, `model_profile_id`, `provider_display_name`, `available`) |
+| `messages` | Object: `endpoint_id`, `provider_session_id`, `messages` |
+| `drive status` | Object: `endpoint_id`, `cluster_session_id`, `provider_generation`, `observed_at_ms`, `drive` (`state`, `reason`, `verified`, `observed_at_ms`) |
+| Action commands, `status` | Receipt envelope carrying both spellings of each field: `CommandID`/`command_id`, `Status`/`status`, `Phase`/`phase`, `DeliveryBoundary`/`delivery_boundary`, `EffectCertainty`/`effect_certainty`, `ErrorCode`/`error_code`, `ProviderResponse`/`provider_response`, `ProviderResponseTruncated`/`provider_response_truncated`, `intent_json`, `request_hash` |
+
+The rendered (non-JSON) form of an action result prints the status label, then
+`command_id`, `phase`, `delivery_boundary`, `effect_certainty`, `outcome`, `error_code`,
+`error_message`, then a `provider_response:` section holding the provider's own document. A
+`finished` receipt renders only `confirmed result`, so use `--json` when you need the full
+evidence.
+
+## Exit Codes and Failure Semantics
+
+| Code | Meaning |
+|---|---|
+| `0` | Success — **and also a rejected or failed receipt**, and also `help` and `--version` |
+| `2` | Usage error, missing `--yes`, configuration error, unknown command, unknown flag, **and a missing target on a read command** |
+| `130` | Interactive REPL interrupted |
+
+Three failure classes exist, and the difference decides what a script must do:
+
+| Class | Exit | Example | Meaning |
+|---|---|---|---|
+| **Receipt rejection** | `0` | `resume` on a live session → `status: rejected`, `error_code: target_still_active`; `send` to a nonexistent resource → `error_code: target_not_found` | The command reached the Endpoint and was refused. The receipt is the authority |
+| **Local or transport failure** | `2` | `show no-such-endpoint` → `endpoint or session "..." was not found`; `info res_doesnotexist` → `session "..." was not found on any endpoint`; `status cmd_doesnotexist` → `server request failed (404): not_found`; `send topsail ...` → `endpoint "topsail" inventory not found` | The command never produced a receipt. Nothing was submitted |
+| **Read failure** | `2` | `--json logs ep <provider-session-id>` → stderr `output snapshot failed: unknown_resource`, stdout empty | The read failed. One shared guard performs the read and the check before either renderer runs, so the human and `--json` forms fail identically |
+
+Consequences you must respect:
+
+- Never treat exit `0` as proof that an action happened. Read `status` and `error_code`.
+  Verified example: `resume` on a live session exits `0` with `status: rejected`,
+  `error_code: target_still_active`, `effect_certainty: not_applied`.
+- **A nonexistent resource is not a local failure for an action command.** Verified on 2026-11-30:
+  `send`, `btw`, `stop`, `interrupt`, `clean` and `resume` against `res_0000...dead` all exit `0`
+  with `error_code: target_not_found`. A script that only checks the exit status reports a
+  successful send that never happened.
+- A `--json` read that fails exits `2` and prints nothing on stdout, so an empty `data` field now
+  means the read succeeded and the provider had nothing to show.
+- Never treat exit `2` as proof that the command was malformed. A missing target on a read command
+  also exits `2`, so read the message before concluding that the syntax was wrong.
+- A usage error exits `2` and writes the reason to stderr, so a script can distinguish "the
+  command was malformed" from "the Endpoint refused the command".
+- A non-interactive command never silently degrades to a weaker behaviour. If the stronger
+  behaviour is unavailable it fails explicitly rather than returning cached or partial data
+  under the same command name.
+- `logs --follow` ends on SIGINT with `log.follow> follow stopped` and exit `0`. That is a
+  normal stop, not a failure.
+
+## Credentials and Configuration
+
+The CLI resolves configuration from five sources, first match wins per key:
+
+| Rank | Source |
+|---|---|
+| 1 | Explicit flag (`--server-url`, `--token`) |
+| 2 | Process environment |
+| 3 | `/opt/agent-cluster/bin/.env.local` |
+| 4 | `${HOME}/.topsailai/.topsailai_agent_cluster.env` |
+| 5 | Built-in default (`http://127.0.0.1:8080`, empty token) |
+
+Keys: `AGENT_CLUSTER_CLI_SERVER_URL`, `_SERVER_TOKEN`, `_AUTH_MODE`, `_SERVER_PROFILES`,
+`_SERVER_PROFILE_TOKENS`, `_SERVER_PROFILE`, `_SERVER_PROFILE_STICKY_FILE`,
+`_ENDPOINT_TOKENS`, `_HISTORY_FILE`, `_HISTORY_MAX_ENTRIES`, `_HISTORY_MAX_SIZE_MB`,
+`_HISTORY_MAX_BACKUPS`.
+
+The legacy names (`AGENT_CLUSTER_SERVER_URL`, `AGENT_CLUSTER_TOKEN`, `AGENT_CLUSTER_CLI_TOKEN`,
+`AGENT_CLUSTER_ENDPOINT_TOKENS`, `AGENT_CLUSTER_HISTORY_*`) are **no longer read**. A CLI that
+still exports one of them silently uses the built-in default, and no warning is printed.
+
+Two credentials are independent. The Server token is verified by the Server and terminates
+there. The Endpoint token is verified by the Endpoint and forwarded opaquely by the Server, so a
+missing Endpoint token produces a `policy_denied` refusal that the CLI annotates with the
+missing configuration key. In `hmac` mode the Endpoint token must be in `key_id.secret` form; a
+token that cannot be signed is reported as a local configuration error before anything is sent.
+
+## Common Pitfalls
+
+- **Reading the exit status instead of the receipt.** A refused action exits `0`. Parse
+  `status`/`error_code`, or you will report a refusal as a success.
+- **Forgetting `--yes` and calling it a failure.** The refusal is exit `2` with the exact
+  payload printed. Read that payload, then re-run with `--yes` only if it is what you meant.
+- **Passing unquoted multi-word text.** Two words silently become text plus generation; three
+  or more are rejected. Quote the text, or pipe a block and finish it with a standalone `EOF`
+  line or Ctrl+D.
+- **Assuming `list` is fresh.** `list` renders only the persisted inventory. Use `refresh` when
+  the answer must be current, and remember `refresh` is the only command that forces a
+  collection.
+- **Expecting `list` to show every endpoint.** Offline endpoints are omitted by default and
+  reported as a hidden count on stdout; `--all` includes them.
+- **Using a cluster resource ID where a provider session ID is required.** `messages` accepts
+  only the provider session ID, because a stopped session has no cluster resource ID.
+- **Using a provider session ID where a cluster resource ID is required.** `logs` accepts only the
+  cluster resource ID, so `logs ep 20261123131848` fails with
+  `output snapshot failed: unknown_resource` and exits `2` in both the human and `--json` forms.
+  `drive status` is the exception among the drive actions: it also accepts a provider session ID,
+  because it reads persisted data rather than addressing a live process. The two reads take opposite
+  identifiers; see "The Daily Workflow" above.
+- **Treating `model <endpoint> <session>` as always available.** It is a live provider query and
+  can fail with `provider_error`; `model registry` is the machine-level read and is the safer
+  probe.
+- **Assuming `drive stop` stops the agent.** A driver injects input on the operator's behalf; it
+  is not the agent. `drive stop` leaves the agent running.
+- **Assuming `project remove` deletes a folder.** It removes one registry entry only. The folder
+  and its contents are untouched.
+- **Assuming `clean` always deletes something.** It deletes only provider-owned expired
+  artifacts for one exact session. The provider reports four delivery states, and only one of
+  them removed anything: `nothing_to_delete` (no eligible file, or every candidate was skipped
+  by mutation-time revalidation), `preview` (files are eligible but the provider was not
+  confirmed), `partial` (some deletions failed), and `deleted`. The eligibility rule is stated
+  in the provider message: files must be idle and older than three days. Check `deleted` and
+  `failed` rather than assuming success.
+- **Parsing stdout when diagnostics are mixed in.** The resolved Server profile line goes to
+  stderr, so `--json` on stdout stays clean. Do not merge the streams before parsing.
+- **Writing global options after a positional payload.** They are hoisted, so a flag written
+  after the payload is still a flag. That is convenient, and it is also why a mutating command
+  can run when you believed you were only inspecting it. Hoisting stops at `--`: a flag written
+  after the separator is argv, so `exec ep -- ls --yes` runs `ls --yes` unconfirmed instead of
+  confirming the command.
+- **Sending `send` when `btw` was meant, or the reverse.** `send` submits a turn the agent must
+  answer; `btw` injects context into a running agent. Read `state` from `--json list` first, and
+  prefer `btw` when the state is unclear.
+- **Reaching a local agent through the cluster CLI, or a cluster agent through `topsailai
+  runtime`.** The cluster CLI addresses a cluster resource and works across endpoints; `topsailai
+  runtime` addresses one local process. A local task agent also needs `--is-task` on the actions
+  that accept it, and a nonexistent local target exits `3` rather than the cluster's `2`.
+- **Assuming `topsailai2` is portable.** It is the human's spoken name for the cluster CLI, and on
+  this host it is a real symlink to `agent-cluster-cli`. Another host may not have it, so run
+  `agent-cluster-cli` in scripts and treat the symlink as a local convenience.
+
+## Verification Checklist
+
+- [ ] The command spelling was taken from `agent-cluster-cli help <command>`, not recalled.
+- [ ] Every text payload is one quoted argument, or a piped block terminated by `EOF`.
+- [ ] Every mutating command carries `--yes`, and the printed `parameters=` was read first.
+- [ ] The result was judged by `status`/`error_code`, not by the exit status alone.
+- [ ] `--json` was used when the result must be parsed, and stdout was parsed without stderr.
+- [ ] `refresh` was used when the answer had to be current, and `list` was not assumed fresh.
+- [ ] The credential came from the documented source, and no legacy variable name was relied on.
+- [ ] A destructive command was confirmed against the exact target and generation before running.
+- [ ] The entry point matched where the agent runs: `topsailai runtime` for a local process,
+  `agent-cluster-cli` for a cluster resource.
+- [ ] `send` was used only for an agent waiting on input, and `btw` for a running agent.
+- [ ] `logs` was read with the cluster resource ID to see what the agent is actually doing.
+
+## File Structure Description
+
+- **bin/**: None. This skill documents an existing installed binary,
+  `agent-cluster-cli`, and ships no executable of its own.
+- **scripts/**: None. Every command in this skill is invoked directly.
+- **references/**: None. The command grammar, confirmation matrix, JSON shapes and exit codes
+  are complete in this document.
+- **assets/**: None.

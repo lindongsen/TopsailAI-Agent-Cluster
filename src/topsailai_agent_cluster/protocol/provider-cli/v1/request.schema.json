@@ -1,0 +1,983 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://topsailai.dev/agent-cluster/provider-cli/v1/request.schema.json",
+  "title": "Agent Cluster Provider CLI v1 request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol",
+    "major",
+    "minor",
+    "request_id",
+    "function",
+    "adapter_id",
+    "deadline_at_ms",
+    "budget",
+    "payload"
+  ],
+  "properties": {
+    "protocol": {
+      "const": "agent-cluster-adapter"
+    },
+    "major": {
+      "const": 1
+    },
+    "minor": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 0
+    },
+    "request_id": {
+      "$ref": "#/$defs/identifier"
+    },
+    "function": {
+      "enum": [
+        "describe",
+        "discover",
+        "inspect",
+        "resolve",
+        "execute",
+        "query",
+        "query_command",
+        "read_output",
+        "follow_output",
+        "watch"
+      ]
+    },
+    "adapter_id": {
+      "$ref": "#/$defs/identifier"
+    },
+    "invocation_id": {
+      "$ref": "#/$defs/identifier"
+    },
+    "deadline_at_ms": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "budget": {
+      "$ref": "#/$defs/budget"
+    },
+    "target": {
+      "$ref": "#/$defs/target"
+    },
+    "operation": {
+      "$ref": "#/$defs/named_contract"
+    },
+    "query": {
+      "$ref": "#/$defs/standard_query"
+    },
+    "payload": {
+      "not": {
+        "type": "null"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "function": {
+            "const": "execute"
+          }
+        },
+        "required": [
+          "function"
+        ]
+      },
+      "then": {
+        "required": [
+          "invocation_id",
+          "operation"
+        ],
+        "properties": {
+          "target": {
+            "$ref": "#/$defs/mutation_target"
+          }
+        },
+        "not": {
+          "required": [
+            "query"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "function": {
+            "const": "execute"
+          },
+          "operation": {
+            "properties": {
+              "name": {
+                "not": {
+                  "enum": [
+                    "agent.resume",
+                    "agent.drive.stop",
+                    "workspace.clean",
+                    "project.remove"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        "required": [
+          "function",
+          "operation"
+        ]
+      },
+      "then": {
+        "properties": {
+          "target": {
+            "required": [
+              "expected_generation"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "function": {
+            "const": "execute"
+          },
+          "operation": {
+            "properties": {
+              "name": {
+                "not": {
+                  "enum": [
+                    "project.add",
+                    "agent.model.set"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        "required": [
+          "function",
+          "operation"
+        ]
+      },
+      "then": {
+        "required": [
+          "target"
+        ],
+        "properties": {
+          "target": {
+            "$ref": "#/$defs/mutation_target"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "function": {
+            "const": "execute"
+          },
+          "operation": {
+            "properties": {
+              "name": {
+                "const": "agent.start"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        "required": [
+          "function",
+          "operation"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "agent-start-payload.schema.json"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "function": {
+            "const": "execute"
+          },
+          "operation": {
+            "properties": {
+              "name": {
+                "const": "agent.model.select"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        "required": [
+          "function",
+          "operation"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "model-select-payload.schema.json"
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/mutation_target"
+              },
+              {
+                "properties": {
+                  "resource_kind": {
+                    "const": "session"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "function": {
+            "const": "execute"
+          },
+          "operation": {
+            "properties": {
+              "name": {
+                "const": "agent.model.set"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        "required": [
+          "function",
+          "operation"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "model-set-payload.schema.json"
+          }
+        },
+        "not": {
+          "required": [
+            "target"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "function": {
+            "const": "execute"
+          },
+          "operation": {
+            "properties": {
+              "name": {
+                "const": "project.add"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        "required": [
+          "function",
+          "operation"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "project-add-payload.schema.json"
+          }
+        },
+        "not": {
+          "required": [
+            "target"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "function": {
+            "const": "execute"
+          },
+          "operation": {
+            "properties": {
+              "name": {
+                "const": "project.remove"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        "required": [
+          "function",
+          "operation"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "project-remove-payload.schema.json"
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/mutation_target"
+              },
+              {
+                "properties": {
+                  "resource_kind": {
+                    "const": "project"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "function": {
+            "const": "query"
+          }
+        },
+        "required": [
+          "function"
+        ]
+      },
+      "then": {
+        "required": [
+          "query"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "operation"
+              ]
+            },
+            {
+              "required": [
+                "invocation_id"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "function": {
+            "enum": [
+              "inspect",
+              "read_output",
+              "follow_output"
+            ]
+          }
+        },
+        "required": [
+          "function"
+        ]
+      },
+      "then": {
+        "required": [
+          "target"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "operation"
+              ]
+            },
+            {
+              "required": [
+                "query"
+              ]
+            },
+            {
+              "required": [
+                "invocation_id"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "function": {
+            "const": "query_command"
+          }
+        },
+        "required": [
+          "function"
+        ]
+      },
+      "then": {
+        "required": [
+          "invocation_id"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "operation"
+              ]
+            },
+            {
+              "required": [
+                "query"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "function": {
+            "enum": [
+              "describe",
+              "discover",
+              "watch"
+            ]
+          }
+        },
+        "required": [
+          "function"
+        ]
+      },
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "operation"
+              ]
+            },
+            {
+              "required": [
+                "query"
+              ]
+            },
+            {
+              "required": [
+                "invocation_id"
+              ]
+            },
+            {
+              "required": [
+                "target"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "query": {
+            "properties": {
+              "name": {
+                "const": "launch.options"
+              },
+              "version": {
+                "const": "v1"
+              }
+            }
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "launch-options-request.schema.json"
+          }
+        },
+        "not": {
+          "required": [
+            "target"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "query": {
+            "properties": {
+              "name": {
+                "const": "history.messages"
+              },
+              "version": {
+                "const": "v1"
+              }
+            }
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "history-messages-request.schema.json"
+          }
+        },
+        "not": {
+          "required": [
+            "target"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "query": {
+            "properties": {
+              "name": {
+                "const": "model.catalog"
+              },
+              "version": {
+                "const": "v1"
+              }
+            }
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "model-catalog-request.schema.json"
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/target"
+              },
+              {
+                "properties": {
+                  "resource_kind": {
+                    "const": "session"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "query": {
+            "properties": {
+              "name": {
+                "const": "project.catalog"
+              },
+              "version": {
+                "const": "v1"
+              }
+            }
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "project-catalog-request.schema.json"
+          }
+        },
+        "not": {
+          "required": [
+            "target"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "query": {
+            "properties": {
+              "name": {
+                "const": "session.messages"
+              },
+              "version": {
+                "const": "v1"
+              }
+            }
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "session-messages-request.schema.json"
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/target"
+              },
+              {
+                "properties": {
+                  "resource_kind": {
+                    "const": "session"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "query": {
+            "properties": {
+              "name": {
+                "const": "session.metrics"
+              },
+              "version": {
+                "const": "v1"
+              }
+            }
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "session-metrics-request.schema.json"
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/target"
+              },
+              {
+                "properties": {
+                  "resource_kind": {
+                    "const": "session"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "query": {
+            "properties": {
+              "name": {
+                "const": "session.detail"
+              },
+              "version": {
+                "const": "v1"
+              }
+            }
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "session-detail-request.schema.json"
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/target"
+              },
+              {
+                "properties": {
+                  "resource_kind": {
+                    "const": "session"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "function": {
+            "const": "resolve"
+          }
+        },
+        "required": [
+          "function"
+        ]
+      },
+      "then": {
+        "required": [
+          "payload"
+        ],
+        "properties": {
+          "payload": {
+            "$ref": "resolve-payload.schema.json"
+          }
+        },
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "operation"
+              ]
+            },
+            {
+              "required": [
+                "query"
+              ]
+            },
+            {
+              "required": [
+                "invocation_id"
+              ]
+            },
+            {
+              "required": [
+                "target"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^\\S(?:.*\\S)?$"
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_stdout_bytes",
+        "max_stderr_bytes",
+        "max_records"
+      ],
+      "properties": {
+        "max_stdout_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_stderr_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_records": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resource_kind",
+        "provider_resource_key"
+      ],
+      "properties": {
+        "resource_kind": {
+          "enum": [
+            "agent",
+            "session",
+            "task",
+            "launch_profile",
+            "model_profile",
+            "project"
+          ]
+        },
+        "provider_resource_key": {
+          "$ref": "#/$defs/identifier"
+        },
+        "expected_generation": {
+          "$ref": "#/$defs/identifier"
+        },
+        "provider_target": {
+          "type": "string",
+          "maxLength": 4096
+        }
+      }
+    },
+    "mutation_target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resource_kind",
+        "provider_resource_key"
+      ],
+      "properties": {
+        "resource_kind": {
+          "enum": [
+            "agent",
+            "session",
+            "task",
+            "launch_profile",
+            "model_profile",
+            "project"
+          ]
+        },
+        "provider_resource_key": {
+          "$ref": "#/$defs/identifier"
+        },
+        "expected_generation": {
+          "$ref": "#/$defs/identifier"
+        },
+        "provider_target": {
+          "type": "string",
+          "maxLength": 4096
+        }
+      }
+    },
+    "named_contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/identifier"
+        },
+        "version": {
+          "$ref": "#/$defs/identifier"
+        },
+        "target_kinds": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "agent",
+              "session",
+              "task",
+              "launch_profile",
+              "model_profile",
+              "project"
+            ]
+          }
+        },
+        "payload_schema": {
+          "type": "string"
+        },
+        "safety_class": {
+          "enum": [
+            "read_only",
+            "mutating"
+          ]
+        },
+        "required_permission": {
+          "$ref": "#/$defs/identifier"
+        }
+      }
+    },
+    "standard_query": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version"
+      ],
+      "properties": {
+        "name": {
+          "enum": [
+            "launch.options",
+            "history.messages",
+            "model.catalog",
+            "model.registry",
+            "project.catalog",
+            "session.messages",
+            "session.metrics",
+            "session.metrics.batch",
+            "session.detail"
+          ]
+        },
+        "version": {
+          "const": "v1"
+        }
+      }
+    }
+  }
+}

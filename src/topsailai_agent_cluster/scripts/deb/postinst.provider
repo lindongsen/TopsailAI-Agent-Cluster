@@ -1,0 +1,74 @@
+#!/bin/bash
+# Author: DawsonLin
+# Purpose: Debian postinst for the agent-cluster-provider-topsailai package.
+#
+# The Provider CLI installs to one fixed path, so installing this package replaces
+# the executable an Adapter runs. That is the accepted cost of the fixed layout:
+# the alternative wrote the package version into every site configuration, so each
+# Provider release required a configuration rebuild, and a forgotten rewrite left a
+# healthy Endpoint running the previous binary with no error at all.
+#
+# Two checks remain, and both are load-bearing:
+#
+#   - The digest check compares the installed file with the digest recorded in
+#     manifest.json at build time. A fixed path makes this check more important,
+#     not less: dpkg accepts a same-version replacement silently, so the path alone
+#     is never proof that the file at that path is the packaged file.
+#   - The describe check runs the installed binary and compares the identity it
+#     reports with the manifest. A binary that cannot answer describe cannot serve
+#     any request, so installing it would leave an Adapter that fails on every
+#     call.
+#
+# This script deletes nothing. With a fixed path there is no superseded directory
+# to retire, and a maintainer script that removes files is a risk with no benefit.
+
+set -uo pipefail
+
+PROVIDER_TYPE="@PROVIDER_TYPE@"
+PACKAGE_VERSION="@PACKAGE_VERSION@"
+PROVIDER_ROOT="/opt/agent-cluster/providers/${PROVIDER_TYPE}"
+BINARY="${PROVIDER_ROOT}/agent-cluster-provider-${PROVIDER_TYPE}"
+MANIFEST="${PROVIDER_ROOT}/manifest.json"
+
+function fail() {
+    echo "agent-cluster-provider-${PROVIDER_TYPE}: ERROR: $*" >&2
+    exit 1
+}
+
+case "${1:-configure}" in
+    configure) ;;
+    abort-upgrade | abort-remove | abort-deconfigure) exit 0 ;;
+    *) exit 0 ;;
+esac
+
+[ -f "${BINARY}" ] || fail "missing ${BINARY}"
+[ -f "${MANIFEST}" ] || fail "missing ${MANIFEST}"
+
+# The digest proves the installed bytes are the verified bytes. A mismatch means
+# the package payload and its manifest disagree, which no later check can repair.
+expected_digest=$(sed -n 's/.*"sha256":[[:space:]]*"\([0-9a-f]*\)".*/\1/p' "${MANIFEST}")
+[ -n "${expected_digest}" ] || fail "the manifest carries no sha256"
+actual_digest=$(sha256sum "${BINARY}" | cut -d' ' -f1)
+[ "${expected_digest}" = "${actual_digest}" ] ||
+    fail "digest mismatch for ${BINARY}: manifest ${expected_digest}, installed ${actual_digest}"
+
+# The describe probe proves the binary runs and reports the identity its manifest
+# records. It is a read-only request: no provider command is invoked.
+describe_request='{"protocol":"agent-cluster-adapter","major":1,"minor":0,"request_id":"postinst-identity","function":"describe","adapter_id":"postinst-identity","deadline_at_ms":9999999999999,"budget":{"max_stdout_bytes":1048576,"max_stderr_bytes":65536,"max_records":10000},"payload":{}}'
+describe_response=$(printf '%s' "${describe_request}" | "${BINARY}") ||
+    fail "${BINARY} did not answer describe"
+reported_type=$(printf '%s' "${describe_response}" | sed -n 's/.*"provider_type":"\([^"]*\)".*/\1/p')
+reported_version=$(printf '%s' "${describe_response}" | sed -n 's/.*"provider_version":"\([^"]*\)".*/\1/p')
+manifest_version=$(sed -n 's/.*"provider_version":[[:space:]]*"\([^"]*\)".*/\1/p' "${MANIFEST}")
+[ "${reported_type}" = "${PROVIDER_TYPE}" ] ||
+    fail "${BINARY} reports provider_type ${reported_type}, expected ${PROVIDER_TYPE}"
+[ -n "${manifest_version}" ] || fail "the manifest carries no provider_version"
+[ "${reported_version}" = "${manifest_version}" ] ||
+    fail "${BINARY} reports provider_version ${reported_version}, manifest records ${manifest_version}"
+
+# The package version is reported rather than checked, because the manifest already
+# records it and the binary reports its own identity. Printing it is what lets an
+# operator confirm which package replaced the executable at this fixed path.
+echo "agent-cluster-provider-${PROVIDER_TYPE}: installed ${PACKAGE_VERSION} at ${BINARY}" >&2
+
+exit 0
