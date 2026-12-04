@@ -25,15 +25,27 @@
 # Usage: s5_live_return_to_primary.sh [--dry-run]
 set -uo pipefail
 
-SECONDARY_HOST="192.168.2.3"
-PRIMARY_CONTAINER="agent-cluster-server-primary"
-CLI="/opt/agent-cluster/bin/agent-cluster-cli"
-ENDPOINTS=("ai-dev" "topsailai-dev")
-ENDPOINT_LOG="/opt/agent-cluster/logs/endpoint"
+SECONDARY_HOST="${AGENT_CLUSTER_SECONDARY_HOST:-}"
+PRIMARY_CONTAINER="${AGENT_CLUSTER_PRIMARY_CONTAINER:-agent-cluster-server-primary}"
+CLI="${AGENT_CLUSTER_CLI:-/opt/agent-cluster/bin/agent-cluster-cli}"
+ENDPOINT_LOG="${AGENT_CLUSTER_ENDPOINT_LOG:-/opt/agent-cluster/logs/endpoint}"
 WINDOW_SECONDS=90
 FALLBACK_WINDOW_SECONDS=120
 DRY_RUN=0
 [ "${1:-}" = "--dry-run" ] && DRY_RUN=1
+
+# The deployment this test drives is site-specific, so every site value comes from
+# the environment. A missing value fails loudly here instead of silently driving an
+# empty host or an unintended endpoint set.
+if [ -z "$SECONDARY_HOST" ]; then
+	echo "s5: AGENT_CLUSTER_SECONDARY_HOST is required (the secondary Server host)" >&2
+	exit 2
+fi
+if [ -z "${AGENT_CLUSTER_ENDPOINTS:-}" ]; then
+	echo "s5: AGENT_CLUSTER_ENDPOINTS is required (space-separated endpoint names)" >&2
+	exit 2
+fi
+read -r -a ENDPOINTS <<< "$AGENT_CLUSTER_ENDPOINTS"
 
 SECONDARY_PID=""
 FROZEN=0
@@ -78,12 +90,11 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 # endpoint_log_path resolves one Endpoint's log file inside its own container.
+# An Endpoint runs in a container named after itself and writes ac.<name>.log, so
+# the mapping is derived from the name instead of listing site-specific pairs.
 endpoint_log_path() {
 	local name="$1"
-	case "$name" in
-	ai-dev) echo "ai-dev:$ENDPOINT_LOG/ac.ai-dev.log" ;;
-	topsailai-dev) echo "topsailai-dev:$ENDPOINT_LOG/ac.topsailai-dev.log" ;;
-	esac
+	echo "$name:$ENDPOINT_LOG/ac.$name.log"
 }
 
 log_size() {

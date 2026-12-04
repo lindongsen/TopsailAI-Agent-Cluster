@@ -81,8 +81,8 @@ There are exactly three scopes, and the prompt always shows which one is active:
 
 ```text
 workspace>                        the root scope; every endpoint and session
-endpoint[ai-dev/ac.ai-dev]>       one machine, shown as hostname/endpoint-id
-session[ai-dev/20261123131848]>   one session on one machine
+endpoint[node-1/ac.node-1]>       one machine, shown as hostname/endpoint-id
+session[node-1/20261123131848]>   one session on one machine
 ```
 
 Navigation is one command, `cd`, with these forms:
@@ -193,14 +193,14 @@ The same token works for `logs`, and it works for `messages` once a scope names 
 ```text
 workspace> logs 20261123131848 -n 2          # works: retried as a session ID
 workspace> cd 2                              # enter the session by row
-session[ai-dev/wa-378ec90c6615]> messages    # works: the scope names the target
+session[node-1/wa-378ec90c6615]> messages    # works: the scope names the target
 ```
 
 Three ways to avoid the trap, in order of preference:
 
 1. **Use the row number.** `cd 1` then bare `messages`. This is the intended workflow and needs no
    identifier at all.
-2. **Enter the endpoint first.** `cd ai-dev` then `messages 20261123131848`, because endpoint scope
+2. **Enter the endpoint first.** `cd node-1` then `messages 20261123131848`, because endpoint scope
    resolves the token as a session ID.
 3. **Use the standalone surface** when a script must pass an identifier:
    `agent-cluster-cli messages <endpoint> <provider-session-id>`.
@@ -283,7 +283,7 @@ command. It asks for the two things it cannot infer — the working folder and t
 resolves the launch profile itself, so the operator never types a profile ID or revision.
 
 ```text
-endpoint[topsail/ac.topsail]> start
+endpoint[node-1/ac.node-1]> start
 1. data-hub (/qrew/data-hub)
 2. host-dev (/work/hosts/host-dev)
 ...
@@ -342,8 +342,8 @@ profile ID.
 working directory. It is the REPL spelling of the standalone `exec` command.
 
 ```text
-session[ai-dev/20261123131848]> ! ls -1 | head -3
-endpoint[ai-dev]> ! git status --short
+session[node-1/20261123131848]> ! ls -1 | head -3
+endpoint[node-1]> ! git status --short
 ```
 
 It requires a session or endpoint scope, because the working directory comes from the target:

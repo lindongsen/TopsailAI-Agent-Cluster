@@ -129,7 +129,7 @@ including the booleans and the timestamp.
 | `AGENT_CLUSTER_STATE` | `waiting_input` | The state just observed. It is the standard cluster vocabulary, never a provider word. |
 | `AGENT_CLUSTER_PREVIOUS_STATE` | `running` | The state observed on the previous collection for the same session identity. |
 | `AGENT_CLUSTER_ENDPOINT_ID` | opaque ID | The Endpoint that reported the session. Use it to address the machine in a follow-up CLI call. |
-| `AGENT_CLUSTER_CLUSTER_SESSION_ID` | opaque ID | The cluster's own session identity, for example `res_e6f6ea3d416b4753f55ac6216ce97552`. It is an internal key: the CLI rejects it as a target, so never pass it to a follow-up command. |
+| `AGENT_CLUSTER_CLUSTER_SESSION_ID` | opaque ID | The cluster's own session identity, for example `res_0123456789abcdef0123456789abcdef`. It is an internal key: the CLI rejects it as a target, so never pass it to a follow-up command. |
 | `AGENT_CLUSTER_PROVIDER_SESSION_ID` | provider string | The provider's own session identifier, for example `wa-aebcb3f761e5`. **This is the identity to use in a follow-up CLI call**, and the one `list` prints. |
 | `AGENT_CLUSTER_SESSION_NAME` | provider string | The display name the provider reported. It is untrusted text, so never `eval` it. |
 | `AGENT_CLUSTER_PROVIDER_GENERATION` | opaque string | The provider process generation. A changed generation means a different process, so the trigger treats it as a new subject rather than a transition. |
@@ -360,7 +360,7 @@ transition:
 ```bash
 $HOME/.topsailai/topsailai-agent-cluster.triggers/running_to_waiting_input/weixin.py \
   --text "manual check" \
-  --name "demo-session" --endpoint ac.topsail \
+  --name "demo-session" --endpoint ac.node-1 \
   --session-id wa-0123456789ab \
   --previous-state running --state waiting_input
 
@@ -400,7 +400,7 @@ Read the shipped files rather than retyping this excerpt, so the installed scrip
 documented behaviour cannot drift apart.
 
 The popup body names the session and the Endpoint, for example
-`demo-session on ai-dev is waiting for input`. It is built from `AGENT_CLUSTER_SESSION_NAME` and
+`demo-session on node-1 is waiting for input`. It is built from `AGENT_CLUSTER_SESSION_NAME` and
 `AGENT_CLUSTER_ENDPOINT_ID`, and it degrades to a generic sentence when either is empty, so a
 popup never shows a dangling `on`. The title and the phrase come from the observed state rather
 than from a hardcoded transition, so the same file reads correctly under any transition directory;

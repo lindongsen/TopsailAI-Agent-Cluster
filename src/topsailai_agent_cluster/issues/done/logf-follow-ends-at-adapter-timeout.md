@@ -28,10 +28,10 @@ watched is still running and still producing output.
 
 ## Measured evidence
 
-One read-only follow against a live session on `ac.topsail`:
+One read-only follow against a live session on `ac.node-1`:
 
 ```text
-agent-cluster-cli logf ac.topsail res_89664d749d3a639b6bf23d255944363e
+agent-cluster-cli logf ac.node-1 res_0123456789abcdef0123456789abcdef
 exit=0 elapsed=120s
 log.follow> follow ended: cancelled
 ```
@@ -43,7 +43,7 @@ The Endpoint log records the same event with the cause:
 "error":"cancelled: context deadline exceeded"
 ```
 
-`/opt/agent-cluster/logs/endpoint/ac.topsail.log` contains this entry repeatedly, at every hour of
+`/opt/agent-cluster/logs/endpoint/ac.node-1.log` contains this entry repeatedly, at every hour of
 2026-11-19 and 2026-11-20, always with `error_code":"cancelled"` and
 `error":"cancelled: context deadline exceeded"`.
 
@@ -144,17 +144,17 @@ follow_timeout"), which implements candidate direction 1. Verified on the deploy
 The deployed `node.conf` sets no `FOLLOW_*` key and the running Endpoint passes no
 `--follow-timeout` flag, so the 30-minute default is in force.
 
-A live follow against `ac.ai-dev` outlived the previous 120-second bound:
+A live follow against `ac.node-2` outlived the previous 120-second bound:
 
 ```text
-agent-cluster-cli logf ac.ai-dev res_50da448edfd53f9b19032af9354c290e
+agent-cluster-cli logf ac.node-2 res_fedcba9876543210fedcba9876543210
 exit=124 elapsed=150s bytes=82132
 (no "follow ended" line: the stream was still running when the harness stopped it)
 ```
 
 The stream produced no self-termination line and no follow failure was logged during that
 window. The last `cancelled: context deadline exceeded` entry in
-`/opt/agent-cluster/logs/endpoint/ac.topsail.log` is `2026-11-20T21:17:58`, before the deployed
+`/opt/agent-cluster/logs/endpoint/ac.node-1.log` is `2026-11-20T21:17:58`, before the deployed
 build; no `follow_timeout` entry exists because no follow has yet reached the new 30-minute
 bound.
 

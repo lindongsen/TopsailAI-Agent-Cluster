@@ -73,16 +73,16 @@ agent-cluster-cli --json list 2>/dev/null \
 ```
 
 ```text
-ac.ai-dev	res_50da448edfd53f9b19032af9354c290e	20261123131848	636422598
+ac.node-1	res_0123456789abcdef0123456789abcdef	20261123131848	636422598
 ```
 
 ```bash
 # 2. Conversation: the PROVIDER session ID, and it is oldest-first, so tail it
-agent-cluster-cli --json messages ac.ai-dev 20261123131848 -c 2000 2>/dev/null \
+agent-cluster-cli --json messages ac.node-1 20261123131848 -c 2000 2>/dev/null \
   | jq -r '.messages[-2:][] | "--- #\(.no) \(.role) ---\n\(.content)"'
 
 # 3. Recent output: the CLUSTER resource ID; -n and --lines are the same bound
-agent-cluster-cli --json logs ac.ai-dev res_50da448edfd53f9b19032af9354c290e -n 50 2>/dev/null \
+agent-cluster-cli --json logs ac.node-1 res_0123456789abcdef0123456789abcdef -n 50 2>/dev/null \
   | jq -r '.data'
 ```
 
@@ -208,7 +208,7 @@ own stdout: the tool calls it is issuing, the token statistics, and the model's 
 
 ```bash
 # The cluster resource ID, not the provider session ID
-agent-cluster-cli logs ac.topsail res_6b6075f48fc06b7b4686448b595a49ff -n 50 2>/dev/null
+agent-cluster-cli logs ac.node-1 res_0123456789abcdef0123456789abcdef -n 50 2>/dev/null
 ```
 
 The snapshot is bounded by `-n` and reports `truncated: true` when the bound cut the head, so a
@@ -313,32 +313,32 @@ literal data. `exec` keeps its own `--` because the terminator is part of its sy
 |---|---|---|
 | `topsailai-default` (provider key) | `adapter_not_configured` | no mapping, and no adapter by that name |
 | `topsailai-local` (adapter ID) | `profile_not_found` | resolves as a resource but is not a launch profile |
-| `res_5e008617bdff66ddb4a97da1741921de` | `null` | works |
+| `res_0123456789abcdef0123456789abcdef` | `null` | works |
 
 **How to find the resource ID.** No CLI subcommand lists launch profiles, so the two supported ways are the interactive wizard and the Server read API. `start` in the REPL queries `GET /api/v1/launch-options?endpoint_id=<id>` and prints one numbered row per handler, and the same route can be called directly when a script needs the catalog. Reading the endpoint's own SQLite is the fallback when neither is reachable; the server container bind-mounts that file from the host:
 
 ```bash
 python3 -c "
 import sqlite3
-c=sqlite3.connect('file:/opt/agent-cluster/data/endpoint/ac.topsail/endpoint.sqlite?mode=ro',uri=True)
+c=sqlite3.connect('file:/opt/agent-cluster/data/endpoint/ac.node-1/endpoint.sqlite?mode=ro',uri=True)
 cur=c.cursor()
 cur.execute(\"SELECT adapter_id,provider_resource_key,resource_id FROM resource_mapping WHERE resource_kind='launch_profile'\")
 for r in cur.fetchall(): print(r)
 "
 ```
 
-Observed on `ac.topsail` (2026-12-03), the only row:
-`('topsailai-local', 'topsailai-default', 'res_5e008617bdff66ddb4a97da1741921de')`
+Observed on `ac.node-1` (2026-12-03), the only row:
+`('topsailai-local', 'topsailai-default', 'res_0123456789abcdef0123456789abcdef')`
 
-The path is per endpoint: `/opt/agent-cluster/data/endpoint/{endpoint_id}/endpoint.sqlite`. Only `ac.topsail` had a directory at the time of measurement; the other endpoints are unverified.
+The path is per endpoint: `/opt/agent-cluster/data/endpoint/{endpoint_id}/endpoint.sqlite`. Only `ac.node-1` had a directory at the time of measurement; the other endpoints are unverified.
 
 **`--profile-revision` is validated.** The current value is `topsailai-launch-v1` (`providers/topsailai/src/query.go:17`). A wrong revision returns `profile_revision_mismatch`, so it is a real check, not decoration.
 
 **Working command, single-line task:**
 
 ```bash
-agent-cluster-cli start ac.topsail ignored \
-  --profile res_5e008617bdff66ddb4a97da1741921de \
+agent-cluster-cli start ac.node-1 ignored \
+  --profile res_0123456789abcdef0123456789abcdef \
   --profile-revision topsailai-launch-v1 \
   --folder /path/to/project \
   --task "the task text" \
@@ -348,8 +348,8 @@ agent-cluster-cli start ac.topsail ignored \
 **Working command, multi-line task via stdin.** This is the form to prefer: the non-interactive form reads a multi-line task and terminates on a standalone `EOF` line or Ctrl+D. The accepted task is echoed verbatim before submission, so it can be checked. The REPL wizard reaches the same multi-line reader when `start.task>` is answered with an empty line, so neither surface is limited to one line.
 
 ```bash
-printf 'line one\nline two\nline three\nEOF\n' | agent-cluster-cli start ac.topsail ignored \
-  --profile res_5e008617bdff66ddb4a97da1741921de \
+printf 'line one\nline two\nline three\nEOF\n' | agent-cluster-cli start ac.node-1 ignored \
+  --profile res_0123456789abcdef0123456789abcdef \
   --profile-revision topsailai-launch-v1 \
   --folder /path/to/project \
   --yes
@@ -361,7 +361,7 @@ An empty multi-line task is rejected rather than submitting nothing.
 
 ```bash
 agent-cluster-cli --json list --all | jq -r '.[] | select(.provider_session_id=="<sid>") | [.cluster_session_id,.state,.provider_generation] | @tsv'
-agent-cluster-cli --json messages ac.topsail <sid> -c 2000 | jq -r '.messages[] | "--- \(.role) ---\n\(.content)"'
+agent-cluster-cli --json messages ac.node-1 <sid> -c 2000 | jq -r '.messages[] | "--- \(.role) ---\n\(.content)"'
 ```
 
 The `messages` read is the real proof the task arrived. A session row alone is not.
@@ -390,7 +390,7 @@ Every mutating command refuses to run without `--yes` and exits `2` with a messa
 the operation, the target and the exact payload:
 
 ```text
-confirmation required for send target=res_8e7ef4b41d733a75867ccbff38c1dcd0 parameters={"text":"probe"}; rerun with --yes
+confirmation required for send target=res_fedcba9876543210fedcba9876543210 parameters={"text":"probe"}; rerun with --yes
 ```
 
 The target is rendered as whichever identity the request carries: a cluster resource ID, or
@@ -522,7 +522,7 @@ Three failure classes exist, and the difference decides what a script must do:
 | Class | Exit | Example | Meaning |
 |---|---|---|---|
 | **Receipt rejection** | `0` | `resume` on a live session → `status: rejected`, `error_code: target_still_active`; `send` to a nonexistent resource → `error_code: target_not_found` | The command reached the Endpoint and was refused. The receipt is the authority |
-| **Local or transport failure** | `2` | `show no-such-endpoint` → `endpoint or session "..." was not found`; `info res_doesnotexist` → `session "..." was not found on any endpoint`; `status cmd_doesnotexist` → `server request failed (404): not_found`; `send topsail ...` → `endpoint "topsail" inventory not found` | The command never produced a receipt. Nothing was submitted |
+| **Local or transport failure** | `2` | `show no-such-endpoint` → `endpoint or session "..." was not found`; `info res_doesnotexist` → `session "..." was not found on any endpoint`; `status cmd_doesnotexist` → `server request failed (404): not_found`; `send node-1 ...` → `endpoint "node-1" inventory not found` | The command never produced a receipt. Nothing was submitted |
 | **Read failure** | `2` | `--json logs ep <provider-session-id>` → stderr `output snapshot failed: unknown_resource`, stdout empty | The read failed. One shared guard performs the read and the check before either renderer runs, so the human and `--json` forms fail identically |
 
 Consequences you must respect:
