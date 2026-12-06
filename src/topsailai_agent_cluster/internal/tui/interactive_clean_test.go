@@ -71,7 +71,7 @@ func TestCleanWorksInWorkspaceAndEndpointScopes(t *testing.T) {
 func TestCleanIsUnavailableInSessionScope(t *testing.T) {
 	stub := cleanInteractiveStub{interactiveStub: scopeStub()}
 	_, diagnostics := runScope(t, stub, "cd endpoint-1/res-1\nclean res-1\nexit\n", ColorPolicy{})
-	assertActionableError(t, diagnostics, `error: command "clean" is unavailable in session scope; available commands: list, cd, show, info, stop, btw, interrupt, ctl, drive, logs, send, status, refresh, messages, model, help, quit, exit`)
+	assertActionableError(t, diagnostics, `error: command "clean" is unavailable in session scope; available commands: list, cd, show, info, stop, btw, interrupt, ctl, drive, logs, events, send, status, refresh, messages, model, help, quit, exit`)
 	if stub.admit != 0 {
 		t.Fatalf("session-scope clean admitted %d commands", stub.admit)
 	}

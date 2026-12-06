@@ -43,6 +43,7 @@ var operationScenarioMarkers = map[string]string{
 	protocolOperationAgentModelSet:      "the agent model set command is submitted",
 	protocolOperationOutputRead:         "the output snapshot is read with the",
 	protocolOperationOutputFollow:       "the output follow is read with the",
+	protocolOperationEventsStream:       "the events stream is read with the",
 	protocolOperationCommandExec:        "the command exec operation is submitted",
 	protocolOperationProjectAdd:         "the project add command is submitted",
 	protocolOperationProjectRemove:      "the project remove command is submitted",
@@ -75,6 +76,7 @@ const (
 	protocolOperationAgentModelSelect   = protocol.OperationAgentModelSelect
 	protocolOperationOutputRead         = protocol.OperationOutputRead
 	protocolOperationOutputFollow       = protocol.OperationOutputFollow
+	protocolOperationEventsStream       = protocol.OperationEventsStream
 	protocolOperationCommandExec        = protocol.OperationCommandExec
 	protocolOperationProjectAdd         = protocol.OperationProjectAdd
 	protocolOperationProjectRemove      = protocol.OperationProjectRemove

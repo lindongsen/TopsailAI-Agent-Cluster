@@ -49,7 +49,7 @@ func TestServeDescribe(t *testing.T) {
 	if !response.OK || response.Descriptor == nil {
 		t.Fatalf("response = %+v", response)
 	}
-	wantFunctions := []string{functionDescribe, functionDiscover, functionInspect, functionResolve, functionExecute, functionQuery, functionReadOutput, functionFollowOutput}
+	wantFunctions := []string{functionDescribe, functionDiscover, functionInspect, functionResolve, functionExecute, functionQuery, functionReadOutput, functionFollowOutput, functionFollowEvents}
 	if got := response.Descriptor.Functions; !reflect.DeepEqual(got, wantFunctions) {
 		t.Fatalf("functions = %v want %v", got, wantFunctions)
 	}
@@ -84,9 +84,12 @@ func TestServeRejectsExtraDocument(t *testing.T) {
 // TestDispatchRejectsUnimplementedFunction verifies fail-closed dispatch.
 //
 // The function must be one this executable genuinely does not serve. execute is
-// implemented now, so using it here would assert the opposite of the truth.
+// implemented now, so using it here would assert the opposite of the truth. The
+// name is a literal rather than a constant because `watch` was removed from the
+// contract: the Cluster-side Watch seam was deleted, so no constant remains and
+// the literal is what keeps this test asserting a real absence.
 func TestDispatchRejectsUnimplementedFunction(t *testing.T) {
-	response := newProvider(stubCommandRunner{}, controlCatalog{}, supportedPlatform, "", "").dispatch(context.Background(), validRequest(functionWatch))
+	response := newProvider(stubCommandRunner{}, controlCatalog{}, supportedPlatform, "", "").dispatch(context.Background(), validRequest("watch"))
 	if response.OK || response.Error == nil {
 		t.Fatalf("response = %+v", response)
 	}

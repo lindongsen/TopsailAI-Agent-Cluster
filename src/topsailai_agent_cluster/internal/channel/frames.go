@@ -117,6 +117,23 @@ const (
 	// streaming, so a follow that already sent its terminal frame is never
 	// cancelled twice.
 	FrameOutputFollowCancel = "output_follow_cancel"
+	// FrameEventsStreamRequest starts one events stream. It is a separate frame
+	// type from every read frame because an events stream has many responses and
+	// no persisted source: the provider publishes events only after a subscriber
+	// attaches, so there is nothing to read again and nothing to snapshot.
+	FrameEventsStreamRequest = "events_stream_request"
+	// FrameEventsChunk carries one bounded batch of provider events.
+	FrameEventsChunk = "events_chunk"
+	// FrameEventsEnd terminates one events stream. It is always the last frame for
+	// its request ID, so a consumer that stops receiving chunks without it treats
+	// the stream as interrupted rather than complete.
+	FrameEventsEnd = "events_end"
+	// FrameEventsStreamCancel tells the Endpoint to stop one events stream. It
+	// exists for the same reason FrameOutputFollowCancel does: an events stream's
+	// lifetime is decided by the consumer, and without this frame the Endpoint
+	// would keep the stream goroutine, its slot and the provider child alive until
+	// the follow budget expired.
+	FrameEventsStreamCancel = "events_stream_cancel"
 	// InitiatorEndpoint marks a connection dialed by the Endpoint.
 	InitiatorEndpoint = "endpoint"
 	// InitiatorServer marks a connection dialed by the Server.
@@ -176,6 +193,9 @@ type Frame struct {
 	OutputFollowRequest *protocol.OutputFollowRequest    `json:"output_follow_request,omitempty"`
 	OutputChunk         *protocol.OutputChunk            `json:"output_chunk,omitempty"`
 	OutputEnd           *protocol.OutputEnd              `json:"output_end,omitempty"`
+	EventsStreamRequest *protocol.EventsStreamRequest    `json:"events_stream_request,omitempty"`
+	EventsChunk         *protocol.EventsChunk            `json:"events_chunk,omitempty"`
+	EventsEnd           *protocol.EventsEnd              `json:"events_end,omitempty"`
 	// EndpointCredential is the caller's Endpoint credential, forwarded verbatim
 	// by the Server and verified by the Endpoint policy check.
 	//

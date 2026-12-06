@@ -172,8 +172,7 @@ func (*coverageAdapter) ReadOutput(context.Context, adapter.OutputRequest) (adap
 func (*coverageAdapter) QueryCommand(context.Context, adapter.CommandQuery) (adapter.CommandResult, error) {
 	return adapter.CommandResult{}, nil
 }
-func (*coverageAdapter) Watch(context.Context) (<-chan adapter.Event, error) { return nil, nil }
-func (*coverageAdapter) Close() error                                        { return nil }
+func (*coverageAdapter) Close() error { return nil }
 
 type coverageHeartbeater struct {
 	err    error

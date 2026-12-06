@@ -243,6 +243,8 @@ func unitC19MainHelp() string {
 		"  drive [start|stop|status] [session]   manage a session driver by row number or session ID; drive stop leaves the agent running\n" +
 		"  logs [-n <lines>] [-f|--follow] [session]\n" +
 		"                                        show one session's output by row number or session ID; -n <lines> bounds the trailing lines and -f streams until a key is pressed\n" +
+		"  events [--max-events N] [--event-types P] [--exclude-event-types P] [--all] [-f|--follow] [session]\n" +
+		"                                        stream one session's provider events by row number or session ID; the default view hides tool-call payload events, --all shows them, and -f streams until a key is pressed\n" +
 		"  status [command-id]                   show command result\n" +
 		"  refresh [endpoint] [-a|--all]         refresh inventories\n" +
 		unitC19WatchHelpLine() +

@@ -45,5 +45,12 @@ func serve(reader io.Reader, writer io.Writer) error {
 	if request.Function == functionFollowOutput {
 		return provider.followOutput(context.Background(), request, writer)
 	}
+	// follow_events is dispatched here rather than in the switch below because it
+	// writes JSONL frames directly instead of one response envelope, exactly like
+	// follow_output. Routing it through dispatch would encode a single envelope
+	// over a stream.
+	if request.Function == functionFollowEvents {
+		return provider.followEvents(context.Background(), request, writer)
+	}
 	return encodeResponse(writer, provider.dispatch(context.Background(), request))
 }

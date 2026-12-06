@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -393,6 +394,130 @@ func (c *APIClient) FollowOutputRequest(ctx context.Context, request protocol.Ou
 			if record.Type == "end" {
 				chunk.End = true
 				chunk.ErrorCode = record.ErrorCode
+			}
+			select {
+			case records <- chunk:
+			case <-ctx.Done():
+				return
+			}
+			if chunk.End {
+				return
+			}
+		}
+	}()
+	return records, nil
+}
+
+// EventsChunk is one streamed events record delivered by StreamEvents. It is an
+// alias of the protocol record so the terminal surfaces consume the same
+// vocabulary without importing this HTTP client.
+type EventsChunk = protocol.EventsStreamRecord
+
+// StreamEvents streams one provider process's own events until the stream ends
+// or ctx is cancelled.
+//
+// It is a separate method from FollowOutput rather than a mode of it, because the
+// two capabilities are authorized separately: an operator allowed to read stdout
+// is not thereby allowed to read tool-call payloads. The Server route and the
+// Endpoint policy both keep them apart, so the client must not merge them.
+//
+// The Server answers with newline-delimited JSON, so this decodes records
+// incrementally instead of reusing request(). Cancelling ctx closes the response
+// body, which releases the stream at the Server; the Server then sends
+// events_stream_cancel to the Endpoint, which cancels the stream and releases its
+// slot, so the provider child stops instead of streaming into a queue nobody
+// reads.
+func (c *APIClient) StreamEvents(ctx context.Context, request protocol.EventsStreamRequest) (<-chan EventsChunk, error) {
+	endpointID := request.EndpointID
+	values := url.Values{}
+	values.Set("endpoint_id", endpointID)
+	values.Set("resource_id", request.ResourceID)
+	if request.ProviderGeneration != "" {
+		values.Set("provider_generation", request.ProviderGeneration)
+	}
+	if request.ProviderTarget != "" {
+		values.Set("provider_target", request.ProviderTarget)
+	}
+	if request.MaxEvents > 0 {
+		values.Set("max_events", strconv.Itoa(request.MaxEvents))
+	}
+	if request.MaxBytes > 0 {
+		values.Set("max_bytes", strconv.Itoa(request.MaxBytes))
+	}
+	// The filters travel as comma-separated values because the Server parses them
+	// with splitCSV, which is the same shape the configuration loader uses for a
+	// list. An empty slice is omitted rather than sent as an empty value, so an
+	// absent filter stays absent instead of becoming one empty filter.
+	if len(request.EventTypes) > 0 {
+		values.Set("event_types", strings.Join(request.EventTypes, ","))
+	}
+	if len(request.ExcludeEventTypes) > 0 {
+		values.Set("exclude_event_types", strings.Join(request.ExcludeEventTypes, ","))
+	}
+	if request.Quiet {
+		values.Set("quiet", "true")
+	}
+	if request.Follow {
+		values.Set("follow", "true")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/api/v1/event-stream?"+values.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.applyServerCredential(req, nil); err != nil {
+		return nil, err
+	}
+	if err := c.applyEndpointCredential(req, c.withEndpointOperation(ctx, endpointID, protocol.OperationEventsStream), nil); err != nil {
+		return nil, err
+	}
+	httpClient := c.HTTPClient
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		return nil, c.explainRefusal(decodeFailure("server events stream failed", resp), endpointID)
+	}
+	records := make(chan EventsChunk, 64)
+	go func() {
+		defer resp.Body.Close()
+		defer close(records)
+		decoder := json.NewDecoder(resp.Body)
+		for {
+			var record struct {
+				Type         string           `json:"type"`
+				Events       []protocol.Event `json:"events"`
+				ObservedAtMS int64            `json:"observed_at_ms"`
+				Truncated    bool             `json:"truncated"`
+				Quiet        bool             `json:"quiet"`
+				ErrorCode    string           `json:"error_code"`
+			}
+			if err := decoder.Decode(&record); err != nil {
+				// A stream that stops without an end record is reported as
+				// interrupted, never as a clean finish. This matters more here
+				// than for output: the provider channel has no replay, so a
+				// consumer that mistook an interruption for a clean end would
+				// believe it had seen everything that happened.
+				if ctx.Err() == nil {
+					select {
+					case records <- EventsChunk{End: true, ErrorCode: "stream_interrupted"}:
+					case <-ctx.Done():
+					}
+				}
+				return
+			}
+			chunk := EventsChunk{Events: record.Events, ObservedAtMS: record.ObservedAtMS, Truncated: record.Truncated}
+			if record.Type == "end" {
+				chunk.End = true
+				chunk.ErrorCode = record.ErrorCode
+				// The quiet view is carried on the terminal record so a consumer
+				// that reads only the stream learns that records were omitted by
+				// request rather than by the provider having nothing to report.
+				chunk.Quiet = record.Quiet
 			}
 			select {
 			case records <- chunk:

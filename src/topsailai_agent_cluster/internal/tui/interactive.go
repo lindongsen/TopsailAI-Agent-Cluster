@@ -121,6 +121,12 @@ type interactiveState struct {
 	// follow is the armed output-follow intent; it is consumed by the next
 	// prompt, so a keypress that stops the stream cannot re-arm it.
 	follow *followRequest
+	// events is the armed provider-event intent; it is consumed by the next
+	// prompt, so a keypress that stops the stream cannot re-arm it. It is
+	// separate from follow because the two streams carry different data: follow
+	// reads a persisted output file, while events reads a live push channel that
+	// cannot be replayed.
+	events *eventsRequest
 	// history is the row-number namespace produced by the most recent history
 	// render. It is nil until history renders, and rendering a list clears it, so
 	// a number always means the row of the table the operator last saw.
@@ -361,6 +367,17 @@ func RunInteractive(parent context.Context, api InteractiveAPI, input io.Reader,
 					watch.Stop()
 				}
 				watch = follow
+			}
+			// An armed events stream takes precedence over an armed follow stream,
+			// because both write to the same terminal rows and only one can own
+			// them. One command arms one intent, so this ordering only decides the
+			// case where a stale intent survived; the superseded stream is stopped
+			// here so its goroutine never outlives the prompt that armed it.
+			if events := startEvents(readCtx, api, &state, options); events != nil {
+				if watch != nil {
+					watch.Stop()
+				}
+				watch = events
 			}
 			if watch != nil && options.WatchReader != nil {
 				line, overflow, err = options.WatchReader.ReadLineWithWatch(readCtx, prompt.String(), true, options.LineLimit, watch)
@@ -633,6 +650,8 @@ func executeInteractiveLine(ctx context.Context, api InteractiveAPI, state *inte
 		return false, interactiveInfo(ctx, api, state, rest, out)
 	case "logs":
 		return false, interactiveLogs(ctx, api, state, strings.TrimSpace(rest), options.MaxBytes, options.MaxLines, trustedOut, options.Color)
+	case "events":
+		return false, interactiveEvents(ctx, api, state, strings.TrimSpace(rest), options.MaxBytes, trustedOut, options.Color)
 	case "status":
 		return false, interactiveStatus(ctx, api, state, strings.TrimSpace(rest), out)
 	case "refresh":

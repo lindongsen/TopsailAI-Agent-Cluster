@@ -92,7 +92,7 @@ func (r Request) Validate() error {
 		return r.validateExecute()
 	case FunctionQuery:
 		return r.validateQuery()
-	case FunctionInspect, FunctionReadOutput, FunctionFollowOutput:
+	case FunctionInspect, FunctionReadOutput, FunctionFollowOutput, FunctionFollowEvents:
 		return r.validateTargetedRead()
 	case FunctionResolve:
 		return r.validateResolve()
@@ -794,7 +794,7 @@ func decodeStrict(data []byte, target any) error {
 func isFunction(value string) bool {
 	switch value {
 	case FunctionDescribe, FunctionDiscover, FunctionInspect, FunctionResolve, FunctionExecute, FunctionQuery,
-		FunctionQueryCommand, FunctionReadOutput, FunctionFollowOutput, FunctionWatch:
+		FunctionQueryCommand, FunctionReadOutput, FunctionFollowOutput, FunctionFollowEvents, FunctionWatch:
 		return true
 	default:
 		return false

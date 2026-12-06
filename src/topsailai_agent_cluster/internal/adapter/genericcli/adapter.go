@@ -427,6 +427,101 @@ func (a *Adapter) FollowOutput(ctx context.Context, request protocol.OutputFollo
 	})
 }
 
+// StreamEvents streams bounded Provider event batches.
+//
+// It requires a verified generation, which is stricter than FollowOutput on
+// purpose. A log read addresses a file that outlives its process, so an
+// unverified row is still readable. An event stream addresses a live process's
+// own channel, so an unverified row has no channel to subscribe to. Returning an
+// empty stream instead would present "this process is not running" as "nothing
+// happened while I watched", which is the failure direction that hides the real
+// cause, so the refusal is explicit.
+func (a *Adapter) StreamEvents(ctx context.Context, request protocol.EventsStreamRequest, emit func(protocol.EventsChunk) error) error {
+	if !a.supportsFunction(providercli.FunctionFollowEvents) {
+		return adapter.ErrUnsupported
+	}
+	if request.ProviderGeneration == "" {
+		return &adapter.StreamError{Code: protocol.EventsGenerationRequired, Message: "events stream requires a verified generation"}
+	}
+	mapping, err := a.config.Mapper.LookupResourceID(ctx, request.ResourceID)
+	if err != nil {
+		return err
+	}
+	if mapping.AdapterID != a.config.AdapterID || mapping.ResourceKind != protocol.ResourceSession {
+		return errors.New("events resource is not owned by this adapter")
+	}
+	target := &providercli.Target{ResourceKind: mapping.ResourceKind, ProviderResourceKey: mapping.ProviderResourceKey, ExpectedGeneration: request.ProviderGeneration, ProviderTarget: request.ProviderTarget}
+	payload, err := eventsStreamPayload(request)
+	if err != nil {
+		return err
+	}
+	release, err := a.scheduler.acquireWithinBudget(ctx, classFollow, followAdmissionBudget)
+	if err != nil {
+		return err
+	}
+	defer release()
+	providerRequest, err := a.request(ctx, providercli.FunctionFollowEvents, target, nil, nil, "", payload)
+	if err != nil {
+		return err
+	}
+	return a.runner.invokeStream(ctx, providerRequest, func(frame providercli.StreamFrame) error {
+		if frame.Type != providercli.FrameRecord {
+			if frame.Type == providercli.FrameEnd && frame.Error != nil {
+				// The Provider's own code is preserved rather than flattened, for
+				// the same reason FollowOutput preserves it: the Endpoint
+				// classifies a stream failure by matching sentinel errors, so a
+				// flattened message makes every provider-reported condition
+				// indistinguishable.
+				return &adapter.StreamError{Code: frame.Error.Code, Message: frame.Error.Message}
+			}
+			return nil
+		}
+		var record struct {
+			Events []struct {
+				EventType string `json:"event_type"`
+				Payload   string `json:"payload"`
+			} `json:"events"`
+		}
+		if err := decodeStrictJSON(frame.Record, &record); err != nil {
+			return fmt.Errorf("decode events record: %w", err)
+		}
+		chunk := protocol.EventsChunk{ObservedAtMS: frame.ObservedAtMS, Truncated: frame.Truncated}
+		for _, event := range record.Events {
+			chunk.Events = append(chunk.Events, protocol.Event{
+				EventType:    event.EventType,
+				ObservedAtMS: frame.ObservedAtMS,
+				Payload:      event.Payload,
+				Truncated:    frame.Truncated,
+			})
+		}
+		return emit(chunk)
+	})
+}
+
+// eventsStreamPayload encodes the Provider request body for one events stream.
+//
+// The payload carries the filters and the quiet flag verbatim, because both are
+// Provider-side decisions. The cluster does not translate Quiet into a list of
+// event types: which types the Provider omits is Provider detail, and a cluster
+// that spelled them would have to change whenever the Provider added one.
+//
+// A positive MaxEvents and Follow together are refused here rather than resolved,
+// because one option says "stop after N" and the other says "never stop", and a
+// caller who passed both expected neither.
+func eventsStreamPayload(request protocol.EventsStreamRequest) (json.RawMessage, error) {
+	if request.Follow && request.MaxEvents > 0 {
+		return nil, errors.New("max_events and follow are mutually exclusive")
+	}
+	return json.Marshal(struct {
+		MaxEvents         int      `json:"max_events"`
+		MaxBytes          int      `json:"max_bytes"`
+		EventTypes        []string `json:"event_types,omitempty"`
+		ExcludeEventTypes []string `json:"exclude_event_types,omitempty"`
+		Quiet             bool     `json:"quiet,omitempty"`
+		Follow            bool     `json:"follow,omitempty"`
+	}{request.MaxEvents, request.MaxBytes, request.EventTypes, request.ExcludeEventTypes, request.Quiet, request.Follow})
+}
+
 // LaunchProfile reads and maps this Adapter instance's provider-private launch profile.
 func (a *Adapter) LaunchProfile(ctx context.Context) (protocol.LaunchHandler, error) {
 	result, err := a.launchOptions(ctx)
@@ -770,11 +865,6 @@ func (a *Adapter) QueryCommand(ctx context.Context, query adapter.CommandQuery) 
 	return adapter.CommandResult{Receipt: receiptFromOperation(*response.Result)}, nil
 }
 
-// Watch is not exposed until a typed Cluster event contract exists.
-func (a *Adapter) Watch(context.Context) (<-chan adapter.Event, error) {
-	return nil, adapter.ErrUnsupported
-}
-
 // Close releases no long-lived process; each invocation owns and reaps its child.
 func (a *Adapter) Close() error { return nil }
 
@@ -847,7 +937,7 @@ func (a *Adapter) request(ctx context.Context, function string, target *provider
 // function keeps the one-shot budget, because a command or a read must not be
 // allowed to occupy a slot for as long as an operator happens to watch a tail.
 func (a *Adapter) budgetFor(function string) time.Duration {
-	if function == providercli.FunctionFollowOutput && a.config.FollowTimeout > 0 {
+	if (function == providercli.FunctionFollowOutput || function == providercli.FunctionFollowEvents) && a.config.FollowTimeout > 0 {
 		return a.config.FollowTimeout
 	}
 	return a.config.Timeout
@@ -1074,6 +1164,7 @@ var capabilityProviderContract = map[string]struct {
 }{
 	protocol.OperationOutputRead:         {kind: contractFunction, name: providercli.FunctionReadOutput},
 	protocol.OperationOutputFollow:       {kind: contractFunction, name: providercli.FunctionFollowOutput},
+	protocol.OperationEventsStream:       {kind: contractFunction, name: providercli.FunctionFollowEvents},
 	protocol.OperationAgentModelList:     {kind: contractQuery, name: providercli.QueryModelCatalog},
 	protocol.OperationAgentModelRegistry: {kind: contractQuery, name: providercli.QueryModelRegistry},
 	protocol.OperationProjectList:        {kind: contractQuery, name: providercli.QueryProjectCatalog},

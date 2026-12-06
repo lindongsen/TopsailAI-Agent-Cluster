@@ -430,6 +430,59 @@ A row that reports no PID is refused before any argv is built. Falling back to a
 session-only selector would silently address the manager and return a successful
 receipt for a message the intended agent never received.
 
+## TopsailAI event stream mapping
+
+`events.stream` maps onto the provider's `runtime events` subcommand. It is a stream, not a snapshot,
+and the provider's own channel retains nothing, so the mapping carries no cursor and no replay
+parameter: there is nothing to ask for.
+
+| Standard need | Provider argv |
+|---|---|
+| bounded stream | `runtime events -s SESSION -p PID [--is-task] [--event-types CSV] [--exclude-event-types CSV] [--max-events N] [--no-tool-calls]` |
+| follow stream | `runtime events -s SESSION -p PID [--is-task] [--event-types CSV] [--exclude-event-types CSV] [--no-tool-calls] -f` |
+
+Four guards apply, and each one exists because omitting it produces a valid command that does the
+wrong thing rather than an error.
+
+**`--is-task` is part of the address.** A member agent writes only
+`{session}.{pid}.{task_id}.task.stdout`, so without the flag the provider resolves the manager row and
+the stream carries the wrong agent's events. The argv is therefore built by the shared selector helper
+that `runtime logs` and the mutation builders already use, never spelled locally: a builder that
+writes its own argv is the one that omits a selector.
+
+**`--json` is never passed.** The provider rejects it together with `events`, because the output is
+already one JSON object per line. A guard test asserts the exact argv across several payload shapes,
+so a later change cannot reintroduce the flag.
+
+**A non-positive PID is refused before any argv exists**, with `requires an exact PID`. A
+session-only selector is a valid command that silently addresses the manager, which is a wrong-target
+success rather than a visible failure.
+
+**`--no-tool-calls` is the provider's own spelling of the quiet view.** The Cluster carries one
+provider-neutral `quiet` flag and never names an event type, because which types are high-volume
+payload is the Provider's judgement. The provider's choice to keep `tool_call.warning` while
+withholding `tool_call.start`, `tool_call.end` and `tool_call.denied` is inherited rather than
+re-derived: an operator who hides tool payloads has not asked to hide warnings about tools.
+
+`--no-tool-calls` composes **additively** with `--exclude-event-types`, which is the provider's own
+behaviour. The adapter must not turn it into a replacement, because that would silently discard an
+exclusion the operator wrote.
+
+`--event-types` is applied by the provider's server side and `--exclude-event-types` by its client
+side, and the exclusion runs **before** the event count is incremented. That ordering is why the
+Cluster forwards both verbatim instead of filtering locally: a Cluster-side filter would make
+`max_events` count events the operator never receives.
+
+Each stdout line is one JSON object. The adapter reads `event_type` and `timestamp` to build the
+standard envelope, and forwards the `payload` member as **raw bytes**. It never decodes and re-encodes
+the payload, because a typed round trip drops every member the adapter does not model and the operator
+would read a trimmed record as the whole one. A line that cannot be decoded is dropped without ending
+the stream; a line that was truncated is additionally labelled, because an unlabelled drop reaches the
+operator as a complete stream that silently lost an event.
+
+The provider writes warnings to stderr, never to stdout, so a warning can never be mistaken for an
+event.
+
 ## TopsailAI detail seam mapping
 
 The standard `session.detail` query carries two provider documents. This section is the only place

@@ -53,6 +53,13 @@ var commandScopeMatrix = []commandScopeRule{
 	// resolved across the fleet and an ambiguous one is refused rather than guessed.
 	// Requiring a cd first only added a step that could not change the answer.
 	{Name: "logs", Workspace: true, Endpoint: true, Session: true},
+	// events streams a live provider push channel, so unlike logs it needs a
+	// verified generation: the channel addresses a running process, and a row
+	// whose liveness was not verified has nothing to subscribe to. Workspace scope
+	// is included for the same reason logs includes it, because the rendered table
+	// numbers every endpoint's sessions in one sequence and each row carries its
+	// own endpoint, so a row number already names one machine.
+	{Name: "events", Workspace: true, Endpoint: true, Session: true},
 	{Name: "send", Session: true},
 	{Name: "status", Workspace: true, Endpoint: true, Session: true},
 	{Name: "refresh", Workspace: true, Endpoint: true, Session: true},

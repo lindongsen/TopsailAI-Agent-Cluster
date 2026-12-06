@@ -183,6 +183,17 @@ func main() {
 		}
 		return
 	}
+	if request.Function == functionFollowEvents {
+		// Same ordering reason as follow_output: the record is written before the
+		// hold, so a scenario that terminates the stream can still prove the child
+		// existed and was released.
+		recordInvocation(options, request, "follow_events")
+		if err := writeEventsStream(request, fault, options.followHoldMS); err != nil {
+			writeDiagnostic("write events stream: %v", err)
+			os.Exit(2)
+		}
+		return
+	}
 	// A crash after the invocation was recorded but before any answer is written
 	// is the uncertain boundary the Cluster must report as unknown. It is a
 	// separate fault from exit-result-conflict, which writes a valid answer and
@@ -1042,6 +1053,7 @@ func mockDescriptor(fault string) descriptor {
 			functionQueryCommand,
 			functionReadOutput,
 			functionFollowOutput,
+			functionFollowEvents,
 			functionResolve,
 		},
 		Operations:     mockOperations(),
@@ -1317,6 +1329,116 @@ func writeStream(request request, fault string, holdMS int) error {
 		}
 	}
 	return nil
+}
+
+// writeEventsStream answers follow_events with the Cluster contract's record
+// shape. The Generic CLI Adapter decodes a record strictly as
+// {"events":[{"event_type":...,"payload":...}]} and rejects any other field, so
+// the mock must emit that shape rather than a provider-native one. The payload
+// is a JSON string, not an object, because the Cluster forwards the Provider's
+// bytes verbatim and never models their shape.
+//
+// The quiet view and the filters are honoured here rather than in the Cluster,
+// because they are request parameters: a Cluster-side filter would make
+// max_events count events the operator never sees.
+func writeEventsStream(request request, fault string, holdMS int) error {
+	streamRequestID := request.RequestID
+	if fault == "stream-correlation" {
+		streamRequestID = "wrong-request-id"
+	}
+	var payload struct {
+		MaxEvents         int      `json:"max_events"`
+		EventTypes        []string `json:"event_types"`
+		ExcludeEventTypes []string `json:"exclude_event_types"`
+		Quiet             bool     `json:"quiet"`
+		Follow            bool     `json:"follow"`
+	}
+	if len(request.Payload) > 0 {
+		if err := json.Unmarshal(request.Payload, &payload); err != nil {
+			return err
+		}
+	}
+	// The fixture offers one event of each kind a scenario needs to distinguish:
+	// a tool payload event, a tool warning, and a plain progress event. The quiet
+	// view drops the payload events and keeps the warning, which is the Provider's
+	// own judgement and the reason the Cluster must not spell the type names.
+	fixtures := []struct {
+		eventType string
+		payload   string
+	}{
+		{"tool_call.start", `{"tool":"read_file","path":"/tmp/fixture"}`},
+		{"tool_call.warning", `{"message":"fixture warning"}`},
+		{"progress", `{"step":"fixture progress"}`},
+	}
+	quietExclusions := map[string]bool{"tool_call.start": true, "tool_call.end": true, "tool_call.denied": true}
+	included := func(eventType string) bool {
+		if len(payload.EventTypes) > 0 && !containsString(payload.EventTypes, eventType) {
+			return false
+		}
+		if containsString(payload.ExcludeEventTypes, eventType) {
+			return false
+		}
+		if payload.Quiet && quietExclusions[eventType] {
+			return false
+		}
+		return true
+	}
+	events := make([]map[string]any, 0, len(fixtures))
+	for _, fixture := range fixtures {
+		if !included(fixture.eventType) {
+			continue
+		}
+		events = append(events, map[string]any{"event_type": fixture.eventType, "payload": fixture.payload})
+	}
+	record, err := json.Marshal(map[string]any{"events": events})
+	if err != nil {
+		return err
+	}
+	frames := []streamFrame{
+		{version: currentVersion(), RequestID: streamRequestID, Type: "started", Sequence: 1},
+		{
+			version:      currentVersion(),
+			RequestID:    streamRequestID,
+			Type:         "record",
+			Sequence:     2,
+			ObservedAtMS: fixtureTimeMS,
+			Record:       json.RawMessage(record),
+		},
+	}
+	if fault != "missing-terminal" {
+		frames = append(frames, streamFrame{version: currentVersion(), RequestID: streamRequestID, Type: "end", Sequence: 3})
+	}
+	// The hold sits before the terminal frame for the same reason writeStream
+	// holds there: the stream must stay open while the Cluster is still reading.
+	body, terminal := frames, streamFrame{}
+	if len(frames) > 0 && frames[len(frames)-1].Type == "end" {
+		body, terminal = frames[:len(frames)-1], frames[len(frames)-1]
+	}
+	encoder := json.NewEncoder(os.Stdout)
+	for _, frame := range body {
+		if err := encoder.Encode(frame); err != nil {
+			return err
+		}
+	}
+	if holdMS > 0 {
+		time.Sleep(time.Duration(holdMS) * time.Millisecond)
+	}
+	if terminal.Type == "end" {
+		if err := encoder.Encode(terminal); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// containsString reports whether values holds target.
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
 }
 
 // startHelper creates a same-group child for exact cleanup verification.

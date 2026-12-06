@@ -81,3 +81,10 @@ Feature: Endpoint query permission matrix
     Then the output follow read is allowed and reaches the provider
     When the output follow is read with the view credential
     Then the output follow read is refused with policy denied and exposes nothing
+
+  Scenario: The events stream is authorized by the view scope
+    Given a real cluster whose endpoint policy separates view from read output
+    When the events stream is read with the view credential
+    Then the events stream read is allowed and reaches the provider
+    When the events stream is read with the read output credential
+    Then the events stream read is refused with policy denied and exposes nothing

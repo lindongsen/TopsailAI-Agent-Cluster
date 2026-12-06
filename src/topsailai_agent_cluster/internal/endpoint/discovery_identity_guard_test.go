@@ -51,11 +51,6 @@ func (d discoveryKeyAdapter) QueryCommand(context.Context, adapter.CommandQuery)
 	return adapter.CommandResult{}, adapter.ErrUnsupported
 }
 
-// Watch is unsupported because this adapter only exercises discovery.
-func (d discoveryKeyAdapter) Watch(context.Context) (<-chan adapter.Event, error) {
-	return nil, adapter.ErrUnsupported
-}
-
 // Close releases nothing because the adapter holds no resources.
 func (d discoveryKeyAdapter) Close() error { return nil }
 

@@ -38,6 +38,14 @@ const (
 	FunctionReadOutput = "read_output"
 	// FunctionFollowOutput starts one bounded output stream.
 	FunctionFollowOutput = "follow_output"
+	// FunctionFollowEvents starts one bounded provider event stream.
+	//
+	// It is a separate function from FunctionFollowOutput because the two read
+	// different sources: output is a file that outlives its process, while events
+	// are a live channel that exists only while the process runs. A provider may
+	// implement one and not the other, and the Endpoint must be able to advertise
+	// each independently.
+	FunctionFollowEvents = "follow_events"
 	// FunctionWatch starts one optional provider observation stream.
 	FunctionWatch = "watch"
 )

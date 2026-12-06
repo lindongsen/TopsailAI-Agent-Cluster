@@ -18,7 +18,10 @@ const (
 	functionQueryCommand = "query_command"
 	functionReadOutput   = "read_output"
 	functionFollowOutput = "follow_output"
-	functionWatch        = "watch"
+	// functionFollowEvents streams one bounded Provider event stream. It is a
+	// streaming function like follow_output, so it writes JSONL frames directly
+	// instead of one response envelope.
+	functionFollowEvents = "follow_events"
 	// functionResolve mints the provider-private mapping key for a session the
 	// operator named by the provider's own identifier. It is a local bookkeeping
 	// step and never invokes the provider CLI.

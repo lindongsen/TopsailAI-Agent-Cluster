@@ -42,9 +42,6 @@ func (f fakeAdapter) ReadOutput(context.Context, adapter.OutputRequest) (adapter
 func (f fakeAdapter) QueryCommand(context.Context, adapter.CommandQuery) (adapter.CommandResult, error) {
 	return adapter.CommandResult{}, adapter.ErrUnsupported
 }
-func (f fakeAdapter) Watch(context.Context) (<-chan adapter.Event, error) {
-	return nil, adapter.ErrUnsupported
-}
 func (f fakeAdapter) Close() error { return nil }
 
 func TestCollectIsolatesFailureAndPreservesSuccessfulData(t *testing.T) {
@@ -165,9 +162,6 @@ func (f fakeAdapterFunc) ReadOutput(context.Context, adapter.OutputRequest) (ada
 func (f fakeAdapterFunc) QueryCommand(context.Context, adapter.CommandQuery) (adapter.CommandResult, error) {
 	return adapter.CommandResult{}, adapter.ErrUnsupported
 }
-func (f fakeAdapterFunc) Watch(context.Context) (<-chan adapter.Event, error) {
-	return nil, adapter.ErrUnsupported
-}
 func (f fakeAdapterFunc) Close() error { return nil }
 
 func TestCollectorUsesAdapterFreshnessWhenProvided(t *testing.T) {
@@ -243,9 +237,6 @@ func (a *descriptorRefreshAdapter) ReadOutput(context.Context, adapter.OutputReq
 }
 func (a *descriptorRefreshAdapter) QueryCommand(context.Context, adapter.CommandQuery) (adapter.CommandResult, error) {
 	return adapter.CommandResult{}, adapter.ErrUnsupported
-}
-func (a *descriptorRefreshAdapter) Watch(context.Context) (<-chan adapter.Event, error) {
-	return nil, adapter.ErrUnsupported
 }
 func (a *descriptorRefreshAdapter) Close() error { return nil }
 

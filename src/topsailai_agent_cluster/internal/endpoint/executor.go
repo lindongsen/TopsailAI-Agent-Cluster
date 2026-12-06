@@ -430,6 +430,49 @@ func (e *Executor) FollowOutput(ctx context.Context, request protocol.OutputFoll
 	return follower.FollowOutput(ctx, request, emit)
 }
 
+// StreamEvents streams provider events through the mapped resource adapter.
+//
+// It resolves the target exactly like FollowOutput so a stream can never reach an
+// adapter that does not own the resource, and it asserts the streaming capability
+// separately from Adapter because streaming is optional.
+//
+// It is deliberately stricter than FollowOutput about the generation. A log follow
+// addresses a file that outlives its process, so an unverified row is still
+// readable and an empty generation is tolerated. An events stream addresses a live
+// process's own channel, so an unverified row has no channel to subscribe to.
+// Tolerating an empty generation here would subscribe to nothing and report an
+// empty stream, which presents "this process is not running" as "nothing happened"
+// and hides the only fact that explains the empty result. The refusal names the
+// real cause so the operator can fall back to logs, which does read the file.
+func (e *Executor) StreamEvents(ctx context.Context, request protocol.EventsStreamRequest, emit func(protocol.EventsChunk) error) error {
+	if request.ResourceID == "" {
+		return fmt.Errorf("resource ID is required")
+	}
+	if request.ProviderGeneration == "" {
+		return &adapter.StreamError{Code: protocol.EventsGenerationRequired, Message: "events require a verified provider generation"}
+	}
+	mapping, err := e.store.LookupResourceID(ctx, request.ResourceID)
+	if err != nil {
+		return err
+	}
+	instance, release, ok := e.registry.Acquire(mapping.AdapterID)
+	if !ok {
+		return fmt.Errorf("adapter %q is not configured", mapping.AdapterID)
+	}
+	// A stream is long-lived, so this reference is what pins it to the version it
+	// started on. Releasing it after the stream ends lets a replacement close the
+	// retired instance at that point instead of interrupting the stream.
+	defer release()
+	if err := e.revalidateGeneration(ctx, instance, mapping.AdapterID, protocol.CommandTarget{Kind: "session", ResourceID: request.ResourceID, ProviderGeneration: request.ProviderGeneration}); err != nil {
+		return err
+	}
+	streamer, ok := instance.(adapter.EventsStreamer)
+	if !ok {
+		return adapter.ErrUnsupported
+	}
+	return streamer.StreamEvents(ctx, request, emit)
+}
+
 // revalidateGeneration confirms the requested target generation without paying for a
 // full provider discovery on every command. It trusts only a known, non-stale snapshot
 // that actually contains the resource; anything else falls back to a live inspection so

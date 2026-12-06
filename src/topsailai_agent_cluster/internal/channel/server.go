@@ -72,6 +72,7 @@ type Server struct {
 	pendingLaunch         map[string]pendingLaunchRequest
 	pendingRefresh        map[string]pendingRefreshRequest
 	pendingFollow         map[string]pendingFollowRequest
+	pendingEvents         map[string]pendingEventsRequest
 	pendingHistory        map[string]pendingHistoryRequest
 	pendingMessages       map[string]pendingMessagesRequest
 	pendingModelCatalog   map[string]pendingModelCatalogRequest
@@ -112,6 +113,28 @@ type pendingFollowRequest struct {
 type FollowEvent struct {
 	Chunk *protocol.OutputChunk
 	End   *protocol.OutputEnd
+}
+
+// pendingEventsRequest tracks one events stream. It mirrors a follow because the
+// shape is the same: many chunks then exactly one terminal end. It is a separate
+// map rather than a shared one because an events stream and an output follow are
+// different capabilities with different permissions, and a shared map would let
+// one capability's capacity refusal be reported as the other's.
+type pendingEventsRequest struct {
+	endpointID string
+	events     chan EventsEvent
+	// done is closed when the request is released, so the cancellation watcher
+	// stops instead of lingering for the lifetime of the process.
+	done chan struct{}
+}
+
+// EventsEvent is one delivered events frame: either a chunk or the terminal end.
+// Exactly one event carries End, and it is always the last event for its stream,
+// so a consumer that stops receiving events without End treats the stream as
+// interrupted rather than complete.
+type EventsEvent struct {
+	Chunk *protocol.EventsChunk
+	End   *protocol.EventsEnd
 }
 
 // followChunkBuffer is the minimum number of chunks that may wait for one
@@ -160,6 +183,13 @@ func followQueueCapacity(maxLines int) int {
 // maxPendingFollow bounds concurrent follow streams per Server so a few operators
 // cannot hold every transport slot.
 const maxPendingFollow = 64
+
+// maxPendingEvents bounds concurrent events streams per Server so a few operators
+// cannot hold every transport slot. It is a separate bound from maxPendingFollow
+// because the two capabilities are authorized separately: an operator allowed to
+// read stdout is not thereby allowed to read tool-call payloads, so one
+// capability's saturation must not refuse the other.
+const maxPendingEvents = 64
 
 // channelReadLimit bounds one channel frame so a hostile peer cannot exhaust memory.
 const channelReadLimit int64 = 2 << 20
@@ -219,7 +249,7 @@ func (s *Server) stopWorker(peer *Peer) {
 
 // NewServer constructs a channel server.
 func NewServer(tlsConfig *tls.Config) *Server {
-	return &Server{TLSConfig: tlsConfig, Fence: NewFence(), Active: make(map[string]*Peer), HeartbeatTimeout: 30 * time.Second, RevokedSerials: make(map[string]bool), pendingOutput: make(map[string]pendingOutputRequest), pendingRefresh: make(map[string]pendingRefreshRequest), pendingFollow: make(map[string]pendingFollowRequest), pendingHistory: make(map[string]pendingHistoryRequest), pendingMessages: make(map[string]pendingMessagesRequest), pendingModelCatalog: make(map[string]pendingModelCatalogRequest), pendingModelRegistry: make(map[string]pendingModelRegistryRequest), pendingProjectCatalog: make(map[string]pendingProjectCatalogRequest), pendingMetrics: make(map[string]pendingMetricsRequest), pendingDetail: make(map[string]pendingDetailRequest)}
+	return &Server{TLSConfig: tlsConfig, Fence: NewFence(), Active: make(map[string]*Peer), HeartbeatTimeout: 30 * time.Second, RevokedSerials: make(map[string]bool), pendingOutput: make(map[string]pendingOutputRequest), pendingRefresh: make(map[string]pendingRefreshRequest), pendingFollow: make(map[string]pendingFollowRequest), pendingEvents: make(map[string]pendingEventsRequest), pendingHistory: make(map[string]pendingHistoryRequest), pendingMessages: make(map[string]pendingMessagesRequest), pendingModelCatalog: make(map[string]pendingModelCatalogRequest), pendingModelRegistry: make(map[string]pendingModelRegistryRequest), pendingProjectCatalog: make(map[string]pendingProjectCatalogRequest), pendingMetrics: make(map[string]pendingMetricsRequest), pendingDetail: make(map[string]pendingDetailRequest)}
 }
 
 // Handler accepts Endpoint-initiated WebSocket upgrades and fences older peers.
@@ -445,6 +475,17 @@ func (s *Server) readLoop(ctx context.Context, peer *Peer) {
 		// report.
 		if frame.Type == FrameOutputChunk || frame.Type == FrameOutputEnd {
 			s.deliverFollow(peer, frame)
+			continue
+		}
+		// An events frame is fully handled here for the same reason a follow
+		// frame is: one batch frame per bounded batch, and the business queue
+		// holds 16 frames and closes the connection on overflow. Admitting a
+		// burst of event batches would turn a healthy stream into an
+		// endpoint_offline failure, and the worker's OnFrame hook ignores every
+		// frame that is not an inventory report, so queueing it would buy
+		// nothing.
+		if frame.Type == FrameEventsChunk || frame.Type == FrameEventsEnd {
+			s.deliverEvents(peer, frame)
 			continue
 		}
 		// Everything that can block on persistence or on a network write is
@@ -691,6 +732,166 @@ func (s *Server) failPendingFollow(endpointID string) {
 	}
 }
 
+// eventsChunkBuffer bounds how many event batches may wait for one consumer.
+//
+// It is a fixed small value rather than a value derived from the request, and the
+// difference from a follow is deliberate. A follow delivers one frame per output
+// record, so its queue must be sized from the requested tail or a healthy
+// consumer looks stalled. An events stream delivers one frame per bounded batch,
+// so the number of frames is already small and a fixed buffer is enough.
+const eventsChunkBuffer = 16
+
+// deliverEvents hands one chunk or the terminal end to its waiting consumer.
+//
+// A chunk is delivered without blocking the channel read loop: if the consumer
+// has fallen behind the bounded buffer, the stream is terminated with an explicit
+// overflow error instead of stalling every other frame on this connection. A
+// silent drop would let the operator believe the stream is complete, so the
+// consumer always learns that data was lost.
+func (s *Server) deliverEvents(peer *Peer, frame Frame) {
+	s.Mu.Lock()
+	pending, ok := s.pendingEvents[frame.RequestID]
+	if !ok || pending.endpointID != peer.EndpointID {
+		s.Mu.Unlock()
+		return
+	}
+	s.Mu.Unlock()
+	if frame.Type == FrameEventsEnd {
+		released, ok := s.releaseEvents(frame.RequestID)
+		if !ok {
+			return
+		}
+		end := frame.EventsEnd
+		if end == nil {
+			end = &protocol.EventsEnd{ErrorCode: "invalid_response", ObservedAtMS: time.Now().UnixMilli()}
+		}
+		deliverEventsEnd(released.events, end)
+		return
+	}
+	chunk := frame.EventsChunk
+	if chunk == nil {
+		return
+	}
+	select {
+	case pending.events <- EventsEvent{Chunk: chunk}:
+	default:
+		// The consumer is too slow to keep up with the provider. Terminating the
+		// stream with an explicit code is the only honest option: buffering
+		// without limit would exhaust Server memory, and dropping the chunk
+		// silently would present a partial stream as complete.
+		released, ok := s.releaseEvents(frame.RequestID)
+		if !ok {
+			return
+		}
+		// The Endpoint is still streaming into a queue nobody will read, so it
+		// must be told to stop. Without this the stream would keep one of the
+		// Endpoint's events slots until the stream budget expired. The terminal
+		// event is delivered first, because the consumer is waiting for it and
+		// the cancel send is bounded but not instantaneous.
+		if s.Logger != nil {
+			s.Logger.Warn("events stream terminated by slow consumer",
+				"endpoint_id", released.endpointID, "request_id", frame.RequestID, "error_code", "consumer_overflow")
+		}
+		deliverEventsEnd(released.events, &protocol.EventsEnd{ErrorCode: "consumer_overflow", ObservedAtMS: time.Now().UnixMilli()})
+		s.cancelEndpointEvents(released.endpointID, frame.RequestID)
+	}
+}
+
+// deliverEventsEnd guarantees the terminal event reaches the consumer.
+//
+// A plain non-blocking send would drop the end event exactly when the queue is
+// full, which is the overflow case that most needs to be reported: the consumer
+// would then see neither the missing chunks nor the reason, and would treat a
+// truncated stream as a finished one. Discarding the queued chunks is acceptable
+// here because the end event already declares that data was lost.
+func deliverEventsEnd(events chan EventsEvent, end *protocol.EventsEnd) {
+	for {
+		select {
+		case events <- EventsEvent{End: end}:
+			return
+		default:
+		}
+		select {
+		case <-events:
+		default:
+			// The consumer drained the queue concurrently; retry the send.
+		}
+	}
+}
+
+// releaseEvents removes one pending events stream and closes its done channel so
+// the cancellation watcher stops. It is idempotent, so a disconnect, a terminal
+// frame and a cancelled context can all race without double-closing done.
+func (s *Server) releaseEvents(requestID string) (pendingEventsRequest, bool) {
+	s.Mu.Lock()
+	pending, ok := s.pendingEvents[requestID]
+	if ok {
+		delete(s.pendingEvents, requestID)
+	}
+	s.Mu.Unlock()
+	if ok {
+		close(pending.done)
+	}
+	return pending, ok
+}
+
+// cancelEndpointEvents tells the Endpoint to stop one events stream whose
+// consumer has gone away.
+//
+// It is called only when the Server abandons a stream while the Endpoint may
+// still be streaming: the caller's context was cancelled, or the consumer fell so
+// far behind that the stream was terminated. The Endpoint's own terminal frame
+// needs no cancel, because that stream has already finished.
+//
+// The send is best-effort and bounded. A stream whose Endpoint is offline has
+// nothing to cancel, and a transport failure here must not delay the terminal
+// event the consumer is waiting for, so the error is deliberately not returned.
+// The Endpoint also treats an unknown request ID as a no-op, so a cancel that
+// races the Endpoint's own exit is harmless.
+func (s *Server) cancelEndpointEvents(endpointID, requestID string) {
+	if endpointID == "" || requestID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), followCancelTimeout)
+	defer cancel()
+	_ = s.SendCommand(ctx, endpointID, Frame{Type: FrameEventsStreamCancel, ProtocolVersion: ProtocolVersion, RequestID: requestID})
+}
+
+// failPendingEvents reports a transport failure to every events stream for one
+// Endpoint, so a disconnected Endpoint never leaves a consumer waiting for
+// chunks that can no longer arrive.
+//
+// The code is endpoint_offline rather than a stream-specific one because the
+// cause is the link, not the stream. A dropped link also loses the events that
+// were produced while it was down, and that loss is accepted by contract: the
+// provider channel has no replay, so the Server cannot recover them and must not
+// pretend the stream was complete.
+func (s *Server) failPendingEvents(endpointID string) {
+	s.Mu.Lock()
+	requestIDs := make([]string, 0, len(s.pendingEvents))
+	for requestID, request := range s.pendingEvents {
+		if request.endpointID == endpointID {
+			requestIDs = append(requestIDs, requestID)
+		}
+	}
+	s.Mu.Unlock()
+	for _, requestID := range requestIDs {
+		released, ok := s.releaseEvents(requestID)
+		if !ok {
+			continue
+		}
+		// The Endpoint's own terminal frame is best-effort, so a disconnect is
+		// the only place the Server can state why a stream ended. Without this
+		// line the operator sees endpoint_offline on a stream and has no record
+		// of which stream it was or when the link went away.
+		if s.Logger != nil {
+			s.Logger.Warn("events stream terminated by endpoint disconnect",
+				"endpoint_id", endpointID, "request_id", requestID, "error_code", "endpoint_offline")
+		}
+		deliverEventsEnd(released.events, &protocol.EventsEnd{ErrorCode: "endpoint_offline", ObservedAtMS: time.Now().UnixMilli()})
+	}
+}
+
 // failPendingRefresh reports a transport failure to every request for one Endpoint.
 func (s *Server) failPendingRefresh(endpointID string) {
 	s.Mu.Lock()
@@ -825,6 +1026,72 @@ func (s *Server) RequestFollow(ctx context.Context, endpointID string, request p
 			// cancel send is bounded but not instantaneous.
 			deliverFollowEnd(released.events, &protocol.OutputEnd{ErrorCode: "cancelled", ObservedAtMS: time.Now().UnixMilli()})
 			s.cancelEndpointFollow(released.endpointID, requestID)
+		case <-done:
+		}
+	}()
+	return events, nil
+}
+
+// RequestEvents starts one events stream and returns the channel its batches
+// arrive on.
+//
+// Cancelling ctx releases the pending entry, sends a cancel frame to the
+// Endpoint and terminates the stream with a cancelled end event, so an operator
+// who stops watching does not leave a provider child streaming into a queue
+// nobody reads. The cancel frame is what makes that true: releasing the pending
+// entry alone stops delivery here but leaves the Endpoint streaming until its
+// stream budget expires.
+//
+// The returned channel carries exactly one End event, and it is always the last
+// event. A consumer that stops receiving events without End must treat the stream
+// as interrupted rather than complete, because the Endpoint's terminal frame is
+// best-effort and a dropped link loses it.
+func (s *Server) RequestEvents(ctx context.Context, endpointID string, request protocol.EventsStreamRequest) (<-chan EventsEvent, error) {
+	requestID := security.NewRequestID()
+	events := make(chan EventsEvent, eventsChunkBuffer)
+	done := make(chan struct{})
+	s.Mu.Lock()
+	if len(s.pendingEvents) >= maxPendingEvents {
+		s.Mu.Unlock()
+		// A capacity refusal is the Server's own limit, so it is logged here
+		// rather than left to the caller. The operator sees too_many_events_streams
+		// and cannot tell whether a previous stream leaked or the fleet is simply
+		// busy, and the count is the only evidence that distinguishes the two.
+		if s.Logger != nil {
+			s.Logger.Warn("events stream refused by capacity",
+				"endpoint_id", endpointID, "pending_events_streams", len(s.pendingEvents), "max_pending_events_streams", maxPendingEvents)
+		}
+		return nil, ErrEventsCapacity
+	}
+	s.pendingEvents[requestID] = pendingEventsRequest{endpointID: endpointID, events: events, done: done}
+	s.Mu.Unlock()
+	if err := s.SendCommand(ctx, endpointID, Frame{Type: FrameEventsStreamRequest, ProtocolVersion: ProtocolVersion, RequestID: requestID, EventsStreamRequest: &request, EndpointCredential: security.EndpointCredentialFor(ctx), EndpointRequestDigest: security.EndpointRequestDigestFrom(ctx)}); err != nil {
+		s.releaseEvents(requestID)
+		// This path has no other trace on the Server, and the same symptom is
+		// produced by a missing peer, a fenced generation and a failed write.
+		// Only the error value distinguishes them, so it is recorded with the
+		// request ID that ties this refusal to the operator's own command.
+		if s.Logger != nil {
+			s.Logger.Warn("events stream request could not be sent",
+				"endpoint_id", endpointID, "request_id", requestID, "error", err)
+		}
+		return nil, err
+	}
+	go func() {
+		select {
+		case <-ctx.Done():
+			released, ok := s.releaseEvents(requestID)
+			if !ok {
+				return
+			}
+			// The Endpoint is still streaming, so it must be told to stop.
+			// Releasing the pending entry only stops delivery here; the Endpoint
+			// keeps the stream goroutine, its concurrency slot and the provider
+			// child until its stream budget expires. The terminal event is
+			// delivered first, because the consumer is waiting for it and the
+			// cancel send is bounded but not instantaneous.
+			deliverEventsEnd(released.events, &protocol.EventsEnd{ErrorCode: "cancelled", ObservedAtMS: time.Now().UnixMilli()})
+			s.cancelEndpointEvents(released.endpointID, requestID)
 		case <-done:
 		}
 	}()
@@ -986,6 +1253,10 @@ func (s *Server) finishDisconnect(peer *Peer, observedAtMS int64) {
 	// deadline.
 	s.failPendingOutput(peer.EndpointID, protocol.OutputSnapshotResponse{ErrorCode: "endpoint_offline"})
 	s.failPendingFollow(peer.EndpointID)
+	// An events stream travels the same link, so a disconnect ends it with the
+	// same inferred code. The events produced while the link was down are lost
+	// and cannot be recovered, because the provider channel has no replay.
+	s.failPendingEvents(peer.EndpointID)
 	if s.OnDisconnect == nil {
 		return
 	}

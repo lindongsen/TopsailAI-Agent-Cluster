@@ -319,6 +319,70 @@ truncates a healthy stream whose only fault is being long. When the local byte b
 terminal record carries `output_limit`, which names the local bound instead of reporting a provider
 that behaved correctly as `provider_error`.
 
+## Event stream
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/v1/event-stream` | Stream agent events for one exact process |
+
+The path is `event-stream` rather than `events` because `/api/v1/events` is already the Server-sent
+event broker that invalidates the operator's cached inventory. The two are unrelated: that route
+carries cluster state changes, this one carries provider events for one process. The name parallels
+`output/follow`, which is the other live stream.
+
+Required query parameters are `endpoint_id`, `resource_id` and `provider_generation`. The generation
+is required, unlike the output routes, because an event stream addresses a live process: a session
+whose liveness was never verified has no process to subscribe to, so the request is refused with
+`generation_required` instead of returning an empty stream. An empty stream would read as "this agent
+is idle", which is a claim nobody made.
+
+Optional parameters are `provider_target`, `max_events`, `max_bytes`, `event_types`,
+`exclude_event_types`, `quiet` and `follow`. `event_types` and `exclude_event_types` are
+comma-separated lists forwarded to the provider verbatim; the Cluster never interprets an event type
+name. `quiet` asks the provider to withhold its high-volume payload events, and `follow` keeps the
+stream open until the process exits. `max_events` and `follow` are mutually exclusive, because one
+bounds the stream by count and the other by process lifetime.
+
+`quiet` is a request parameter rather than a rendering decision on purpose. The provider applies it
+before counting, so `max_events` counts the events the operator actually receives. A Cluster-side
+filter would make a request for 20 events print 15 and then end, which looks like a complete answer.
+
+The response is `application/x-ndjson` with `Cache-Control: no-store`: one JSON record per line, chunk
+records first and exactly one terminal record last. Each chunk carries `events`, `observed_at_ms`,
+`truncated` and `end`. Each event carries `event_type`, `observed_at_ms`, `payload` and `truncated`;
+`payload` is the provider's own bytes, forwarded verbatim and never re-encoded, because a typed round
+trip would silently drop every member the Cluster does not model.
+
+The terminal record repeats `quiet`, so a machine consumer can tell which view it received. A human
+sees the same fact as one dim status line, but a script cannot see that line, and a filtered stream
+that does not say it was filtered is a silent truncation.
+
+**The contract is: `--json` is quiet by default, and a true `quiet` field means events were excluded.**
+The terminal view and the machine view share one default rather than two, because two defaults for one
+request are two behaviours to explain and to keep in step. Quiet is not a silent deception here,
+because the terminal record states it: a consumer that needs the complete set reads `quiet` and either
+reports the reduced view or re-requests with `--all`. A consumer that needs the complete set on the
+first call passes `--all` and receives `quiet: false`.
+
+**An event stream has no replay.** The provider publishes events to subscribers and retains nothing,
+so a bounded read means "what happens next, up to this many events or this deadline", never "what
+happened recently". An empty result means nothing occurred while the stream was open; it never means
+nothing ever occurred. A `follow` stream that loses its link resumes from the current moment, so
+events produced during the gap are lost. That is accepted behaviour, not a defect, and the surface
+must not describe a follow stream as complete.
+
+A transport that cannot stream returns `503` with `unsupported` rather than degrading into a snapshot,
+because there is no snapshot to degrade into. The Endpoint admits at most 4 concurrent event streams
+in a pool separate from the 8 output follows, and rejects an excess request with
+`too_many_events_streams` instead of queueing it. The two pools are separate so a saturated follow
+cannot refuse an event stream and vice versa. Cancelling the request stops the stream; it does not
+stop the agent.
+
+The stream is bounded by `AGENT_CLUSTER_ENDPOINT_FOLLOW_TIMEOUT`, the same budget the output follow
+uses, because both are live streams and a second setting would be a second spelling of "how long a
+stream may run". Expiry reports `follow_timeout`, which is distinct from `cancelled`: one is a bound
+the deployment chose, the other is a decision somebody made.
+
 ## Launch options
 
 | Method | Path | Purpose |

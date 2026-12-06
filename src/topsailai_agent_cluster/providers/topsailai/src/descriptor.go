@@ -20,14 +20,14 @@ func topsailaiDescriptor(control controlCatalog, platform platformCapabilities) 
 	return descriptor{
 		ProviderType:       "topsailai",
 		ProviderVersion:    providerVersion,
-		DescriptorRevision: "topsailai-provider-v5",
+		DescriptorRevision: "topsailai-provider-v6",
 		ProtocolRange: protocolRange{
 			Protocol: protocolName,
 			Major:    protocolMajor,
 			Minimum:  protocolMinor,
 			Maximum:  protocolMinor,
 		},
-		Functions:  []string{functionDescribe, functionDiscover, functionInspect, functionResolve, functionExecute, functionQuery, functionReadOutput, functionFollowOutput},
+		Functions:  []string{functionDescribe, functionDiscover, functionInspect, functionResolve, functionExecute, functionQuery, functionReadOutput, functionFollowOutput, functionFollowEvents},
 		Operations: mutationOperations(platform),
 		Queries: []namedContract{
 			{Name: queryLaunchOptions, Version: queryVersion},

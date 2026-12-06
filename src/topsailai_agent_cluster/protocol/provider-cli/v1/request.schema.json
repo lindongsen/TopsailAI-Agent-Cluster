@@ -41,6 +41,7 @@
         "query_command",
         "read_output",
         "follow_output",
+        "follow_events",
         "watch"
       ]
     },
@@ -404,7 +405,8 @@
             "enum": [
               "inspect",
               "read_output",
-              "follow_output"
+              "follow_output",
+              "follow_events"
             ]
           }
         },

@@ -630,6 +630,75 @@ two spellings of one behaviour.
 - `--json` emits one JSON document per record, so a machine-readable stream stays
   parseable line by line.
 
+## Event stream
+
+`events` streams one exact process's provider events. It is not a history query and it is not a
+second spelling of `logs`: the provider publishes events to subscribers and retains nothing, so a
+bounded read reports what happens next, and an empty result means nothing happened while watching
+rather than nothing ever happened. Every surface must state that difference, because an empty stream
+otherwise reads as "this agent is idle".
+
+- Standalone: `agent-cluster-cli [options] [--max-events <n>] [--event-types <list>] [--exclude-event-types <list>] [--all] [--follow] events <endpoint> <session>`.
+  The stream runs until the process is interrupted, because a non-interactive caller has no terminal
+  to observe a keypress. An interrupt is a normal stop, not a failure.
+- Interactive: `events [--max-events N] [--event-types P] [--exclude-event-types P] [--all] [-f|--follow] [session]`.
+  The stream runs until any key is pressed, reusing the same watch seam that stops an output follow.
+- Both surfaces call the same runner method, so the two cannot diverge.
+- The standalone form accepts no row number, because a row number only exists after an interactive
+  render. The interactive form accepts one and resolves it against the most recently rendered list,
+  exactly as `logs` does.
+- `--max-events` and `--follow` are mutually exclusive, because one stops after a count and the other
+  never stops. Stating both is refused rather than silently resolved to one of them.
+
+### The default view is quiet, and that is a request parameter
+
+The default view hides the provider's high-volume tool-call payload events, so a stream is readable
+without asking. `--all` shows every event type.
+
+The reduction is a **request parameter**, not a rendering decision. The provider applies it before
+counting, so `--max-events` counts the events the operator actually receives. A Cluster-side filter
+would make a request for 20 events print 15 and then end, which looks like a complete answer.
+
+The Cluster carries one provider-neutral flag and never names an event type, because which types are
+high-volume payload is the Provider's judgement. The Provider's own choice to keep `tool_call.warning`
+while withholding `tool_call.start`, `tool_call.end` and `tool_call.denied` is inherited rather than
+re-derived: an operator who hides tool payloads has not asked to hide warnings about tools.
+
+The reduced view is always announced, because a filtered stream that does not say it was filtered is a
+silent truncation:
+
+- the interactive surface prints one dim status line per stream;
+- `--json` carries the same fact as a field, because a machine consumer cannot see that line;
+- the help text states the default.
+
+`--event-types` **replaces** the default view rather than narrowing it, because an operator who names
+the types they want has stated what they want to see; intersecting the two could yield nothing, and an
+empty result would read as "the agent is idle". `--exclude-event-types` **composes** with the default
+view instead of replacing it, so the provider's own exclusions still apply.
+
+### A dropped link loses events, and the surface must not claim otherwise
+
+A `--follow` stream that loses its link resumes from the current moment, so the events produced while
+the link was down are lost. That is accepted behaviour, not a defect, and the Cluster does not attempt
+to reconstruct the gap: a gap inferred from timestamps would be a guess presented as evidence.
+
+The consequence is a hard requirement on every surface: a follow stream must never be described as
+complete, and the help text must say the loss is possible. A bounded stream is unaffected, because it
+ends on its own budget and never reconnects.
+
+### `events` needs a verified generation, unlike `logs`
+
+The event channel addresses a live process, so a row whose liveness was not verified has nothing to
+subscribe to. The command refuses such a row with the real reason and a `logs` hint, never with an
+empty stream. `logs` deliberately does not require a generation, because it reads a file that exists
+whether or not a process holds it.
+
+### The two stream pools are separate
+
+The Endpoint admits at most 4 concurrent event streams beside the 8 output follows, and rejects an
+excess request with `too_many_events_streams` instead of queueing it. A shared pool would let a
+saturated follow refuse an event stream, which is a capability loss with no safety gain.
+
 ## The `logf` shorthand
 
 `logf` is the shorthand of `logs -f`, so an operator who follows output often does

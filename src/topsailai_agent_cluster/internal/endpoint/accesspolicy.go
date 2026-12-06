@@ -83,6 +83,7 @@ var scopeOperations = map[string][]string{
 		OperationMessagesRead,
 		OperationMetricsRead,
 		OperationDetailRead,
+		protocol.OperationEventsStream,
 	},
 	security.ScopeReadOutput: {
 		protocol.OperationOutputRead,
@@ -719,6 +720,7 @@ var knownAccessOperations = map[string]struct{}{
 	OperationMessagesRead:                {},
 	OperationMetricsRead:                 {},
 	OperationDetailRead:                  {},
+	protocol.OperationEventsStream:       {},
 }
 
 // KnownAccessOperations returns the closed set of operations this build serves,

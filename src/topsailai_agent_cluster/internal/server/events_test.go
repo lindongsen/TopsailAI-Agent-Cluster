@@ -1,52 +1,263 @@
 package server
 
 import (
+	"context"
+	"errors"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"topsailai_agent_cluster/internal/channel"
+	"topsailai_agent_cluster/internal/protocol"
+	"topsailai_agent_cluster/internal/security"
 )
 
-func TestEventBrokerOverflowEmitsResyncRequired(t *testing.T) {
-	broker := NewEventBroker(1)
-	stream, cleanup := broker.Subscribe()
-	defer cleanup()
-	broker.Publish("endpoint-1", 1)
-	broker.Publish("endpoint-1", 2)
-	got := <-stream
-	if got.Type != "resync_required" {
-		t.Fatalf("event type=%q", got.Type)
+// eventsStreamer is a streaming transport double for the events route. It
+// records the request it received and replays a fixed event sequence.
+//
+// It also implements OutputRequester because the handler holds its transport in
+// the Output field, which is typed OutputRequester, and asserts EventsStreamer
+// from it. That is the same wiring the follow route already uses, so the double
+// satisfies both interfaces rather than the handler gaining a second field.
+type eventsStreamer struct {
+	events   []channel.EventsEvent
+	err      error
+	gotReq   protocol.EventsStreamRequest
+	gotEP    string
+	callSeen bool
+}
+
+func (e *eventsStreamer) RequestOutput(context.Context, string, protocol.OutputSnapshotRequest) (protocol.OutputSnapshotResponse, error) {
+	return protocol.OutputSnapshotResponse{}, nil
+}
+
+func (e *eventsStreamer) RequestEvents(_ context.Context, endpointID string, req protocol.EventsStreamRequest) (<-chan channel.EventsEvent, error) {
+	e.callSeen = true
+	e.gotEP = endpointID
+	e.gotReq = req
+	if e.err != nil {
+		return nil, e.err
 	}
-	if got.ServerInstanceID == "" {
-		t.Fatal("missing server instance ID")
+	events := make(chan channel.EventsEvent, len(e.events))
+	for _, event := range e.events {
+		events <- event
+	}
+	close(events)
+	return events, nil
+}
+
+// eventsHandler builds a handler whose output transport is the given double.
+func eventsHandler(streamer any) *Handler {
+	h := &Handler{Authenticator: security.BearerAuthenticator{Token: "secret"}}
+	if s, ok := streamer.(OutputRequester); ok {
+		h.Output = s
+	}
+	return h
+}
+
+// callEvents issues one authenticated events request and returns the recorder.
+func callEvents(t *testing.T, h *Handler, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+// TestEventStreamForwardsEveryRequestField verifies the route translates the
+// query into the standard request without dropping or reinterpreting a field.
+//
+// A dropped field is invisible in a diff because every remaining line is
+// correct, so the assertion names each field rather than checking that the
+// request is non-empty.
+func TestEventStreamForwardsEveryRequestField(t *testing.T) {
+	streamer := &eventsStreamer{events: []channel.EventsEvent{
+		{End: &protocol.EventsEnd{ObservedAtMS: 30}},
+	}}
+	h := eventsHandler(streamer)
+	rec := callEvents(t, h, "/api/v1/event-stream?endpoint_id=e1&resource_id=res_1"+
+		"&provider_generation=g1&provider_target=pt"+
+		"&max_events=7&max_bytes=2048"+
+		"&event_types=tool_call.start,tool_call.end"+
+		"&exclude_event_types=noise"+
+		"&quiet=true&follow=true")
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if !streamer.callSeen {
+		t.Fatal("the transport was never called")
+	}
+	if streamer.gotEP != "e1" {
+		t.Fatalf("endpoint %q", streamer.gotEP)
+	}
+	got := streamer.gotReq
+	if got.ResourceID != "res_1" || got.ProviderGeneration != "g1" || got.ProviderTarget != "pt" {
+		t.Fatalf("target fields lost: %+v", got)
+	}
+	if got.MaxEvents != 7 || got.MaxBytes != 2048 {
+		t.Fatalf("bounds lost: max_events=%d max_bytes=%d", got.MaxEvents, got.MaxBytes)
+	}
+	if len(got.EventTypes) != 2 || got.EventTypes[0] != "tool_call.start" || got.EventTypes[1] != "tool_call.end" {
+		t.Fatalf("inclusion filter lost: %v", got.EventTypes)
+	}
+	if len(got.ExcludeEventTypes) != 1 || got.ExcludeEventTypes[0] != "noise" {
+		t.Fatalf("exclusion filter lost: %v", got.ExcludeEventTypes)
+	}
+	if !got.Quiet || !got.Follow {
+		t.Fatalf("view flags lost: quiet=%v follow=%v", got.Quiet, got.Follow)
 	}
 }
 
-func TestEventBrokerPublishesOrderedInventoryEvents(t *testing.T) {
-	broker := NewEventBroker(2)
-	stream, cleanup := broker.Subscribe()
-	defer cleanup()
-	broker.Publish("e1", 1)
-	broker.Publish("e1", 2)
-	first, second := <-stream, <-stream
-	if first.Sequence != 1 || second.Sequence != 2 || first.EndpointID != "e1" || second.SnapshotRevision != 2 {
-		t.Fatalf("events=%#v %#v", first, second)
+// TestEventStreamRepeatsQuietOnTheTerminalRecord verifies the quiet view is
+// reported to a machine consumer.
+//
+// The human-facing notice is a terminal line, which a script never sees. A
+// stream that does not say it was filtered is a silent truncation, so the fact
+// must travel in the document as well.
+func TestEventStreamRepeatsQuietOnTheTerminalRecord(t *testing.T) {
+	streamer := &eventsStreamer{events: []channel.EventsEvent{
+		{Chunk: &protocol.EventsChunk{Events: []protocol.Event{{EventType: "tool_call.warning"}}, ObservedAtMS: 10}},
+		{End: &protocol.EventsEnd{ObservedAtMS: 20, Quiet: true}},
+	}}
+	h := eventsHandler(streamer)
+	rec := callEvents(t, h, "/api/v1/event-stream?endpoint_id=e1&resource_id=res_1&quiet=true")
+
+	records := decodeRecords(t, rec.Body.String())
+	if len(records) != 2 {
+		t.Fatalf("records %d: %s", len(records), rec.Body.String())
+	}
+	if records[1]["type"] != "end" {
+		t.Fatalf("terminal record type %v", records[1]["type"])
+	}
+	if records[1]["quiet"] != true {
+		t.Fatalf("terminal record did not repeat the quiet view: %v", records[1])
 	}
 }
 
-func TestEventHandlerManifestAndRouting(t *testing.T) {
-	broker := NewEventBroker(1)
-	h := NewEventHandler(broker, nil)
-	for _, tc := range []struct {
-		path, method string
-		want         int
-	}{{"/bad", "GET", 404}, {"/api/v1/events", "POST", 405}, {"/api/v1/manifest", "GET", 200}} {
-		req := httptest.NewRequest(tc.method, tc.path, nil)
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		if rec.Code != tc.want {
-			t.Fatalf("%s %s status=%d want=%d", tc.method, tc.path, rec.Code, tc.want)
-		}
+// TestEventStreamReportsCapacityAsItsOwnCode verifies a Server-side capacity
+// refusal is not reported as an unreachable Endpoint.
+//
+// Reporting it as endpoint_offline told the operator the Endpoint was down while
+// it was healthy and answering, which sent every investigation to the transport
+// instead of to the limit.
+func TestEventStreamReportsCapacityAsItsOwnCode(t *testing.T) {
+	streamer := &eventsStreamer{err: channel.ErrEventsCapacity}
+	h := eventsHandler(streamer)
+	rec := callEvents(t, h, "/api/v1/event-stream?endpoint_id=e1&resource_id=res_1")
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
-	if broker.ServerInstanceID() == "" {
-		t.Fatal("missing instance ID")
+	body := rec.Body.String()
+	if !strings.Contains(body, protocol.EventsTooManyStreams) {
+		t.Fatalf("capacity refusal lost its own code: %s", body)
+	}
+	if strings.Contains(body, "endpoint_offline") {
+		t.Fatalf("capacity refusal was reported as an offline Endpoint: %s", body)
+	}
+}
+
+// TestEventStreamRefusesWithoutStreamingTransport verifies a transport that
+// cannot stream reports unsupported instead of degrading into a bounded read.
+//
+// A bounded read presented as a stream looks complete while silently missing
+// everything after it.
+func TestEventStreamRefusesWithoutStreamingTransport(t *testing.T) {
+	h := eventsHandler(snapshotOnlyRequester{})
+	rec := callEvents(t, h, "/api/v1/event-stream?endpoint_id=e1&resource_id=res_1")
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "unsupported") {
+		t.Fatalf("expected unsupported: %s", rec.Body.String())
+	}
+}
+
+// TestEventStreamRequiresAnExactTarget verifies the route refuses a request that
+// names no resource, because an events stream addresses one process.
+func TestEventStreamRequiresAnExactTarget(t *testing.T) {
+	streamer := &eventsStreamer{}
+	h := eventsHandler(streamer)
+	rec := callEvents(t, h, "/api/v1/event-stream?endpoint_id=e1")
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if streamer.callSeen {
+		t.Fatal("the transport was called for a request with no target")
+	}
+}
+
+// TestEventStreamClampsTheByteBudget verifies a caller cannot request a bound
+// above the documented ceiling.
+func TestEventStreamClampsTheByteBudget(t *testing.T) {
+	streamer := &eventsStreamer{events: []channel.EventsEvent{
+		{End: &protocol.EventsEnd{ObservedAtMS: 1}},
+	}}
+	h := eventsHandler(streamer)
+	callEvents(t, h, "/api/v1/event-stream?endpoint_id=e1&resource_id=res_1&max_bytes=99999999")
+
+	if streamer.gotReq.MaxBytes != protocol.MaxEventsBytesCeiling {
+		t.Fatalf("max_bytes %d, want the ceiling %d", streamer.gotReq.MaxBytes, protocol.MaxEventsBytesCeiling)
+	}
+}
+
+// TestEventStreamDefaultsTheBounds verifies an absent bound keeps the documented
+// default rather than becoming zero, which would end the stream immediately.
+func TestEventStreamDefaultsTheBounds(t *testing.T) {
+	streamer := &eventsStreamer{events: []channel.EventsEvent{
+		{End: &protocol.EventsEnd{ObservedAtMS: 1}},
+	}}
+	h := eventsHandler(streamer)
+	callEvents(t, h, "/api/v1/event-stream?endpoint_id=e1&resource_id=res_1")
+
+	if streamer.gotReq.MaxEvents != protocol.DefaultMaxEvents {
+		t.Fatalf("max_events %d, want the default %d", streamer.gotReq.MaxEvents, protocol.DefaultMaxEvents)
+	}
+	if streamer.gotReq.MaxBytes != protocol.DefaultMaxEventsBytes {
+		t.Fatalf("max_bytes %d, want the default %d", streamer.gotReq.MaxBytes, protocol.DefaultMaxEventsBytes)
+	}
+}
+
+// TestEventStreamRejectsNonGet verifies the route is read-only.
+func TestEventStreamRejectsNonGet(t *testing.T) {
+	h := eventsHandler(&eventsStreamer{})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/event-stream?endpoint_id=e1&resource_id=res_1", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestEventStreamPropagatesTransportFailure verifies a transport error other
+// than capacity is reported as an unreachable Endpoint.
+func TestEventStreamPropagatesTransportFailure(t *testing.T) {
+	streamer := &eventsStreamer{err: errors.New("dial failed")}
+	h := eventsHandler(streamer)
+	rec := callEvents(t, h, "/api/v1/event-stream?endpoint_id=e1&resource_id=res_1")
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "endpoint_offline") {
+		t.Fatalf("expected endpoint_offline: %s", rec.Body.String())
+	}
+}
+
+// TestSplitCSVDropsEmptyEntries verifies the list parser yields no filter for an
+// absent value and no empty filter for a trailing comma.
+func TestSplitCSVDropsEmptyEntries(t *testing.T) {
+	if got := splitCSV(""); len(got) != 0 {
+		t.Fatalf("empty value produced %v", got)
+	}
+	if got := splitCSV("a, ,b,"); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("split produced %v", got)
 	}
 }

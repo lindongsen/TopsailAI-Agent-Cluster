@@ -214,6 +214,10 @@ Suggested semantic operations:
 - `agent.model.registry`: read the models one Endpoint offers to launches, and which one a launch would use. It is a `read_only` `view` query that addresses the machine, so it carries no target. It is separate from `model.catalog` because the two answer different questions about different subjects.
 - `agent.model.set`: declare which model a launch from one Endpoint should use. It is a `mutating` `control` operation with a payload of `{"model_profile_id": "<opaque Cluster profile ID>"}` and no target, because it changes a machine-wide declaration rather than a running process. It is distinct from `agent.model.select`, which switches one live session and therefore needs a live target and a generation. The identifier must resolve to a mapping this Endpoint minted; an identifier it never minted is refused before any provider call, so a typo cannot become a provider-side guess.
 - `output.snapshot`, `output.follow`: independent capabilities; the former never implies the latter.
+- `events.stream`: stream one exact process's provider events. It is a `read_only` `view` capability
+  and it is deliberately the only event capability: there is no `events.read`, because `.read` in this
+  protocol means re-readable persisted data and an event channel retains nothing. It requires a
+  verified generation, unlike `output.read`, because it addresses a live process rather than a file.
 - `ctl.<action>`: one advertised provider control action per capability, with a fixed payload schema; see the provider control channel section.
 - `command.exec`: one allowlisted argv array executed in a session working directory; see the allowlisted command execution section.
 - `project.add`, `project.remove`: change one Endpoint's project registry entry. Both are mutating `control` operations and neither touches project data on disk. `project.add` is the only standard mutation without a target, because the resource does not exist yet; its folder is confined to the configured project root. `project.remove` targets the opaque `project_id` and carries no generation. See the project registration operations section.
@@ -383,17 +387,18 @@ an Endpoint with no entry in its map refuses locally and reports a configuration
 sending a request without a credential, because an Endpoint refusal would describe the symptom and
 hide the cause.
 
-Ten frame-level reads are served by their own frame type instead of an immutable
+Eleven frame-level reads are served by their own frame type instead of an immutable
 intent, so they never reach the policy hook and the Endpoint checks each one at its
-frame handler: `output.read`, `output.follow`, `agent.model.list`, `agent.model.registry`,
-`project.list`, `launch.query`, `history.read`, `messages.read`, `metrics.read` and
-`detail.read`. All ten are checked today. `agent.model.list`, `agent.model.registry`,
-`project.list`, `metrics.read` and `detail.read` have operation constants; the other
-five are policy identifiers rather than protocol operations, because those frames
-carry no operation constant. None of the ten appears as an operation field on the
-wire. Inventory publication, heartbeat, command receipt delivery, the fleet list and
-the session list stay outside the policy, so a denying caller still sees which
-machines and sessions exist while being unable to read their content or operate them.
+frame handler: `output.read`, `output.follow`, `events.stream`, `agent.model.list`,
+`agent.model.registry`, `project.list`, `launch.query`, `history.read`, `messages.read`,
+`metrics.read` and `detail.read`. All eleven are checked today. `agent.model.list`,
+`agent.model.registry`, `project.list`, `metrics.read`, `detail.read` and `events.stream`
+have operation constants; the other five are policy identifiers rather than protocol
+operations, because those frames carry no operation constant. None of the eleven appears
+as an operation field on the wire. Inventory publication, heartbeat, command receipt
+delivery, the fleet list and the session list stay outside the policy, so a denying caller
+still sees which machines and sessions exist while being unable to read their content or
+operate them.
 
 Because the Server no longer authorizes operations, five Server-side checks are
 removed: command admission, output read, messages read, history read and model
@@ -515,7 +520,8 @@ The generic CLI Adapter translates between them. It must not serialize a complet
 | `query_command` | Optionally reconcile a prior provider invocation by its stable invocation ID or provider correlation reference; unsupported is not failure. |
 | `read_output` | Return one bounded output snapshot with observation, truncation and gap evidence. |
 | `follow_output` | Stream bounded output records and exactly one terminal frame while the process channel remains writable. |
-| `watch` | Optionally stream provider observation changes; absence of support is explicit. |
+| `follow_events` | Stream bounded provider event batches and exactly one terminal frame. It requires a verified generation, because it subscribes to a live process rather than reading a file. |
+| `watch` | Admitted by the wire schema and served by no Adapter. The Cluster's `watch` command is a client-side re-render loop that re-reads the persisted inventory on a timer and never sends a provider request, so no provider function is involved. The name is retained rather than removed because the protocol admits it, and deleting it would erase the record that no Provider serves it by design. |
 
 The Endpoint, not the provider CLI, owns durable Cluster command IDs, authorization, policy, audit,
 deduplication, resource mapping, the effective capability set, public receipts and network protocol. The
@@ -1177,6 +1183,7 @@ snapshot_revision and has_more; sorting is deterministic with ID as a tie-breake
 | GET /api/v1/commands/{command_id} | Durable delivery and result evidence |
 | GET /api/v1/output/snapshot | Bounded output for an exact authorized source |
 | GET /api/v1/output/follow | Streamed output records for an exact authorized source, newline-delimited JSON |
+| GET /api/v1/event-stream | Streamed provider events for one exact process, newline-delimited JSON |
 | GET /api/v1/events | Authorized SSE updates with replay ID |
 | POST /api/v1/output/subscriptions | Admit a bounded demand-driven output subscription |
 | DELETE /api/v1/output/subscriptions/{id} | Release only that owned subscription |
@@ -1309,6 +1316,60 @@ clean code, and a regression test guards that path so disconnect handling cannot
 mask it.
 
 The `POST`/`DELETE /api/v1/output/subscriptions` routes above remain unimplemented proposals. They are not required for follow, because a follow stream is bounded by its own request and ends with its terminal frame; a durable subscription would add retained state that the current design does not need.
+
+## Implemented event stream
+
+`events.stream` is a real stream over the existing authenticated WebSocket, using the same frame
+family as output follow: one `events_stream_request` frame starts it, the Endpoint answers with
+repeated `events_chunk` frames and exactly one terminal `events_end` frame, all correlated by the same
+request ID. A `events_stream_cancel` frame stops it. The Server exposes it as
+`GET /api/v1/event-stream`, which writes newline-delimited JSON.
+
+**An event stream has no replay, and that is the property that shapes the whole contract.** The
+provider publishes events to subscribers and retains nothing, so a bounded read answers "what happens
+next, up to this many events or this deadline". An empty result means nothing occurred while the
+stream was open; it never means nothing ever occurred. This is why the surface must never present an
+empty event stream as evidence that an agent did nothing.
+
+**A dropped link loses events, and that is accepted.** A `follow` stream that reconnects resumes from
+the current moment, so events produced during the gap are gone. The provider's channel is designed to
+tolerate that loss, and the Cluster does not attempt to reconstruct it: a gap inferred from timestamps
+would be a guess presented as evidence, which is worse than an acknowledged limit. The consequence is
+a hard requirement on the surface — it must not describe a follow stream as complete, and the help
+text must say the loss is possible. A bounded stream is unaffected, because it ends on its own budget
+and never reconnects.
+
+**The generation is required, unlike the output routes.** An event stream subscribes to a live
+process, so a session whose liveness was never verified has nothing to subscribe to. The request is
+refused with `generation_required` rather than returning an empty stream, because an empty stream
+would read as "this agent is idle" — a claim nobody made. `output.read` deliberately does not require
+a generation, because it reads a file that exists whether or not a process holds it; the two
+capabilities differ here for the same reason they differ everywhere else.
+
+**The quiet view is a request parameter, not a rendering decision.** The provider applies it before
+counting, so `max_events` counts the events the operator actually receives. A Cluster-side filter
+would make a request for 20 events print 15 and then end, which looks like a complete answer. The
+Cluster therefore carries one provider-neutral `quiet` flag and never spells an event type name: which
+types are high-volume payload is the Provider's judgement, and the Provider's own choice to keep
+`tool_call.warning` while withholding `tool_call.start` is inherited rather than re-derived.
+
+**The quiet view is always visible.** The terminal record repeats `quiet`, the interactive surface
+prints one dim status line, and the help text states the default. A filtered stream that does not say
+it was filtered is a silent truncation, and a machine consumer cannot see a dim status line.
+
+**An explicit inclusion filter replaces the default view rather than intersecting with it.** An
+operator who names the event types they want has stated what they want to see; intersecting that with
+the quiet default could yield nothing, and an empty result would read as "the agent is idle".
+
+**The two stream pools are separate.** The Endpoint admits at most 4 concurrent event streams beside
+the 8 output follows, and rejects an excess request with `too_many_events_streams` instead of queueing
+it. A shared pool would let a saturated follow refuse an event stream, which is a capability loss with
+no safety gain.
+
+**The terminal frame is best-effort, exactly as `output_end` is.** The Endpoint keeps no event
+journal, so a terminal frame that cannot be sent is never queued or replayed. The safety property
+lives on the Server: a disconnect releases every pending event stream for that Endpoint with
+`endpoint_offline`, so a consumer always learns the stream was interrupted rather than finished.
 
 ## Implemented interactive follow recovery
 

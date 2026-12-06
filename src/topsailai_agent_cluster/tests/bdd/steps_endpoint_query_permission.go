@@ -23,9 +23,9 @@ import (
 // while proving nothing about authorization.
 func registerEndpointQueryPermissionSteps(ctx *godog.ScenarioContext) {
 	ctx.Step(`^a real cluster whose endpoint policy separates view from read output$`, startQueryMatrixCluster)
-	ctx.Step(`^the (model catalog|model registry|project catalog|launch options|history|messages|metrics|detail|output snapshot|output follow) is read with the (view|read output) credential$`, performQueryRead)
-	ctx.Step(`^the (model catalog|model registry|project catalog|launch options|history|messages|metrics|detail|output snapshot|output follow) read is allowed and reaches the provider$`, assertQueryAllowed)
-	ctx.Step(`^the (model catalog|model registry|project catalog|launch options|history|messages|metrics|detail|output snapshot|output follow) read is refused with policy denied and exposes nothing$`, assertQueryRefused)
+	ctx.Step(`^the (model catalog|model registry|project catalog|launch options|history|messages|metrics|detail|output snapshot|output follow|events stream) is read with the (view|read output) credential$`, performQueryRead)
+	ctx.Step(`^the (model catalog|model registry|project catalog|launch options|history|messages|metrics|detail|output snapshot|output follow|events stream) read is allowed and reaches the provider$`, assertQueryAllowed)
+	ctx.Step(`^the (model catalog|model registry|project catalog|launch options|history|messages|metrics|detail|output snapshot|output follow|events stream) read is refused with policy denied and exposes nothing$`, assertQueryRefused)
 }
 
 // queryModelCatalogOperation is the provider operation name the mock records for
@@ -61,6 +61,11 @@ const (
 	queryDetail         = "detail"
 	queryOutputSnapshot = "output snapshot"
 	queryOutputFollow   = "output follow"
+	// queryEventsStream is the events read. It is a stream like output follow,
+	// but it is authorized by the view scope rather than read output, because an
+	// event payload carries tool arguments and diagnostics rather than the text an
+	// agent printed.
+	queryEventsStream = "events stream"
 )
 
 // The two credentials the scenarios present. Both exist in the policy directory,
@@ -76,6 +81,11 @@ const (
 // and then stays alive for 30 seconds, so waiting for the stream to end would
 // make the scenario cost half a minute and prove nothing extra.
 const queryMatrixFollowChunkTarget = 3
+
+// queryMatrixEventsTarget is how many event batches a positive events scenario
+// waits for. The mock answers one batch and then ends, so one batch is the whole
+// stream; asking for more would wait for the deadline and prove nothing extra.
+const queryMatrixEventsTarget = 1
 
 // queryMatrixFollowDeadline bounds how long a follow scenario reads. A refusal
 // arrives immediately, so a refused follow that reaches this deadline has already
@@ -277,6 +287,10 @@ func performQueryRead(operation, credential string) error {
 		if err := readQueryFollow(ctx, api, &outcome); err != nil {
 			return err
 		}
+	case queryEventsStream:
+		if err := readQueryEvents(ctx, api, &outcome); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("unknown query operation %q", operation)
 	}
@@ -311,6 +325,48 @@ func readQueryFollow(ctx context.Context, api *client.APIClient, outcome *queryR
 			outcome.chunks++
 			outcome.content += strings.Join(chunk.Lines, "\n")
 			if outcome.chunks >= queryMatrixFollowChunkTarget {
+				return nil
+			}
+		case <-deadline:
+			return nil
+		}
+	}
+}
+
+// readQueryEvents reads a bounded number of streamed event records.
+//
+// It mirrors readQueryFollow for the same reason: a refusal is not an HTTP
+// failure, so the Endpoint's terminal record carries the code and an assertion
+// that only inspected the returned error would never see a refused stream. The
+// quiet view is left off deliberately, so the scenario observes the provider's
+// full event set and the allow assertion can prove a payload event arrived.
+func readQueryEvents(ctx context.Context, api *client.APIClient, outcome *queryReadOutcome) error {
+	chunks, err := api.StreamEvents(ctx, protocol.EventsStreamRequest{
+		EndpointID:         scopedEndpointID,
+		ResourceID:         queryMatrixResourceID,
+		ProviderGeneration: queryMatrixGeneration,
+		MaxEvents:          queryMatrixEventsTarget,
+	})
+	if err != nil {
+		outcome.err = err
+		return nil
+	}
+	deadline := time.After(queryMatrixFollowDeadline)
+	for {
+		select {
+		case chunk, ok := <-chunks:
+			if !ok {
+				return nil
+			}
+			if chunk.End {
+				outcome.errorCode = chunk.ErrorCode
+				return nil
+			}
+			outcome.chunks++
+			for _, event := range chunk.Events {
+				outcome.content += event.EventType + "\n"
+			}
+			if outcome.chunks >= queryMatrixEventsTarget {
 				return nil
 			}
 		case <-deadline:
@@ -468,6 +524,17 @@ func assertQueryAllowed(operation string) error {
 		}
 		if !strings.Contains(outcome.content, "fixture follow") {
 			return fmt.Errorf("allowed output follow read delivered %q, want the provider records", outcome.content)
+		}
+	case queryEventsStream:
+		// The event type asserted here is the mock's plain progress event, which
+		// is neither a tool-call payload nor a tool-call diagnostic. It therefore
+		// survives every view, so this assertion keeps proving that the stream
+		// carried provider content even if the default view later becomes quiet.
+		if outcome.chunks == 0 {
+			return fmt.Errorf("allowed events stream read delivered no chunk")
+		}
+		if !strings.Contains(outcome.content, "progress") {
+			return fmt.Errorf("allowed events stream read delivered %q, want the provider events", outcome.content)
 		}
 	}
 	return nil

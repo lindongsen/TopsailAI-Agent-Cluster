@@ -84,6 +84,15 @@ type OutputFollower interface {
 	FollowOutput(context.Context, protocol.OutputFollowRequest, func(protocol.OutputChunk) error) error
 }
 
+// EventsStreamer streams provider events until the consumer stops or the budget
+// expires. It is a separate optional interface from OutputFollower because the two
+// capabilities are independent: an adapter may be able to tail a log file and be
+// unable to subscribe to an event channel, and the Endpoint must report that as an
+// honest capability answer rather than degrading one into the other.
+type EventsStreamer interface {
+	StreamEvents(context.Context, protocol.EventsStreamRequest, func(protocol.EventsChunk) error) error
+}
+
 const defaultCollectionDelay = 5 * time.Second
 
 // inventoryRetryDelay bounds how long a committed inventory acknowledgement may
@@ -97,6 +106,18 @@ const inventoryRetryDelay = 5 * time.Second
 // queued follow would silently start late and the operator would believe the
 // stream began when it did not.
 const maxConcurrentFollows = 8
+
+// maxConcurrentEventsStreams bounds how many events streams one Endpoint serves at
+// once. It is a separate pool from maxConcurrentFollows so the two capabilities
+// cannot starve each other, and it is smaller because an events stream is the more
+// expensive of the two: it holds a provider child process that stays subscribed to
+// a live channel rather than reading a file that already exists.
+//
+// A stream beyond this bound is rejected with too_many_events_streams instead of
+// queued, for the same reason a follow is: a queued stream would start late while
+// the operator already believes it is live, and an events stream that starts late
+// has already missed the events it was started to observe.
+const maxConcurrentEventsStreams = 4
 
 // ServiceDeps contains explicit dependencies for the Endpoint lifecycle.
 type ServiceDeps struct {
@@ -154,9 +175,18 @@ type Service struct {
 	followMu           sync.Mutex
 	activeFollows      map[string]context.CancelFunc
 	followSlots        chan struct{}
-	inventoryTrigger   chan struct{}
-	inventoryMu        sync.Mutex
-	pendingInventory   *protocol.InventoryReport
+	// eventsMu, activeEvents and eventsSlots are a second, independent stream
+	// family. They are deliberately not shared with the follow fields above: an
+	// events stream and an output follow are different capabilities with different
+	// permissions, so one family exhausting its slots must not deny the other. A
+	// shared pool would let eight abandoned log tails make every event stream
+	// refuse with a capacity error that names the wrong capability.
+	eventsMu         sync.Mutex
+	activeEvents     map[string]context.CancelFunc
+	eventsSlots      chan struct{}
+	inventoryTrigger chan struct{}
+	inventoryMu      sync.Mutex
+	pendingInventory *protocol.InventoryReport
 }
 
 // NewService constructs an Endpoint lifecycle service from explicit dependencies.
@@ -178,7 +208,7 @@ func NewService(deps ServiceDeps) (*Service, error) {
 	if window <= 0 {
 		window = security.DefaultSignatureWindow
 	}
-	return &Service{collector: deps.Collector, executor: deps.Executor, channel: deps.Channel, heartbeat: deps.Heartbeater, storage: deps.Storage, logger: deps.Logger, collectionDelay: deps.CollectionDelay, heartbeatInterval: deps.HeartbeatInterval, receiptDelay: deps.ReceiptDelay, accessPolicy: deps.AccessPolicy, endpointID: deps.EndpointID, authMode: mode, signatureWindow: window, credentialVerifier: security.NewVerifier(nil, window), pendingReceipts: make(map[string]protocol.ExecutionReceipt), activeFollows: make(map[string]context.CancelFunc), followSlots: make(chan struct{}, maxConcurrentFollows), inventoryTrigger: make(chan struct{}, 1)}, nil
+	return &Service{collector: deps.Collector, executor: deps.Executor, channel: deps.Channel, heartbeat: deps.Heartbeater, storage: deps.Storage, logger: deps.Logger, collectionDelay: deps.CollectionDelay, heartbeatInterval: deps.HeartbeatInterval, receiptDelay: deps.ReceiptDelay, accessPolicy: deps.AccessPolicy, endpointID: deps.EndpointID, authMode: mode, signatureWindow: window, credentialVerifier: security.NewVerifier(nil, window), pendingReceipts: make(map[string]protocol.ExecutionReceipt), activeFollows: make(map[string]context.CancelFunc), followSlots: make(chan struct{}, maxConcurrentFollows), activeEvents: make(map[string]context.CancelFunc), eventsSlots: make(chan struct{}, maxConcurrentEventsStreams), inventoryTrigger: make(chan struct{}, 1)}, nil
 }
 
 // RefreshDescriptors updates cached capabilities for one provider and schedules
@@ -257,10 +287,11 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	<-runCtx.Done()
 	cancel()
-	// Cancel active follows before waiting: a follow holds a provider child
-	// process, so waiting first would block shutdown until the operator stops
-	// watching.
+	// Cancel active follows and events streams before waiting: each holds a
+	// provider child process, so waiting first would block shutdown until the
+	// operator stops watching.
 	s.stopFollows()
+	s.stopEventsStreams()
 	_ = s.channel.Close()
 	s.wg.Wait()
 	return nil
@@ -674,6 +705,16 @@ func (s *Service) channelLoop(ctx context.Context) {
 			// handler only cancels; the goroutine's deferred cleanup deletes the
 			// entry and releases the slot.
 			s.cancelFollow(frame.RequestID)
+		case channel.FrameEventsStreamRequest:
+			// Dispatched outside the business queue for the same reason a follow is:
+			// a stream stays open for as long as the operator watches, so queueing it
+			// would occupy the peer's single worker and delay every later frame.
+			s.startEventsStream(ctx, frame)
+		case channel.FrameEventsStreamCancel:
+			// The consumer stopped watching, so this stream must stop too. The
+			// handler only cancels; the goroutine's deferred cleanup deletes the
+			// entry and releases the slot.
+			s.cancelEventsStream(frame.RequestID)
 		}
 	}
 }

@@ -22,6 +22,29 @@ const (
 	// provider that cannot stream report the gap instead of degrading a follow
 	// into a snapshot that never updates.
 	OperationOutputFollow = "output.follow"
+	// OperationEventsStream streams one live process's provider events.
+	//
+	// It is one capability rather than two, because the provider's bounded and
+	// follow forms differ only in their termination condition: a bounded stream
+	// ends after a record count and a follow stream ends when the process exits.
+	// Both are live streams over the same channel, so advertising them separately
+	// would describe one mechanism twice.
+	//
+	// There is deliberately no events read operation. In this project a `.read`
+	// suffix means persisted data that can be read again, which is what
+	// output.read, messages.read and detail.read all are. An event channel cannot
+	// be read again: a subscriber receives only what is published after it
+	// subscribes, so naming this operation `.read` would promise a history the
+	// provider does not keep.
+	//
+	// It is a separate capability from OperationOutputFollow because the two read
+	// different sources. Output is what the agent printed to its stdout file,
+	// which outlives the process and can be read again. Events are what the
+	// process published on its own channel, which exists only while it runs. A
+	// provider may implement one and not the other, and an operator may be
+	// permitted to read one and not the other, because an event payload carries
+	// tool arguments and model input that a stdout line does not.
+	OperationEventsStream = "events.stream"
 	OperationDiscover     = "discover"
 	// OperationCommandExec runs one allowlisted argv array in a session working
 	// directory. It is a bounded standard operation, not a remote shell.

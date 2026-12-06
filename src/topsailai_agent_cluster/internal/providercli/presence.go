@@ -35,7 +35,7 @@ func validateRequestPresence(data []byte) error {
 			return err
 		}
 		return forbidFields(root, "query request", "operation", "invocation_id")
-	case FunctionInspect, FunctionReadOutput, FunctionFollowOutput:
+	case FunctionInspect, FunctionReadOutput, FunctionFollowOutput, FunctionFollowEvents:
 		if err := requireFields(root, function+" request", "target"); err != nil {
 			return err
 		}

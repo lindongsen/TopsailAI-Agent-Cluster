@@ -70,6 +70,16 @@ type OutputFollower interface {
 	RequestFollow(context.Context, string, protocol.OutputFollowRequest) (<-chan channel.FollowEvent, error)
 }
 
+// EventsStreamer starts one provider events stream and returns its event stream.
+//
+// It is a separate interface from OutputFollower even though the shapes match,
+// because the two capabilities are authorized separately: an operator allowed to
+// read stdout is not thereby allowed to read tool-call payloads. A shared
+// interface would let one capability's availability imply the other's.
+type EventsStreamer interface {
+	RequestEvents(context.Context, string, protocol.EventsStreamRequest) (<-chan channel.EventsEvent, error)
+}
+
 // RefreshRequester forces one fresh Endpoint collection and returns its committed report.
 type RefreshRequester interface {
 	RequestRefreshAndWait(context.Context, string) (protocol.InventoryReport, error)
@@ -117,6 +127,12 @@ func (h *Handler) routes() http.Handler {
 	mux.HandleFunc("/api/v1/commands", h.commands)
 	mux.HandleFunc("/api/v1/output", h.output)
 	mux.HandleFunc("/api/v1/output/follow", h.outputFollow)
+	// The path is event-stream rather than events because /api/v1/events is
+	// already the latest-state invalidation broker, which is a different concept:
+	// it tells a client that persisted inventory changed, while this route
+	// streams one provider process's own events. Sharing the path would make two
+	// unrelated capabilities indistinguishable to an operator reading a URL.
+	mux.HandleFunc("/api/v1/event-stream", h.eventStream)
 	mux.HandleFunc("/api/v1/launch-options", h.launchOptions)
 	mux.HandleFunc("/api/v1/history", h.history)
 	mux.HandleFunc("/api/v1/messages", h.messages)
@@ -351,6 +367,113 @@ func (h *Handler) outputFollow(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// eventStream streams one provider process's own events as newline-delimited
+// JSON.
+//
+// It is a stream rather than a snapshot because the provider channel has no
+// replay: a bounded read means "what happens next, up to N events or the budget",
+// never "what happened". A caller that needs history must use logs, which reads
+// persisted output. The two are different capabilities and the help text says so.
+func (h *Handler) eventStream(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method is not supported")
+		return
+	}
+	streamer, ok := h.Output.(EventsStreamer)
+	if !ok {
+		// A transport without streaming support reports unsupported instead of
+		// degrading into a bounded read, because a bounded read presented as a
+		// stream would look complete while silently missing everything after it.
+		h.writeError(w, http.StatusServiceUnavailable, "unsupported", "Endpoint events stream is unavailable")
+		return
+	}
+	q := r.URL.Query()
+	endpointID, resourceID := q.Get("endpoint_id"), q.Get("resource_id")
+	if endpointID == "" || resourceID == "" {
+		h.writeError(w, http.StatusBadRequest, "invalid_target", "endpoint_id and resource_id are required")
+		return
+	}
+	if !h.requireRegisteredEndpoint(w, r, endpointID) {
+		return
+	}
+	maxBytes := parseInt(q.Get("max_bytes"), protocol.DefaultMaxEventsBytes)
+	if maxBytes > protocol.MaxEventsBytesCeiling {
+		maxBytes = protocol.MaxEventsBytesCeiling
+	}
+	request := protocol.EventsStreamRequest{
+		EndpointID:         endpointID,
+		ResourceID:         resourceID,
+		ProviderGeneration: q.Get("provider_generation"),
+		ProviderTarget:     q.Get("provider_target"),
+		MaxEvents:          parseInt(q.Get("max_events"), protocol.DefaultMaxEvents),
+		MaxBytes:           maxBytes,
+		EventTypes:         splitCSV(q.Get("event_types")),
+		ExcludeEventTypes:  splitCSV(q.Get("exclude_event_types")),
+		Quiet:              q.Get("quiet") == "true",
+		Follow:             q.Get("follow") == "true",
+	}
+	events, err := streamer.RequestEvents(r.Context(), endpointID, request)
+	if err != nil {
+		// A capacity refusal is this Server's own limit, so it must be reported
+		// as such. Reporting it as endpoint_offline told the operator the
+		// Endpoint was unreachable while it was healthy and answering, which sent
+		// every investigation to the transport instead of to the limit.
+		if errors.Is(err, channel.ErrEventsCapacity) {
+			h.writeError(w, http.StatusServiceUnavailable, protocol.EventsTooManyStreams, err.Error())
+			return
+		}
+		h.writeError(w, http.StatusServiceUnavailable, "endpoint_offline", err.Error())
+		return
+	}
+	flusher, _ := w.(http.Flusher)
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Request-ID", security.NewRequestID())
+	w.WriteHeader(http.StatusOK)
+	// The headers are flushed before the first batch is awaited, because the
+	// caller's request does not return until they arrive. Without this flush the
+	// client blocks until the provider produces an event, and the caller is the
+	// REPL prompt: the editor has not started reading keys yet, so "any key
+	// stops" waits for the provider instead of for the operator.
+	if flusher != nil {
+		flusher.Flush()
+	}
+	encoder := json.NewEncoder(w)
+	for event := range events {
+		record := map[string]any{"type": "chunk"}
+		if event.End != nil {
+			record = map[string]any{
+				"type":           "end",
+				"error_code":     event.End.ErrorCode,
+				"observed_at_ms": event.End.ObservedAtMS,
+				"truncated":      event.End.Truncated,
+				// The quiet view is repeated on the terminal record because a
+				// machine consumer never sees the human-facing notice. A stream
+				// that does not say it was filtered is a silent truncation.
+				"quiet": event.End.Quiet,
+			}
+		} else if event.Chunk != nil {
+			record["events"] = event.Chunk.Events
+			record["observed_at_ms"] = event.Chunk.ObservedAtMS
+			record["truncated"] = event.Chunk.Truncated
+		}
+		if err := encoder.Encode(record); err != nil {
+			// The client stopped reading. Returning cancels the request context,
+			// which releases the stream at the Server and makes the Server send
+			// events_stream_cancel to the Endpoint. The Endpoint then cancels the
+			// stream and releases its slot, so the provider child is not left
+			// streaming into a queue nobody reads.
+			return
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+		if event.End != nil {
+			return
+		}
+	}
+}
+
 func (h *Handler) endpoints(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPut {
 		h.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method is not supported")
@@ -527,6 +650,25 @@ func parseMaxLines(value string) int {
 		return 10000
 	}
 	return n
+}
+
+// splitCSV splits a comma-separated query value and drops empty entries, so an
+// absent parameter yields no filter rather than one empty filter.
+//
+// It mirrors config.splitList, which is unexported and lives in the configuration
+// package; importing that package here would add a layering edge for a string
+// split. The semantics are kept identical on purpose, because two spellings of
+// "parse a comma-separated list" would drift.
+func splitCSV(value string) []string {
+	parts := strings.Split(value, ",")
+	result := make([]string, 0, len(parts))
+	for _, part := range parts {
+		trimmed := strings.TrimSpace(part)
+		if trimmed != "" {
+			result = append(result, trimmed)
+		}
+	}
+	return result
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, target any, max int64) error {

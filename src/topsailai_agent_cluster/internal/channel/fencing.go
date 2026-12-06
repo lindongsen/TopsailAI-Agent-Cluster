@@ -20,6 +20,15 @@ var ErrOffline = errors.New("endpoint is offline")
 // sent every investigation to the transport instead of to the capacity limit.
 var ErrFollowCapacity = errors.New("follow capacity exceeded")
 
+// ErrEventsCapacity indicates that the Server already holds the maximum number
+// of concurrent events streams.
+//
+// It is a distinct value from ErrFollowCapacity because the two capabilities are
+// authorized separately and bounded separately. Reporting an events refusal as a
+// follow refusal would tell the operator to wait for a stdout tail to finish,
+// which is not what is holding the slot.
+var ErrEventsCapacity = errors.New("events stream capacity exceeded")
+
 // Fence assigns monotonically increasing authority independently per Endpoint.
 type Fence struct {
 	mu          sync.RWMutex

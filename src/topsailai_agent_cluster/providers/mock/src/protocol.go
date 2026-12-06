@@ -18,6 +18,12 @@ const (
 	functionQueryCommand = "query_command"
 	functionReadOutput   = "read_output"
 	functionFollowOutput = "follow_output"
+	// functionFollowEvents is served here because the Cluster's events command
+	// is a real provider stream, unlike watch. A BDD scenario for events.stream
+	// cannot run against a Provider that does not answer the function, and the
+	// permission-matrix guard requires that scenario to exist before the
+	// operation may ship.
+	functionFollowEvents = "follow_events"
 	// functionWatch is admitted by the wire schema but deliberately not served
 	// here. The Cluster's watch command is a client-side re-render loop: it
 	// re-reads the inventory on a timer and never sends a provider request, so

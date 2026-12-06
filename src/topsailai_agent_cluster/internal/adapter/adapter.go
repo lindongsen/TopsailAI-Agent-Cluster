@@ -177,6 +177,29 @@ type OutputFollower interface {
 	FollowOutput(context.Context, protocol.OutputFollowRequest, func(protocol.OutputChunk) error) error
 }
 
+// EventsStreamer is an optional adapter capability that streams provider events.
+//
+// It is separate from Adapter for the same reason OutputFollower is: a provider
+// that cannot stream events keeps compiling and reports the capability as
+// unsupported, instead of silently degrading an events request into an empty
+// stream. An empty stream is the worst possible degradation here, because it is
+// indistinguishable from "the agent was idle while I watched", which is a
+// complete answer to a question nobody asked.
+//
+// It is also separate from OutputFollower rather than a mode of it, because the
+// two read different things. Output is a file that outlives its process and can be
+// read again; events are a live channel that exists only while a process holds it.
+// One interface for both would have to carry the union of their preconditions, and
+// the stricter half would silently apply to the looser one.
+//
+// The callback receives each batch as it arrives and returns ErrFollowStopped to
+// end the stream early; any other returned error is a real failure. StreamEvents
+// returns only after the stream ended, so the caller knows the provider child has
+// been reaped.
+type EventsStreamer interface {
+	StreamEvents(context.Context, protocol.EventsStreamRequest, func(protocol.EventsChunk) error) error
+}
+
 // HandleResolver is an optional adapter capability that turns a provider session
 // handle into a durable resource mapping.
 //
@@ -207,12 +230,6 @@ type CommandResult struct {
 	Receipt protocol.ExecutionReceipt
 }
 
-// Event is a provider event delivered by an optional watch stream.
-type Event struct {
-	Name string
-	Data []byte
-}
-
 // ResourceMapping binds one typed provider-native key to a durable opaque resource ID.
 type ResourceMapping struct {
 	AdapterID           string
@@ -235,6 +252,5 @@ type Adapter interface {
 	Execute(context.Context, ExecuteRequest) (ExecuteResult, error)
 	ReadOutput(context.Context, OutputRequest) (OutputResult, error)
 	QueryCommand(context.Context, CommandQuery) (CommandResult, error)
-	Watch(context.Context) (<-chan Event, error)
 	Close() error
 }

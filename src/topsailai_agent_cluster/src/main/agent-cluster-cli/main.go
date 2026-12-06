@@ -472,6 +472,29 @@ func runWithIO(args []string, input io.Reader, output, errors io.Writer, termina
 			return followLogs(followCtx, api, output, flags.Arg(1), flags.Arg(2), *generation, *maxBytes, lineBudget, *jsonMode, color)
 		}
 		return logs(ctx, api, output, flags.Arg(1), flags.Arg(2), *maxBytes, lineBudget, *jsonMode, color)
+	case "events":
+		// The standalone grammar takes two positionals, so the option tail starts
+		// after them. The rules themselves are not re-implemented here: the quiet
+		// default, the --all override, the inclusion-replaces rule and the
+		// count/follow exclusion all come from EventsOptionsFromFlags, because two
+		// copies of one grammar drift and a missed rule is silent.
+		if flags.NArg() < 3 {
+			return fmt.Errorf("usage: events <endpoint-id> <session-id> [--max-events <n>] [--event-types <list>] [--exclude-event-types <list>] [--all] [-f|--follow]")
+		}
+		options, err := parseEventsCommand(flags.Args()[3:], *follow, *followShort)
+		if err != nil {
+			return err
+		}
+		color := tui.OutputColorPolicy(output)
+		if options.Follow {
+			// The process installs a SIGINT handler, so the default termination is
+			// disabled. A standalone follow therefore has to observe the interrupt
+			// itself, or Ctrl-C would be swallowed and the stream would never end.
+			followCtx, stopFollow := interruptContext(ctx, interrupts)
+			defer stopFollow()
+			return eventsStream(followCtx, api, output, flags.Arg(1), flags.Arg(2), *generation, *maxBytes, options, *jsonMode, color)
+		}
+		return eventsStream(ctx, api, output, flags.Arg(1), flags.Arg(2), *generation, *maxBytes, options, *jsonMode, color)
 	case "status":
 		if flags.NArg() != 2 {
 			return fmt.Errorf("usage: status <command-id>")
@@ -1417,6 +1440,134 @@ func resolveSessionGeneration(ctx context.Context, api tui.CommandAPI, endpointI
 // session the operator named rather than to whatever the provider reports later.
 // The standalone surface has no terminal to observe a keypress, so the operator
 // stops the stream with an interrupt signal.
+// parseEventsCommand is the standalone entry point for the events grammar.
+//
+// It exists as a named function rather than an inline expression because the
+// global-flag wiring is the part that can silently be wrong: --follow and -f are
+// process-global options, so the flag parser consumes them before the command word
+// and they never reach the tail. A test of parseEventsTail alone passes with the
+// global value hardcoded to false, which is exactly the defect, so the wiring needs
+// its own callable site. Reading only the tail would make the documented
+// "agent-cluster-cli -f events ..." form silently run a bounded stream.
+func parseEventsCommand(tail []string, follow, followShort bool) (tui.EventsOptions, error) {
+	return parseEventsTail(tail, follow || followShort)
+}
+
+// parseEventsTail applies the events option grammar to the standalone tail.
+//
+// It parses only the spellings, then hands every decision to
+// EventsOptionsFromFlags. The interactive parser cannot be reused directly because
+// it also accepts a positional session token, and a standalone command line has
+// already consumed its positionals; the rules, however, must not be duplicated.
+func parseEventsTail(tail []string, globalFollow bool) (tui.EventsOptions, error) {
+	maxEvents := protocol.DefaultMaxEvents
+	countExplicit := false
+	quiet := true
+	follow := globalFollow
+	var eventTypes, excludeEventTypes []string
+	for i := 0; i < len(tail); i++ {
+		token := tail[i]
+		switch {
+		case token == "--max-events":
+			if i+1 >= len(tail) {
+				return tui.EventsOptions{}, fmt.Errorf("usage: events <endpoint-id> <session-id> [--max-events <n>]")
+			}
+			i++
+			parsed, err := strconv.Atoi(strings.TrimSpace(tail[i]))
+			if err != nil || parsed <= 0 || parsed > protocol.MaxEventsCeiling {
+				return tui.EventsOptions{}, fmt.Errorf("--max-events must be a positive integer at most %d, got %q", protocol.MaxEventsCeiling, tail[i])
+			}
+			maxEvents = parsed
+			countExplicit = true
+		case strings.HasPrefix(token, "--max-events="):
+			raw := strings.TrimPrefix(token, "--max-events=")
+			parsed, err := strconv.Atoi(strings.TrimSpace(raw))
+			if err != nil || parsed <= 0 || parsed > protocol.MaxEventsCeiling {
+				return tui.EventsOptions{}, fmt.Errorf("--max-events must be a positive integer at most %d, got %q", protocol.MaxEventsCeiling, raw)
+			}
+			maxEvents = parsed
+			countExplicit = true
+		case token == "--event-types":
+			if i+1 >= len(tail) {
+				return tui.EventsOptions{}, fmt.Errorf("usage: events <endpoint-id> <session-id> [--event-types <list>]")
+			}
+			i++
+			parsed, err := tui.ParseEventTypeList(tail[i])
+			if err != nil {
+				return tui.EventsOptions{}, err
+			}
+			eventTypes = parsed
+		case strings.HasPrefix(token, "--event-types="):
+			parsed, err := tui.ParseEventTypeList(strings.TrimPrefix(token, "--event-types="))
+			if err != nil {
+				return tui.EventsOptions{}, err
+			}
+			eventTypes = parsed
+		case token == "--exclude-event-types":
+			if i+1 >= len(tail) {
+				return tui.EventsOptions{}, fmt.Errorf("usage: events <endpoint-id> <session-id> [--exclude-event-types <list>]")
+			}
+			i++
+			parsed, err := tui.ParseEventTypeList(tail[i])
+			if err != nil {
+				return tui.EventsOptions{}, err
+			}
+			excludeEventTypes = parsed
+		case strings.HasPrefix(token, "--exclude-event-types="):
+			parsed, err := tui.ParseEventTypeList(strings.TrimPrefix(token, "--exclude-event-types="))
+			if err != nil {
+				return tui.EventsOptions{}, err
+			}
+			excludeEventTypes = parsed
+		case token == "--all":
+			quiet = false
+		case token == "-f" || token == "--follow":
+			// A second spelling of one flag is a usage error, and so is repeating
+			// the global form in the tail: both state follow twice, which reads as
+			// a contradiction rather than a harmless duplicate.
+			if follow {
+				return tui.EventsOptions{}, fmt.Errorf("usage: events <endpoint-id> <session-id> [-f|--follow] (follow is already set; drop the repeated flag)")
+			}
+			follow = true
+		default:
+			return tui.EventsOptions{}, fmt.Errorf("usage: events <endpoint-id> <session-id> [--max-events <n>] [--event-types <list>] [--exclude-event-types <list>] [--all] [-f|--follow]")
+		}
+	}
+	return tui.EventsOptionsFromFlags(maxEvents, countExplicit, eventTypes, excludeEventTypes, quiet, follow)
+}
+
+// eventsStream resolves the verified generation and runs one event stream.
+//
+// An event stream addresses a live process, so a row with no generation cannot be
+// followed at all. The refusal names the real reason and the one command that can
+// help, because "not found" and "generation changed" are both false here and both
+// hide the only recovery step. Returning an empty stream instead would read as an
+// idle agent.
+func eventsStream(ctx context.Context, api tui.CommandAPI, output io.Writer, endpointID, resourceID, generation string, maxBytes int, options tui.EventsOptions, jsonMode bool, color tui.ColorPolicy) error {
+	if generation == "" {
+		resolved, err := resolveSessionGeneration(ctx, api, endpointID, resourceID)
+		if err != nil {
+			return err
+		}
+		generation = resolved
+	}
+	if generation == "" {
+		return fmt.Errorf("session %s has no verified generation, so its events cannot be streamed; the provider channel addresses a live process, so use logs to read its persisted output instead", resourceID)
+	}
+	request := tui.EventsRequest{
+		EndpointID:         endpointID,
+		ResourceID:         resourceID,
+		ProviderGeneration: generation,
+		MaxEvents:          options.MaxEvents,
+		MaxBytes:           maxBytes,
+		EventTypes:         options.EventTypes,
+		ExcludeEventTypes:  options.ExcludeEventTypes,
+		Quiet:              options.Quiet,
+		Follow:             options.Follow,
+	}
+	return legacyRunner(api).StreamEvents(ctx, output, request, jsonMode, color)
+}
+
 func followLogs(ctx context.Context, api tui.CommandAPI, output io.Writer, endpointID, resourceID, generation string, maxBytes, maxLines int, jsonMode bool, color tui.ColorPolicy) error {
 	runner := legacyRunner(api)
 	if generation == "" {

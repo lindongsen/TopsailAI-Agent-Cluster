@@ -81,6 +81,11 @@ func TestProviderDefaultConformance(t *testing.T) {
 			continue
 		case providercli.FunctionFollowOutput:
 			continue
+		case providercli.FunctionFollowEvents:
+			// A stream is exercised below rather than through the unary sweep,
+			// because a unary request for it is refused for the right reason and
+			// that refusal would read as a Provider defect.
+			continue
 		}
 		response := invoke(t, runner, requestForTarget(function, target))
 		if !response.OK {
@@ -93,6 +98,17 @@ func TestProviderDefaultConformance(t *testing.T) {
 	}
 	if len(frames) < 3 || frames[0].Type != providercli.FrameStarted || frames[len(frames)-1].Type != providercli.FrameEnd {
 		t.Fatalf("follow frames=%#v", frames)
+	}
+	// The events stream is exercised the same way, because it is a stream and
+	// not a unary call. Its record shape is the Cluster contract, so a Provider
+	// that answers with a provider-native shape fails here rather than in a
+	// downstream decoder.
+	eventFrames, _, err := runner.InvokeStream(context.Background(), requestForTarget(providercli.FunctionFollowEvents, target))
+	if err != nil {
+		t.Fatalf("follow events: %v", err)
+	}
+	if len(eventFrames) < 3 || eventFrames[0].Type != providercli.FrameStarted || eventFrames[len(eventFrames)-1].Type != providercli.FrameEnd {
+		t.Fatalf("events frames=%#v", eventFrames)
 	}
 }
 
@@ -548,7 +564,7 @@ func requestFor(function string) providercli.Request {
 		ProviderResourceKey: "session:stable",
 	}
 	switch function {
-	case providercli.FunctionInspect, providercli.FunctionReadOutput, providercli.FunctionFollowOutput:
+	case providercli.FunctionInspect, providercli.FunctionReadOutput, providercli.FunctionFollowOutput, providercli.FunctionFollowEvents:
 		request.Target = target
 	case providercli.FunctionExecute:
 		target.ExpectedGeneration = "generation-1"
@@ -573,7 +589,7 @@ func requestFor(function string) providercli.Request {
 func requestForTarget(function string, target providerTarget) providercli.Request {
 	request := requestFor(function)
 	switch function {
-	case providercli.FunctionInspect, providercli.FunctionReadOutput, providercli.FunctionFollowOutput:
+	case providercli.FunctionInspect, providercli.FunctionReadOutput, providercli.FunctionFollowOutput, providercli.FunctionFollowEvents:
 		request.Target = &providercli.Target{ResourceKind: providercli.ResourceSession, ProviderResourceKey: target.key}
 	case providercli.FunctionExecute:
 		request.Target = &providercli.Target{ResourceKind: providercli.ResourceSession, ProviderResourceKey: target.key, ExpectedGeneration: target.generation}

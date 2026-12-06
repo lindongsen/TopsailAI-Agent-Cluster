@@ -23,8 +23,7 @@ func (testAdapter) ReadOutput(context.Context, OutputRequest) (OutputResult, err
 func (testAdapter) QueryCommand(context.Context, CommandQuery) (CommandResult, error) {
 	return CommandResult{}, ErrUnsupported
 }
-func (testAdapter) Watch(context.Context) (<-chan Event, error) { return nil, ErrUnsupported }
-func (testAdapter) Close() error                                { return nil }
+func (testAdapter) Close() error { return nil }
 
 func TestRegistrySupportsMultipleInstancesAndRejectsDuplicates(t *testing.T) {
 	r := NewRegistry()

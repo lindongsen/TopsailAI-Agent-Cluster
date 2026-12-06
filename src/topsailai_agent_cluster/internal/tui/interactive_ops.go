@@ -29,7 +29,7 @@ func interactiveLogs(parent context.Context, api InteractiveAPI, state *interact
 	}
 	ctx, cancel := commandContext(parent)
 	defer cancel()
-	endpointID, resourceID, err := logsTarget(ctx, api, state, target)
+	endpointID, resourceID, err := logsTarget(ctx, api, state, "logs", target)
 	if err != nil {
 		return err
 	}
@@ -79,7 +79,7 @@ func interactiveLogs(parent context.Context, api InteractiveAPI, state *interact
 // an operator needs to inspect unreachable. A placeholder row still carries no
 // session identity, so it is rejected with the same message the strict resolver
 // uses.
-func logsTarget(ctx context.Context, api InteractiveAPI, state *interactiveState, token string) (string, string, error) {
+func logsTarget(ctx context.Context, api InteractiveAPI, state *interactiveState, command, token string) (string, string, error) {
 	if state.Scope.Kind != ScopeWorkspace {
 		endpointID := state.Scope.EndpointID
 		resourceID := state.Scope.ClusterSessionID
@@ -102,7 +102,11 @@ func logsTarget(ctx context.Context, api InteractiveAPI, state *interactiveState
 		return endpointID, resourceID, nil
 	}
 	if token == "" {
-		return "", "", fmt.Errorf("logs requires a session in workspace scope; use logs <number> for a session row or logs <session-id>")
+		// The refusal names the command that was typed, not the command this
+		// helper was first written for. A shared resolver that hardcodes one
+		// caller's name tells an operator to run a different command than the
+		// one they asked for, which reads as a defect in the command they used.
+		return "", "", fmt.Errorf("%s requires a session in workspace scope; use %s <number> for a session row or %s <session-id>", command, command, command)
 	}
 	row, resolved, err := resolveReadSessionToken(state, token)
 	if err != nil {
@@ -123,7 +127,7 @@ func logsTarget(ctx context.Context, api InteractiveAPI, state *interactiveState
 		return "", "", numericTokenHint(token, err)
 	}
 	if session == nil {
-		return "", "", fmt.Errorf("%q names an endpoint, not a session; logs needs a session", token)
+		return "", "", fmt.Errorf("%q names an endpoint, not a session; %s needs a session", token, command)
 	}
 	return endpoint.EndpointID, session.ClusterSessionID, nil
 }

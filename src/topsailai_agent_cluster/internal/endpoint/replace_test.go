@@ -57,10 +57,6 @@ func (a *replaceTestAdapter) QueryCommand(context.Context, adapter.CommandQuery)
 	return adapter.CommandResult{}, adapter.ErrUnsupported
 }
 
-func (a *replaceTestAdapter) Watch(context.Context) (<-chan adapter.Event, error) {
-	return nil, adapter.ErrUnsupported
-}
-
 func (a *replaceTestAdapter) Close() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
