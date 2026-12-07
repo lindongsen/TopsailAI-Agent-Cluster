@@ -813,6 +813,7 @@ and remove it.
 | `TMPDIR` | Go runtime, `t.TempDir()` | system temporary directory | Root for every scenario directory a test creates |
 | `BDD_BUILD_DIR` | `Makefile` | `.tmp/test-build` | Passed to the BDD suite as `AGENT_CLUSTER_TEST_BUILD_DIR` |
 | `TEST_TMP_DIR` | `Makefile` | `.tmp/test-tmp` | Passed to every test target as `TMPDIR` |
+| `AGENT_CLUSTER_TEST_PROVIDER_TOPSAILAI_SOURCE_ROOT` | `providers/topsailai/src/repopath_test.go` | unset | TopsailAI project source root for the provider guards that read the business CLI |
 
 `AGENT_CLUSTER_TEST_BUILD_DIR` and `BDD_BUILD_DIR` default to the same path on
 purpose. A direct `go test ./tests/bdd` and `make test-bdd` therefore share one
@@ -833,6 +834,16 @@ project tree and accumulates until the filesystem fills. Pointing `TMPDIR` at
 
 `make test-clean` removes both directories and refuses to run when either variable
 is empty, because `rm -rf $(TEST_TMP_DIR)` with an empty value becomes `rm -rf /`.
+
+`AGENT_CLUSTER_TEST_PROVIDER_TOPSAILAI_SOURCE_ROOT` exists because the provider guards read the
+TopsailAI business CLI source, which is a separate project and not always checked
+out beside this one. When it is unset the guards search the sibling layout and then
+`/TopsailAI/src`, which is this machine's development default; a candidate is
+accepted only when it contains `cli/cli_topsailai`. A configured value that does not
+contain that directory fails the guard, because a wrong configuration must not
+degrade into a silent skip. An unset value with no candidate found skips the guard
+and names the variable, so a machine without the checkout reports a visible skip
+instead of a failure unrelated to the code under test.
 
 ## Security consequences of leaving a value unset
 

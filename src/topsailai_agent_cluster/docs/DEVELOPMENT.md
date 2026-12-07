@@ -1,0 +1,172 @@
+---
+maintainer: AI
+author: DawsonLin
+status: active
+created: 2026-12-07
+---
+
+# Development
+
+Setup, build, test and directory layout for this project. Product intent lives in `README.md`;
+requirements and boundaries live in `PRD.md` and `Contract.md`. This document records only how to
+work on the code.
+
+## Prerequisites
+
+- Go 1.25 or newer. The module declares `go 1.25.0`; the toolchain used for verification is
+  `go1.25.12`.
+- `make`, `git`, and a POSIX shell. The `Makefile` sets `SHELL := /bin/bash`.
+- Optional, only for the targets that need them: `dpkg-deb` for the packaging targets and a container
+  runtime for the image targets.
+
+The project has no runtime dependency on a database server. SQLite is embedded and its migrations are
+compiled into the binaries, so no migration file is read from disk at runtime.
+
+## Build
+
+```text
+make build
+```
+
+Writes the three role binaries to `bin/`: `agent-cluster-server`, `agent-cluster-endpoint` and
+`agent-cluster-cli`. `scripts/start-local-cluster.sh` loads them from that directory, which is why the
+production output is `bin/` rather than `.tmp/`.
+
+```text
+make build-testhooks
+```
+
+Writes the same three binaries with the `testhooks` build tag to `.tmp/artifacts/`. The instrumented
+variant is kept separate on purpose: building it over `bin/` would replace the binaries a running
+cluster is using.
+
+```text
+make vet
+make fmt-check
+```
+
+`vet` runs `go vet ./...`. `fmt-check` fails when any file is not `gofmt`-clean. `make fmt` rewrites
+the files instead.
+
+## Test
+
+The `Makefile` is the single entry point for tests, and it exposes two independent axes. A component
+or larger-scope run MUST go through a `make` target rather than an ad-hoc `go test` invocation, because
+a target carries the package group, the build tags and the working directory in one place.
+
+By component, for unit tests:
+
+| Target | Scope |
+|---|---|
+| `make test-unit-common` | packages shared by Server and Endpoint, including `internal/channel` |
+| `make test-unit-server` | Server-only packages |
+| `make test-unit-endpoint` | Endpoint-only packages |
+| `make test-unit-cli` | CLI and TUI packages |
+| `make test-unit` | all four groups above |
+
+The groups are explicit package lists, not directory patterns, because package ownership is not
+directory nesting: `internal/channel` is shared, so it is verified once with common instead of twice,
+while `internal/adapter` is Endpoint-only even though it sits beside shared packages. A new package
+has to be assigned to a group deliberately.
+
+By kind:
+
+| Target | Scope |
+|---|---|
+| `make test-unit` | unit tests, split by component as above |
+| `make test-provider-schema` | Provider CLI contract: strict Go DTOs and the JSON Schema inventory |
+| `make test-conformance` | executable conformance driven against the Mock Provider binary |
+| `make test-provider-topsailai` | the independent TopsailAI Provider module, tested outside the root module |
+| `make test-provider-topsailai-conformance` | conformance driven against the real TopsailAI Provider binary |
+| `make test-bdd` | Gherkin scenarios, run as six groups |
+| `make test-integration` | tagged integration suite |
+| `make test-packaging` | Debian package assertions |
+| `make test-harness` | the shared test harness itself |
+| `make test-all` | `fmt-check` plus every kind above except the two Provider-module targets |
+
+`test-all` deliberately does not include `test-provider-topsailai` or
+`test-provider-topsailai-conformance`. Those two build and test a separate Go module, so they are run
+explicitly when a change touches the Provider. Run them before committing any Provider change.
+
+`make test-clean` removes the test temporary directories. It refuses to run when either variable is
+empty, because `rm -rf $(TEST_TMP_DIR)` with an empty value becomes `rm -rf /`.
+
+## Test temporary directories
+
+Every test artifact is written under `.tmp/`, never into the source tree. Two variables control it and
+both have defaults, so a plain `make test-unit` needs no configuration:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `TEST_TMP_DIR` | `.tmp/test-tmp` | passed to every test target as `TMPDIR` |
+| `BDD_BUILD_DIR` | `.tmp/test-build` | passed to the BDD suite as `AGENT_CLUSTER_TEST_BUILD_DIR` |
+
+`TMPDIR` matters because Go removes a `t.TempDir()` tree when the test function returns, so a killed or
+interrupted run leaves the whole tree behind. Under the system temporary directory that residue is
+invisible to `du` on the project tree and accumulates until the filesystem fills. Pointing `TMPDIR` at
+`.tmp/test-tmp` keeps it where `make test-clean` can remove it.
+
+`BDD_BUILD_DIR` keeps the shared test binaries across the six BDD groups. Without it each group would
+rebuild them, and the first group would delete the cache the next five depend on.
+
+## Provider guards and the TopsailAI source root
+
+The guards in `providers/topsailai` read the TopsailAI business CLI source to prove that the shipped
+catalog names only actions the Provider really executes, that pinned instruction names are registered,
+and that every flag this executable sends to `workspace list` is registered. That project is separate
+from this one and is not always checked out beside it, so its location is discovered rather than
+assumed.
+
+The guards search three places in order:
+
+1. `AGENT_CLUSTER_TEST_PROVIDER_TOPSAILAI_SOURCE_ROOT`, when set.
+2. The sibling layout, where both projects share one parent directory.
+3. `/TopsailAI/src`, then that directory's immediate children.
+
+A candidate is accepted only when it contains `cli/cli_topsailai`, so a wrong candidate is skipped
+rather than trusted. The project is identified by the CLI it contains, never by the candidate's own
+name.
+
+**`/TopsailAI/src` is the default for this machine's development layout, not a product path. Any other
+environment overrides it with `AGENT_CLUSTER_TEST_PROVIDER_TOPSAILAI_SOURCE_ROOT`.**
+
+The two failure directions are deliberately different:
+
+- A configured value that does not contain `cli/cli_topsailai` fails the guard. A wrong configuration
+  must never degrade into a silent skip, because an operator who mistyped a path would otherwise
+  believe the guard ran.
+- An unset value with no candidate found skips the guard and names the variable. A machine without the
+  checkout reports a visible skip instead of a failure unrelated to the code under test.
+
+The variable is test-only. It is read by `providers/topsailai/src/repopath_test.go` and by no Server,
+Endpoint or CLI process, which is why it carries the `AGENT_CLUSTER_TEST_` prefix rather than the
+product prefix. It is listed with the other test-only variables in `Environment_Variables.md`.
+
+## Directory layout
+
+```text
+internal/            shared libraries: protocol, channel, storage, adapter, endpoint, server, tui
+src/main/            the three role entry points
+providers/topsailai/ independent Go module: the production Provider CLI
+providers/mock/      independent Go module: the test-only Provider CLI
+protocol/            language-neutral JSON Schema for the Provider CLI wire protocol
+conf/                shipped configuration templates
+scripts/             launcher, packaging and maintenance scripts
+docker/              Server container image
+tests/               bdd, integration, packaging, harness, live and manual suites
+docs/                requirements, boundaries and implementation detail
+issues/              defect and design-gap records; resolved ones under done/
+features/            one-line records of capabilities added autonomously
+```
+
+`providers/topsailai` and `providers/mock` are workspaces in their own right, each with its own
+`README.md`, `Makefile`, `go.mod` and `src/`. They do not import a cluster package and are not compiled
+into the Endpoint. Build and test either one from its own directory, or through the `make` targets
+above.
+
+## Before committing
+
+1. `make fmt-check` and `make vet`.
+2. `make test-unit`, plus the kind that covers the change.
+3. `make test-provider-topsailai` when the change touches a Provider.
+4. Review the complete diff, and scan it for credentials and site-specific values.

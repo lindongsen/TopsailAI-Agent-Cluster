@@ -98,11 +98,22 @@ directory levels. Two kinds of external file are read:
 
 - Cluster project files, such as `conf/control-actions.conf.example`, resolved by walking up to the
   `go.mod` that declares `module topsailai_agent_cluster`.
-- TopsailAI project files, such as the business CLI source, resolved as a sibling of the cluster
-  project.
+- TopsailAI project files, such as the business CLI source, resolved by the provider CLI they
+  contain rather than by the candidate's own name.
 
 A depth is a position, so a guard that reads the wrong file passes while proving nothing. The
 resolver lives in `src/repopath_test.go`.
+
+The TopsailAI project is searched in three places, in order: `AGENT_CLUSTER_TEST_PROVIDER_TOPSAILAI_SOURCE_ROOT`
+when set, the sibling layout where both projects share one parent, and `/TopsailAI/src`, which is
+the default for this machine's development layout. Each candidate is checked for
+`cli/cli_topsailai`, so a wrong candidate is skipped instead of trusted.
+
+`/TopsailAI/src` is a local development default, not a product path. Any other environment points
+`AGENT_CLUSTER_TEST_PROVIDER_TOPSAILAI_SOURCE_ROOT` at its own checkout. A configured value that does not hold the
+provider CLI fails the guard, because a wrong configuration must not degrade into a silent skip; an
+unset value with no candidate found skips the guard and names the variable, so the guard is visibly
+not running rather than failing for a reason unrelated to the code it checks.
 
 ## What this provider must not do
 

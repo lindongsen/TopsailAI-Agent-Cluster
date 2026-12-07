@@ -359,17 +359,27 @@ func TestEventsChunkDoesNotFillTheBusinessQueue(t *testing.T) {
 	}
 	// Drain concurrently so the consumer never overflows, and offer far more
 	// batches than the business queue holds.
-	drained := make(chan int, 1)
+	// The drainer records how the stream ended. The exact number of delivered
+	// batches is deliberately not asserted: the events buffer holds
+	// eventsChunkBuffer batches, so a drainer that lags behind an unpaced burst
+	// legitimately ends the stream with consumer_overflow. That is the designed
+	// bound rather than a defect, and asserting a count would assert that the
+	// consumer wins a scheduling race.
+	type drainedStream struct {
+		count int
+		code  string
+	}
+	drained := make(chan drainedStream, 1)
 	go func() {
 		count := 0
 		for event := range events {
 			if event.End != nil {
-				drained <- count
+				drained <- drainedStream{count: count, code: event.End.ErrorCode}
 				return
 			}
 			count++
 		}
-		drained <- count
+		drained <- drainedStream{count: count, code: "stream_closed_without_end"}
 	}()
 	chunk := protocol.EventsChunk{Events: []protocol.Event{{EventType: "tool_call.start"}}, ObservedAtMS: 1000}
 	const batches = 64
@@ -383,9 +393,17 @@ func TestEventsChunkDoesNotFillTheBusinessQueue(t *testing.T) {
 		t.Fatalf("send end: %v", err)
 	}
 	select {
-	case count := <-drained:
-		if count != batches {
-			t.Fatalf("delivered batches=%d want %d", count, batches)
+	case got := <-drained:
+		// The property under test is that event batches never enter the business
+		// queue: a batch that did would overflow it and close the connection,
+		// which the active-peer check below catches. A consumer that cannot keep
+		// up is bounded by consumer_overflow instead, so both endings are correct
+		// and only a transport failure is not.
+		if got.code != "" && got.code != "consumer_overflow" {
+			t.Fatalf("stream ended with %q, want a clean end or consumer_overflow", got.code)
+		}
+		if got.count == 0 {
+			t.Fatal("no event batch was delivered, so this test proved nothing")
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("stream did not finish")

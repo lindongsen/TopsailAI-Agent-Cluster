@@ -53,21 +53,99 @@ func clusterPath(t *testing.T, parts ...string) string {
 	return filepath.Join(append([]string{clusterProjectRoot(t)}, parts...)...)
 }
 
+// topsailaiSourceRootEnv names the TopsailAI project source root when it cannot
+// be discovered from the cluster project's own location. It has no default,
+// because a personal checkout path must never be committed.
+const topsailaiSourceRootEnv = "AGENT_CLUSTER_TEST_PROVIDER_TOPSAILAI_SOURCE_ROOT"
+
+// topsailaiSourceCandidates lists the roots searched for the TopsailAI project
+// when the environment names none.
+//
+// The empty entry is the sibling layout, where both projects are checked out
+// under one parent. The remaining entries are the layout this repository is
+// developed on, where the TopsailAI project sits at the filesystem root and
+// nests its sources under src/. A candidate is only a place to look: the project
+// is identified by the provider CLI it contains, never by the candidate's own
+// name, so a wrong candidate is skipped rather than trusted.
+var topsailaiSourceCandidates = []string{
+	"",
+	"/TopsailAI/src",
+}
+
 // siblingProjectRoot returns the source root of the TopsailAI project that this
 // provider drives.
 //
 // The provider's own guards read the business CLI it wraps, so they need that
-// project's location. It is a sibling of the cluster project rather than a part
-// of it, so it is resolved from the cluster root instead of by walking up: the
-// two projects share a parent directory, and that parent is the only fact that
-// relates them.
+// project's location. Three sources are tried in order, and each is verified by
+// the provider CLI it must contain rather than by its own name:
+//
+//  1. AGENT_CLUSTER_TEST_PROVIDER_TOPSAILAI_SOURCE_ROOT, when set. A configured value that does
+//     not hold the provider CLI is a hard failure, because a wrong configuration
+//     must never degrade into a silent skip.
+//  2. Each candidate root, and each candidate's immediate children. Searching a
+//     child is what lets a candidate name a source directory such as
+//     /TopsailAI/src while the project itself is one level below it.
+//  3. Nothing found: skip, naming the environment variable, so the guard is
+//     visibly not running instead of failing for a reason unrelated to the code
+//     it checks.
 func siblingProjectRoot(t *testing.T) string {
 	t.Helper()
-	root := filepath.Join(filepath.Dir(clusterProjectRoot(t)), "topsailai")
-	if _, err := os.Stat(filepath.Join(root, "cli")); err != nil {
-		t.Fatalf("the TopsailAI project is not at %s: %v", root, err)
+	if configured := os.Getenv(topsailaiSourceRootEnv); configured != "" {
+		root, err := filepath.Abs(configured)
+		if err != nil {
+			t.Fatalf("%s=%q is not a usable path: %v", topsailaiSourceRootEnv, configured, err)
+		}
+		if !containsProviderCLI(root) {
+			t.Fatalf("%s=%q does not contain cli/cli_topsailai, so it is not the TopsailAI project",
+				topsailaiSourceRootEnv, configured)
+		}
+		return root
 	}
-	return root
+	for _, candidate := range topsailaiSourceCandidates {
+		root := candidate
+		if root == "" {
+			root = filepath.Join(filepath.Dir(clusterProjectRoot(t)), "topsailai")
+		}
+		if found, ok := findProviderCLI(root); ok {
+			return found
+		}
+	}
+	t.Skipf("the TopsailAI project was not found under %v and %s is unset, so this guard cannot read the provider source",
+		topsailaiSourceCandidates, topsailaiSourceRootEnv)
+	return ""
+}
+
+// findProviderCLI returns the directory holding the provider business CLI,
+// checking root itself and then its immediate children.
+//
+// The child level exists because a candidate may name a source directory rather
+// than the project: /TopsailAI/src holds the project at /TopsailAI/src/topsailai.
+// Only immediate children are searched, so the cost stays bounded and a deep
+// unrelated tree cannot be mistaken for the project.
+func findProviderCLI(root string) (string, bool) {
+	if containsProviderCLI(root) {
+		return root, true
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return "", false
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		child := filepath.Join(root, entry.Name())
+		if containsProviderCLI(child) {
+			return child, true
+		}
+	}
+	return "", false
+}
+
+// containsProviderCLI reports whether root holds the provider business CLI.
+func containsProviderCLI(root string) bool {
+	info, err := os.Stat(filepath.Join(root, "cli", "cli_topsailai"))
+	return err == nil && info.IsDir()
 }
 
 // siblingPath joins parts onto the TopsailAI project root.
