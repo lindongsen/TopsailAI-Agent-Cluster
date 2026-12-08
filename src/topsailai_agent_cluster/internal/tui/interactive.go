@@ -630,6 +630,10 @@ func executeInteractiveLine(ctx context.Context, api InteractiveAPI, state *inte
 		// The model catalog table is trusted application styling over sanitized
 		// cells, so it renders through the trusted writer like list and history.
 		return false, interactiveModel(ctx, api, state, rest, lineResults, out, trustedOut, errOut, options)
+	case "profile":
+		// The launch-profile table is trusted application styling over sanitized
+		// cells, so it renders through the trusted writer like list and model.
+		return false, interactiveLaunchProfile(ctx, api, state, rest, lineResults, trustedOut, trustedOut, errOut, options)
 	case "messages":
 		// The conversation renderer applies trusted styling to its own headers
 		// and sanitizes every provider body itself, so it renders through the

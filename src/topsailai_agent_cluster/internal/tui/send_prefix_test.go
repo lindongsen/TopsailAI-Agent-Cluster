@@ -73,12 +73,12 @@ func TestSendPrefixIsRejectedOutsideSessionScope(t *testing.T) {
 		{
 			name:  "workspace",
 			input: "> hello world\nexit\n",
-			want:  `error: command "send" is unavailable in workspace scope; available commands: list, endpoints, cd, show, info, start, resume, stop, clean, drive, logs, events, status, refresh, watch, history, project, messages, model, help, quit, exit`,
+			want:  `error: command "send" is unavailable in workspace scope; available commands: list, endpoints, cd, show, info, start, resume, stop, clean, drive, logs, events, status, refresh, watch, history, project, messages, model, profile, help, quit, exit`,
 		},
 		{
 			name:  "endpoint",
 			input: "cd host-one/endpoint-1\n> hello world\nexit\n",
-			want:  `error: command "send" is unavailable in endpoint scope; available commands: list, cd, show, info, start, resume, stop, clean, drive, logs, events, status, refresh, watch, history, project, messages, model, help, quit, exit`,
+			want:  `error: command "send" is unavailable in endpoint scope; available commands: list, cd, show, info, start, resume, stop, clean, drive, logs, events, status, refresh, watch, history, project, messages, model, profile, help, quit, exit`,
 		},
 	}
 	for _, testCase := range cases {

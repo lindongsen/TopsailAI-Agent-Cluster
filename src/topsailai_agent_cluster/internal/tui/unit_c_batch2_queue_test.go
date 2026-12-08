@@ -254,6 +254,7 @@ func unitC19MainHelp() string {
 		"  messages [-c N] [-t N] [session]      read one session's conversation by row number or session ID\n" +
 		"  model [session] [profile] | model set [<row|model-profile-id>]\n" +
 		"                                        list the models one endpoint offers to launches and mark the one in use, declare which one a launch should use with model set, or list the model profiles one session can select by row number or session ID\n" +
+		"  profile [endpoint]                    list the launch profiles one endpoint offers to launches, with the launch profile ID and revision that start requires\n" +
 		"  help [command]                        show help\n" +
 		"  quit                                  leave interactive mode\n" +
 		"  exit                                  leave interactive mode from every scope\n" +

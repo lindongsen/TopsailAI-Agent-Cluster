@@ -434,6 +434,14 @@ func runWithIO(args []string, input io.Reader, output, errors io.Writer, termina
 			return model(ctx, api, output, errors, flags.Arg(1), flags.Arg(2), *jsonMode, tui.OutputColorPolicy(output))
 		}
 		return modelSelectWithProgress(ctx, api, output, errors, flags.Arg(1), flags.Arg(2), flags.Arg(3), *confirmed, *jsonMode, *waitTimeoutMS, *generation)
+	case "profile":
+		// One spelling, one concept: the catalog is read by naming the endpoint, so
+		// there is no "profile list" subcommand to also remember. start requires the
+		// values this command prints, so the two are read as one pair.
+		if flags.NArg() != 2 {
+			return fmt.Errorf("usage: profile <endpoint-id-or-hostname>")
+		}
+		return launchProfiles(ctx, api, output, flags.Arg(1), *jsonMode, tui.OutputColorPolicy(output))
 	case "show":
 		if flags.NArg() != 2 {
 			return fmt.Errorf("usage: show <endpoint-id-or-session-id>")

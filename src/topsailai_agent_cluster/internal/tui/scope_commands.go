@@ -78,6 +78,11 @@ var commandScopeMatrix = []commandScopeRule{
 	// two scopes can resolve one. It is read-only, so it needs neither a live
 	// generation nor a proven absence.
 	{Name: "model", Workspace: true, Endpoint: true, Session: true},
+	// profile lists the launch profiles one endpoint offers to launches. It is
+	// available wherever an endpoint can be resolved and never in session scope,
+	// because a launch profile belongs to a machine rather than to a live process.
+	// It is read-only, so it needs neither a live generation nor a proven absence.
+	{Name: "profile", Workspace: true, Endpoint: true},
 	{Name: "help", Workspace: true, Endpoint: true, Session: true},
 	{Name: "quit", Workspace: true, Endpoint: true, Session: true},
 	{Name: "exit", Workspace: true, Endpoint: true, Session: true},
