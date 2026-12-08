@@ -336,6 +336,14 @@ the task wording, so read `messages` rather than trusting the name.
 a launch must be automated, drive this wizard through a terminal multiplexer rather than guessing a
 profile ID.
 
+The wizard resolves the profile internally and never prints it. Its prompts are `start.endpoint>`,
+`start.folder>` and `start.task>`; `start.task>` is the only `start.*` prompt string in the binary.
+So a multiplexer-driven launch works without knowing the ID, but it cannot report the ID back to you.
+When a script needs the value itself, read it from the endpoint's SQLite; the non-interactive skill
+documents that query. Note that the SQLite row is a cache of a value the endpoint mints on demand, not
+the catalog itself, and that the Server's `launch-options` route is reachable from a client that signs
+requests the way the CLI does — the catalog is simply not exposed as a command.
+
 ## The `!` Allowlisted Command Prefix
 
 `!` runs one allowlisted command through the Endpoint's `command.exec` operation, in the session's
