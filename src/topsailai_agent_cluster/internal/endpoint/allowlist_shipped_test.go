@@ -35,10 +35,11 @@ func TestShippedAllowlistParses(t *testing.T) {
 
 // TestShippedAllowlistPinsTheDefaultPolicy pins the intent of the default policy.
 // It is the common operational set an operator needs to inspect a node and
-// prepare a workspace, plus the git entries needed to publish work. It
-// deliberately includes `git push`, `git pull`, `git fetch`, `hostname`, `ping`
-// and `nc`, so a later edit that adds a mutating or shell-capable entry has to
-// change this test and justify the change.
+// prepare a workspace, plus the git entries needed to publish work and to query
+// the worktrees that already exist. It deliberately includes `git push`,
+// `git pull`, `git fetch`, `git worktree list`, `hostname`, `ping` and `nc`, so a
+// later edit that adds a mutating or shell-capable entry has to change this test
+// and justify the change.
 func TestShippedAllowlistPinsTheDefaultPolicy(t *testing.T) {
 	data, err := os.ReadFile(shippedAllowlistPath(t))
 	if err != nil {
@@ -89,6 +90,12 @@ func TestShippedAllowlistPinsTheDefaultPolicy(t *testing.T) {
 		{"git", "pull", "--ff-only"},
 		{"git", "fetch"},
 		{"git", "fetch", "--all"},
+		// Only the worktree query is permitted. `list` reports the worktrees
+		// that already exist and changes nothing, so it belongs with the other
+		// git reads. The mutating subcommands stay in the denied set below,
+		// because they create, relocate or delete a worktree.
+		{"git", "worktree", "list"},
+		{"git", "worktree", "list", "--porcelain"},
 		{"hostname"},
 		{"hostname", "-f"},
 		// One bare `make` entry permits every target, so these cases pin the
@@ -119,6 +126,16 @@ func TestShippedAllowlistPinsTheDefaultPolicy(t *testing.T) {
 		{"git", "commit", "-m", "x"},
 		{"git", "clean", "-fdx"},
 		{"git", "reset", "--hard"},
+		// Every worktree subcommand except `list` mutates or deletes, so each
+		// one must stay refused. A bare `git worktree` is refused too, because
+		// the permitted entry names the `list` subcommand.
+		{"git", "worktree"},
+		{"git", "worktree", "add", ".tmp/wt", "HEAD"},
+		{"git", "worktree", "remove", ".tmp/wt"},
+		{"git", "worktree", "prune"},
+		{"git", "worktree", "move", ".tmp/wt", ".tmp/wt2"},
+		{"git", "worktree", "lock", ".tmp/wt"},
+		{"git", "worktree", "unlock", ".tmp/wt"},
 		{"sh", "-c", "id"},
 		{"bash"},
 		{"python3", "-c", "print(1)"},

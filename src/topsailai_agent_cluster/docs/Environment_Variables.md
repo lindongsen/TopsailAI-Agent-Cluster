@@ -428,7 +428,7 @@ node and prepare a workspace, grouped by purpose:
 | Read-only inspection | `ls`, `pwd`, `cat`, `head`, `tail`, `wc`, `grep`, `stat`, `file`, `du`, `df`, `free`, `ps`, `uptime`, `uname`, `whoami`, `id`, `date`, `nproc`, `lscpu`, `lsblk`, `hostname` |
 | Network diagnostics | `ping`, `nc`, `ss`, `netstat` |
 | Filesystem mutation | `mkdir`, `touch` |
-| Git | `git status`, `git log`, `git diff`, `git show`, `git push`, `git pull`, `git fetch` |
+| Git | `git status`, `git log`, `git diff`, `git show`, `git push`, `git pull`, `git fetch`, `git worktree list` |
 | Make | `make` (one bare entry, so every target is permitted, including a bare `make` with no target) |
 
 The `make` entry is deliberately one bare token rather than a list of targets. The
@@ -438,6 +438,13 @@ single-token entry is accepted. The consequence is that the entry also permits
 `make -f <file>` and `make -C <dir>`, which run a Makefile outside the session
 directory. That breadth is accepted for the same reason `git pull` is accepted: both
 run code the operator did not write in this session.
+
+`git worktree list` is the only worktree entry, because it is the only worktree
+subcommand that is a query: it reports the worktrees that already exist and changes
+nothing. `add`, `lock`, `move`, `prune`, `remove` and `unlock` create, relocate or
+delete a worktree and its administrative files, so they stay absent for the same
+reason `rm` is absent. The entry names three tokens, so
+`git worktree list --porcelain` is permitted while a bare `git worktree` is not.
 
 Destructive entries are deliberately absent: `rm`, `mv`, `cp`, `dd`, `kill`,
 `truncate` and the package managers are not listed, so this surface cannot delete or

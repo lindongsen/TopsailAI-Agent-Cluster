@@ -94,6 +94,14 @@ git push
 git pull
 git fetch
 
+# Git worktree queries. Only `list` is a query: it reports the worktrees that
+# already exist and changes nothing. `add`, `lock`, `move`, `prune`, `remove`
+# and `unlock` create, relocate or delete a worktree and its administrative
+# files, so they stay absent for the same reason `rm` is absent. The entry is
+# three tokens, so `git worktree list --porcelain` is permitted while a bare
+# `git worktree` is not.
+git worktree list
+
 # Make: one bare entry, so every target is permitted, including a bare `make`
 # with no target at all. `make` is therefore not in the loader's
 # command-executing set, which is what allows a single-token entry here.
