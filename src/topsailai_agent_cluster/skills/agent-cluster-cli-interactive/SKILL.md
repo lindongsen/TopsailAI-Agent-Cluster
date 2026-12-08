@@ -1,6 +1,6 @@
 ---
 name: agent-cluster-cli-interactive
-description: Use when a human or agent drives Agent Cluster from the interactive REPL (`agent-cluster-cli -i`) — the surface where row numbers, `cd` scope navigation and bare commands work. Covers the three scopes and how to move between them, the row-number namespaces, the daily "what did the agent just do" workflow with `messages` and `logs`, the auto-tail that `cd` arms, the per-scope command matrix, the `start` launch wizard that resolves the launch profile itself, the `!` allowlisted-command prefix, the aliases and shorthands, and the identifier traps that make a correct-looking command fail.
+description: Use when a human or agent drives Agent Cluster from the interactive REPL (`agent-cluster-cli -i`) — the surface where row numbers, `cd` scope navigation and bare commands work. Covers the three scopes and how to move between them, the row-number namespaces, the daily "what did the agent just do" workflow with `messages` and `logs`, the auto-tail that `cd` arms, the per-scope command matrix, the `start` launch wizard that resolves the launch profile itself and never prints it, and the `profile` command that reads the catalog when a script needs the `res_...` value, the `!` allowlisted-command prefix, the aliases and shorthands, and the identifier traps that make a correct-looking command fail.
 version: 1.0.0
 author: DawsonLin
 license: Apache-2.0
@@ -232,6 +232,7 @@ reason. `help` inside the REPL prints the commands for the current scope.
 | `watch` | yes | yes | — |
 | `history` | yes | yes | — |
 | `project` | yes | yes | — |
+| `profile` | yes | yes | — |
 | `send` | — | — | yes |
 | `btw` | — | — | yes |
 | `interrupt` | — | — | yes |

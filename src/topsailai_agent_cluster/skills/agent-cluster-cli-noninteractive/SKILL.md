@@ -1,6 +1,6 @@
 ---
 name: agent-cluster-cli-noninteractive
-description: Use when a user or agent needs to drive Agent Cluster from a script, CI job or another program through the standalone (non-interactive) `agent-cluster-cli` surface — listing sessions and endpoints, forcing a collection, reading output, history, messages, projects or models, and submitting lifecycle or control actions such as send, btw, interrupt, ctl, exec, start, resume, stop, clean, drive, model set, project add or project remove. Covers the exact command grammar, the global options and their placement, the `--yes` confirmation matrix, the `--json` document shapes, exit codes and the fact that a rejected receipt still exits 0, the credential and configuration precedence, the argument traps that silently change a command's meaning, how to choose between the local `topsailai runtime` surface and this cluster surface, when to use `send` versus `btw`, and how to read an agent's own output with `logs`.
+description: Use when a user or agent needs to drive Agent Cluster from a script, CI job or another program through the standalone (non-interactive) `agent-cluster-cli` surface — listing sessions and endpoints, forcing a collection, reading output, history, messages, projects, models or launch profiles, and submitting lifecycle or control actions such as send, btw, interrupt, ctl, exec, start, resume, stop, clean, drive, model set, project add or project remove. Covers the exact command grammar, the global options and their placement, the `--yes` confirmation matrix, the `--json` document shapes, exit codes and the fact that a rejected receipt still exits 0, the credential and configuration precedence, the argument traps that silently change a command's meaning, how to find the `res_...` launch profile ID that `start --profile` requires, how to choose between the local `topsailai runtime` surface and this cluster surface, when to use `send` versus `btw`, and how to read an agent's own output with `logs`.
 version: 1.0.0
 author: DawsonLin
 license: Apache-2.0
@@ -280,6 +280,7 @@ literal data. `exec` keeps its own `--` because the terminator is part of its sy
 | `history` | `history <endpoint-id-or-hostname> [--limit N]` | Live provider session history, never a persisted projection |
 | `messages` | `messages <endpoint> <session-id> [-c N] [-t N]` | Persisted conversation; a stopped session can still be read. The session must be a provider session ID, not a cluster resource ID |
 | `project` | `project <endpoint>` | Managed projects as standard Project resources; a live provider read |
+| `profile` | `profile <endpoint-id-or-hostname>` | Launch profiles this endpoint can start, each with its `LAUNCH_PROFILE_ID` and `REVISION`; the pair `start` requires. A live provider read |
 | `model registry` | `model registry <endpoint>` | Models a launch from this endpoint can use, with the one in use marked |
 | `model` | `model <endpoint> <session> [profile]` | Model profiles one session can select. This is a live provider query and can fail with `provider_error` |
 | `status` | `status <command-id>` | Durable result of a submitted command |
