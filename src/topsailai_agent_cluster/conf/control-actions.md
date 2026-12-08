@@ -217,12 +217,13 @@ The catalog therefore lists the instructions the current build registers, and th
 
 ## How the catalog maps onto this
 
-Each catalog entry declares four things, and all four come from the file.
+Each catalog entry declares five things, and all five come from the file.
 
 | Field | Meaning for these actions |
 |---|---|
 | `name` | The public `ctl.<name>` operation. It is not the provider action name, although the shipped catalog uses the same spelling |
 | `permission` | Not declared here. The operator scope is declared on the Endpoint's `ADAPTERS` capability entry for the same operation name, because the Endpoint is the component that enforces it |
+| `safety_class` | `read_only` or `mutating`, the standard class this action advertises. An entry that declares nothing is advertised as `mutating`, because an unclassified mutation advertised as harmless would be offered without the confirmation it needs. Any other value is refused at load, so a typo cannot silently become a class |
 | `payload_schema` | What the guided prompt asks. An enum becomes a numbered menu, so an unsupported value cannot be typed |
 | `command` | The provider argv template, with `{session}` and `{payload}` placeholders. It must not name the process selector: the Provider appends `-p <pid>` and, for a task agent row, `--is-task` |
 

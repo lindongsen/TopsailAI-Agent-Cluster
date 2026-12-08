@@ -29,6 +29,18 @@ const (
 	controlPayloadPlaceholder = "{payload}"
 )
 
+// Standard safety classes a control action may advertise.
+//
+// The vocabulary is the Cluster's, not this Provider's invention: the Endpoint
+// validates an advertised class against the same two values, so a third spelling
+// would be refused rather than forwarded. The Provider declares the class per
+// catalog entry because one catalog mixes reads and mutations, and the Endpoint
+// copies the declared value into the advertised capability.
+const (
+	controlSafetyClassReadOnly = "read_only"
+	controlSafetyClassMutating = "mutating"
+)
+
 // controlAction is one configured provider control action.
 type controlAction struct {
 	// Name is the action name after the ctl. prefix.
@@ -45,6 +57,12 @@ type controlAction struct {
 	// forwarded verbatim into the advertised capability, so the interactive
 	// prompt follows the same document the Provider validates against.
 	PayloadSchema string
+	// SafetyClass is the standard read_only or mutating class this action
+	// advertises. It is declared per entry because one catalog mixes reads and
+	// mutations, so a single hardcoded class would describe every read as a
+	// mutation. An entry that declares nothing keeps the fail-safe mutating
+	// class, so an unclassified action is never advertised as harmless.
+	SafetyClass string
 }
 
 // controlCatalog is the Provider-local set of enabled ctl. actions.
@@ -69,6 +87,7 @@ type controlActionEntry struct {
 	PayloadSessionField string            `json:"payload_session_field"`
 	PayloadConstants    map[string]string `json:"payload_constants"`
 	PayloadSchema       json.RawMessage   `json:"payload_schema"`
+	SafetyClass         string            `json:"safety_class"`
 }
 
 // loadControlCatalog reads the catalog named by the process environment.
@@ -168,13 +187,40 @@ func validateControlAction(entry controlActionEntry) (controlAction, error) {
 	if err != nil {
 		return controlAction{}, fmt.Errorf("control action %q: %w", name, err)
 	}
+	safetyClass, err := normalizeControlSafetyClass(entry.SafetyClass)
+	if err != nil {
+		return controlAction{}, fmt.Errorf("control action %q: %w", name, err)
+	}
 	return controlAction{
 		Name:                name,
 		Command:             append([]string(nil), entry.Command...),
 		PayloadSessionField: entry.PayloadSessionField,
 		PayloadConstants:    entry.PayloadConstants,
 		PayloadSchema:       schema,
+		SafetyClass:         safetyClass,
 	}, nil
+}
+
+// normalizeControlSafetyClass validates a declared safety class and returns the
+// class this action advertises.
+//
+// An absent declaration yields mutating rather than read_only, because the two
+// mistakes are not equally costly: an unclassified action advertised as harmless
+// would be offered without the confirmation a mutation needs, while an
+// unclassified action advertised as mutating only asks for a confirmation it may
+// not have needed. A declared value outside the closed vocabulary is an error, so
+// a typo cannot silently fall back to either class.
+func normalizeControlSafetyClass(declared string) (string, error) {
+	switch strings.TrimSpace(declared) {
+	case "":
+		return controlSafetyClassMutating, nil
+	case controlSafetyClassReadOnly:
+		return controlSafetyClassReadOnly, nil
+	case controlSafetyClassMutating:
+		return controlSafetyClassMutating, nil
+	default:
+		return "", fmt.Errorf("safety_class %q must be %q or %q", declared, controlSafetyClassReadOnly, controlSafetyClassMutating)
+	}
 }
 
 // normalizeControlPayloadSchema validates a payload schema and returns it as a
@@ -256,15 +302,22 @@ func validateControlPlaceholders(token string) error {
 }
 
 // contracts returns the advertised control actions in catalog order.
+//
+// The safety class comes from the catalog entry rather than from a constant here,
+// because one catalog mixes reads and mutations. Advertising every action as
+// mutating made a read-only action indistinguishable from a destructive one, and
+// the Endpoint copies this value into the capability an operator sees, so a wrong
+// class is a wrong statement about what the action does.
 func (c controlCatalog) contracts() []namedContract {
 	contracts := make([]namedContract, 0, len(c.order))
 	for _, name := range c.order {
+		action := c.actions[name]
 		contracts = append(contracts, namedContract{
 			Name:          controlOperationPrefix + name,
 			Version:       operationVersion,
 			TargetKinds:   []string{"session"},
-			SafetyClass:   "mutating",
-			PayloadSchema: c.actions[name].PayloadSchema,
+			SafetyClass:   action.SafetyClass,
+			PayloadSchema: action.PayloadSchema,
 		})
 	}
 	return contracts
