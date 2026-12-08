@@ -341,13 +341,13 @@ enforced when the file loads:
 
 A shortcut inherits its target's constants and may not declare its own.
 
-The shipped catalog defines 48 actions. Of those, 28 are instruction shortcuts:
+The shipped catalog defines 49 actions. Of those, 29 are instruction shortcuts:
 entries that reuse the `call_instruction` argv and pin the instruction with
 `payload_constants`, split by what they do.
 
 | Effect | Shortcuts |
 |---|---|
-| read-only | `git.status`, `git.log`, `git.diff`, `git.show`, `git.branch`, `git.tag`, `git.remote`, `ctx.history`, `ctx.search`, `agent.tokens`, `agent.messages`, `agent.llm`, `agent.tools`, `skill.show`, `skill.hooks`, `skill_repo.list`, `stat.tool_call`, `stat.tool_call_errors`, `stat.tool_call_log` |
+| read-only | `git.status`, `git.log`, `git.diff`, `git.show`, `git.branch`, `git.tag`, `git.remote`, `ctx.history`, `ctx.search`, `env.get`, `agent.tokens`, `agent.messages`, `agent.llm`, `agent.tools`, `skill.show`, `skill.hooks`, `skill_repo.list`, `stat.tool_call`, `stat.tool_call_errors`, `stat.tool_call_log` |
 | mutating | `ctx.clear`, `ctx.del_msg`, `ctx.summarize`, `env.set`, `session.rename`, `skill.load`, `skill.unload`, `stat.tool_call_reset`, `agent.models` (mutating when it carries an argument) |
 
 This table groups the shortcuts by what they do to the agent, not by who may run them.

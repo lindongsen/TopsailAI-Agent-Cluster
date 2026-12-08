@@ -1067,6 +1067,33 @@
       ]
     },
     {
+      "name": "env.get",
+      "payload_constants": {
+        "instruction": "env.get"
+      },
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "array"
+          },
+          "kwargs": {
+            "type": "object"
+          }
+        }
+      },
+      "command": [
+        "runtime",
+        "control",
+        "call_instruction",
+        "-s",
+        "{session}",
+        "-a",
+        "{payload}",
+        "--json"
+      ]
+    },
+    {
       "name": "session.rename",
       "payload_constants": {
         "instruction": "session.rename"
