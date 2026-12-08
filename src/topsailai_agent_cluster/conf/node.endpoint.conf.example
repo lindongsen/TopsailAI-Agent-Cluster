@@ -100,6 +100,7 @@ ADAPTERS='[
         {"name": "ctl.ctx.search", "version": "v1", "required_permission": "read_output"},
         {"name": "ctl.ctx.summarize", "version": "v1", "required_permission": "control"},
         {"name": "ctl.env.set", "version": "v1", "required_permission": "control"},
+        {"name": "ctl.env.get", "version": "v1", "required_permission": "read_output"},
         {"name": "ctl.get_runtime_messages", "version": "v1", "required_permission": "read_output"},
         {"name": "ctl.get_session_messages", "version": "v1", "required_permission": "read_output"},
         {"name": "ctl.git.branch", "version": "v1", "required_permission": "read_output"},
@@ -164,7 +165,7 @@ COMMAND_ALLOWLIST_FILE=command-allowlist.conf
 # There is no Endpoint-local control action catalog. The `ctl` family is
 # advertised from the ADAPTERS document above: each ctl. capability listed there
 # is one action this node serves, and the Provider CLI that implements it owns the
-# argv. The shipped example declares all 48 actions the TopsailAI catalog defines,
+# argv. The shipped example declares every action the TopsailAI catalog defines,
 # so a fresh node serves them instead of advertising none. A node whose adapter
 # document names no ctl. capability advertises none and refuses every ctl.
 # operation, which is the fail-closed default. The key CONTROL_ACTION_FILE is no

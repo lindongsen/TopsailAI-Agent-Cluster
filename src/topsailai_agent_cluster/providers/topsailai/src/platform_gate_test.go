@@ -79,7 +79,7 @@ func TestEveryOtherOperationSurvivesAnUnsupportedHost(t *testing.T) {
 func TestAgentStopIsRefusedBeforeAnyReadOnAnUnsupportedHost(t *testing.T) {
 	runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
 		authorityCall: answer(liveWorkspaceDocument("7")),
-		"workspace\x00kill\x00s-1\x00-p\x0042\x00--json": answer(`{"ok":true}`),
+		"runtime\x00stop\x00-s\x00s-1\x00-p\x0042\x00--json": answer(`{"ok":true}`),
 	}}
 	provider := &provider{runner: runner, now: fixedProvider(runner).now, platform: unsupportedPlatform}
 	response := provider.dispatch(context.Background(), mutationRequest(operationAgentStop, liveSessionTarget(t, "7"), `{}`))
@@ -101,7 +101,7 @@ func TestAgentStopIsRefusedBeforeAnyReadOnAnUnsupportedHost(t *testing.T) {
 func TestAgentStopStillRunsOnASupportedHost(t *testing.T) {
 	runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
 		authorityCall: answer(liveWorkspaceDocument("7")),
-		"workspace\x00kill\x00s-1\x00-p\x0042\x00--json": answer(`{"ok":true}`),
+		"runtime\x00stop\x00-s\x00s-1\x00-p\x0042\x00--json": answer(`{"ok":true}`),
 	}}
 	response := fixedProvider(runner).dispatch(context.Background(), mutationRequest(operationAgentStop, liveSessionTarget(t, "7"), `{}`))
 	if !response.OK {
@@ -123,7 +123,7 @@ func TestAgentStopStillRunsOnASupportedHost(t *testing.T) {
 func TestAgentStopRunsOnAHostWithoutPidfd(t *testing.T) {
 	runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
 		authorityCall: answer(liveWorkspaceDocument("7")),
-		"workspace\x00kill\x00s-1\x00-p\x0042\x00--json": answer(`{"ok":true}`),
+		"runtime\x00stop\x00-s\x00s-1\x00-p\x0042\x00--json": answer(`{"ok":true}`),
 	}}
 	provider := &provider{runner: runner, now: fixedProvider(runner).now, platform: identityRecheckPlatform}
 	response := provider.dispatch(context.Background(), mutationRequest(operationAgentStop, liveSessionTarget(t, "7"), `{}`))

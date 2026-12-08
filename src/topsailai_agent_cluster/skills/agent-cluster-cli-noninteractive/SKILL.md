@@ -315,7 +315,38 @@ literal data. `exec` keeps its own `--` because the terminator is part of its sy
 | `topsailai-local` (adapter ID) | `profile_not_found` | resolves as a resource but is not a launch profile |
 | `res_0123456789abcdef0123456789abcdef` | `null` | works |
 
-**How to find the resource ID.** No CLI subcommand lists launch profiles, so the two supported ways are the interactive wizard and the Server read API. `start` in the REPL queries `GET /api/v1/launch-options?endpoint_id=<id>` and prints one numbered row per handler, and the same route can be called directly when a script needs the catalog. Reading the endpoint's own SQLite is the fallback when neither is reachable; the server container bind-mounts that file from the host:
+**How to find the resource ID.** No CLI subcommand lists launch profiles, and neither of the two
+routes this section used to recommend actually yields one. Measured on 2026-12-08 against
+`ac.topsail`:
+
+| Attempt | Result |
+|---|---|
+| `profile`, `profiles`, `launch`, `launch-profile`, `launch_profile`, `launch-options` | `unknown command` for every spelling |
+| `show <endpoint>` and `show <endpoint> --json` | top-level keys are `capabilities`, `command_history`, `endpoint`, `inventory`; no launch profile anywhere |
+| `endpoints --json` | 7 keys only (`endpoint_id`, `instance_id`, `display_name`, `hostname`, `connection_state`, `observed_at_ms`, `capability_revision`) |
+| `info <session> --json` | no `launch_profile_id` field, although the binary carries that JSON tag |
+| `model registry <endpoint>` | lists models, not launch profiles |
+| `start` without `--profile` | `start requires --profile and --profile-revision`; it does not offer a choice |
+
+**The REPL wizard does not show a profile either.** Driven through a real pty, its prompts are
+`start.endpoint>` then `start.folder>` then `start.task>`; `start.task>` is the only `start.*` prompt
+string in the binary. The wizard resolves the profile internally, so a human watching it never sees
+the `res_...` value and cannot copy it out.
+
+**The Server route works, but only from a client that signs like the CLI.** The binary contains
+`/api/v1/launch-options?endpoint_id=`. A plain `curl` with `Authorization: Bearer <token>` returns
+`{"code":"unauthorized"}`, because the server runs `AUTH_MODE=hmac` and rejects an unsigned bearer
+header. That is a signing mismatch, **not** an unreachable route: a probe built from the project's own
+`internal/client` + `internal/security` with `AuthMode = security.ModeHMAC` returns the catalog
+(`err=<nil>`, one handler with `LaunchProfileID: res_...`). So the catalog is reachable through the
+CLI's existing signing path; it is simply not exposed as a command.
+
+**Reading the endpoint's SQLite works, but it is a cache, not the catalog.** The endpoint mints the
+`res_...` on demand: `internal/endpoint/launch.go` `LaunchOptions` calls `adapter.LaunchProfile`, which
+goes through `GetOrCreateResourceID` (`internal/adapter/genericcli/adapter.go:526-535`). The
+`resource_mapping` row is a side effect of that minting, so a stale row is possible. Prefer the CLI
+once a `profile` command exists; until then this read is the only route that needs no HMAC signing.
+The server container bind-mounts that file from the host:
 
 ```bash
 python3 -c "
@@ -330,7 +361,15 @@ for r in cur.fetchall(): print(r)
 Observed on `ac.node-1` (2026-12-03), the only row:
 `('topsailai-local', 'topsailai-default', 'res_0123456789abcdef0123456789abcdef')`
 
-The path is per endpoint: `/opt/agent-cluster/data/endpoint/{endpoint_id}/endpoint.sqlite`. Only `ac.node-1` had a directory at the time of measurement; the other endpoints are unverified.
+Observed on `ac.topsail` (2026-12-08), the only row:
+`('topsailai-local', 'topsailai-default', 'res_5e008617bdff66ddb4a97da1741921de')`
+
+The path is per endpoint: `/opt/agent-cluster/data/endpoint/{endpoint_id}/endpoint.sqlite`. Both
+`ac.node-1` and `ac.topsail` had a directory at the time of measurement; the other endpoints are
+unverified.
+
+Read it read-only (`?mode=ro` in the URI). The file is owned by uid 10001 and the CLI is the only
+writer, so a stray write from a shell can corrupt a live endpoint's resource mapping.
 
 **`--profile-revision` is validated.** The current value is `topsailai-launch-v1` (`providers/topsailai/src/query.go:17`). A wrong revision returns `profile_revision_mismatch`, so it is a real check, not decoration.
 

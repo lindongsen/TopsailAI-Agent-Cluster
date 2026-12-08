@@ -219,6 +219,12 @@ func TestShippedCatalogKeepsShortcutCopiesIdentical(t *testing.T) {
 		if copied.PayloadSessionField != original.PayloadSessionField {
 			t.Errorf("shortcut %q declares a different payload_session_field than %q", shortcut, target)
 		}
+		// The safety class is copied like every other field, because a shortcut
+		// that advertised a different class would describe the same provider
+		// action as two different risks depending on which spelling was typed.
+		if copied.SafetyClass != original.SafetyClass {
+			t.Errorf("shortcut %q advertises safety class %q, but %q advertises %q", shortcut, copied.SafetyClass, target, original.SafetyClass)
+		}
 		if len(copied.PayloadConstants) != len(original.PayloadConstants) {
 			t.Errorf("shortcut %q declares different payload_constants than %q", shortcut, target)
 		}
@@ -347,4 +353,105 @@ func providerInstructionNames(t *testing.T) map[string]bool {
 		names[match[1]] = true
 	}
 	return names
+}
+
+// TestShippedCatalogDeclaresReadOnlyActions proves the catalog distinguishes a
+// read from a mutation.
+//
+// The Provider used to advertise every ctl. action as mutating, so a read-only
+// action was indistinguishable from a destructive one in the capability an
+// operator sees. The class is now declared per entry, and this test pins the
+// entries whose provider handler only reads, so a later edit cannot quietly drop
+// the declaration and turn them back into mutations.
+func TestShippedCatalogDeclaresReadOnlyActions(t *testing.T) {
+	catalog := loadShippedCatalog(t)
+	readOnly := []string{
+		"heartbeat",
+		"get_runtime_messages",
+		"get_session_messages",
+		"git.status", "git.log", "git.diff", "git.show", "git.branch", "git.tag", "git.remote",
+		"ctx.history", "ctx.search",
+		"env.get",
+		"agent.tokens", "agent.messages", "agent.llm", "agent.tools",
+		"skill.show", "skill.hooks", "skill_repo.list",
+		"stat.tool_call", "stat.tool_call_errors", "stat.tool_call_log",
+		"session.messages", "session.runtime_messages", "session.heartbeat",
+	}
+	for _, name := range readOnly {
+		action, ok := catalog.actions[name]
+		if !ok {
+			t.Fatalf("the shipped catalog does not declare %q", name)
+		}
+		if action.SafetyClass != controlSafetyClassReadOnly {
+			t.Errorf("%q safety class = %q, want %q", name, action.SafetyClass, controlSafetyClassReadOnly)
+		}
+	}
+	// The paired mutation proves the declaration is per entry rather than a
+	// blanket value: a catalog that marked everything read_only would pass the
+	// loop above and fail here.
+	for _, name := range []string{"env.set", "hard_interrupt", "pause", "ctx.clear", "skill.load"} {
+		action, ok := catalog.actions[name]
+		if !ok {
+			t.Fatalf("the shipped catalog does not declare %q", name)
+		}
+		if action.SafetyClass != controlSafetyClassMutating {
+			t.Errorf("%q safety class = %q, want %q", name, action.SafetyClass, controlSafetyClassMutating)
+		}
+	}
+}
+
+// TestShippedCatalogAdvertisesTheDeclaredSafetyClass proves the declared class
+// reaches the advertised contract.
+//
+// A catalog that declares the right value while contracts() still hardcodes one
+// would pass every check above and still advertise the wrong class, because the
+// declaration and the advertisement are two different statements.
+func TestShippedCatalogAdvertisesTheDeclaredSafetyClass(t *testing.T) {
+	catalog := loadShippedCatalog(t)
+	advertised := make(map[string]string, len(catalog.order))
+	for _, contract := range catalog.contracts() {
+		advertised[strings.TrimPrefix(contract.Name, controlOperationPrefix)] = contract.SafetyClass
+	}
+	for name, action := range catalog.actions {
+		if got := advertised[name]; got != action.SafetyClass {
+			t.Errorf("%q advertises safety class %q, but the catalog declares %q", name, got, action.SafetyClass)
+		}
+	}
+	if advertised["env.get"] != controlSafetyClassReadOnly {
+		t.Errorf("ctl.env.get advertises %q, want %q", advertised["env.get"], controlSafetyClassReadOnly)
+	}
+}
+
+// TestControlCatalogRejectsAnUnknownSafetyClass proves a typo cannot silently
+// become a class.
+//
+// Falling back to either value would hide the mistake: a misspelled read_only
+// would advertise a read as a mutation, and a misspelled mutating would advertise
+// a mutation as harmless. The load therefore fails instead.
+func TestControlCatalogRejectsAnUnknownSafetyClass(t *testing.T) {
+	path := writeCatalog(t, `{"actions":[{"name":"probe","safety_class":"readonly","command":["runtime","control","heartbeat","-s","{session}","--json"]}]}`)
+	_, err := loadControlCatalog([]string{controlActionsEnvironment + "=" + path})
+	if err == nil {
+		t.Fatal("a catalog declaring an unknown safety class must be refused")
+	}
+	if !strings.Contains(err.Error(), "safety_class") {
+		t.Fatalf("error %q does not name the offending field", err)
+	}
+}
+
+// TestControlCatalogDefaultsAnUndeclaredSafetyClassToMutating proves the
+// fail-safe default.
+//
+// An entry that declares nothing is advertised as mutating, because the two
+// mistakes are not equally costly: an unclassified mutation advertised as
+// harmless would be offered without the confirmation it needs.
+func TestControlCatalogDefaultsAnUndeclaredSafetyClassToMutating(t *testing.T) {
+	path := writeCatalog(t, `{"actions":[{"name":"probe","command":["runtime","control","heartbeat","-s","{session}","--json"]}]}`)
+	catalog, err := loadControlCatalog([]string{controlActionsEnvironment + "=" + path})
+	if err != nil {
+		t.Fatalf("load catalog: %v", err)
+	}
+	if got := catalog.actions["probe"].SafetyClass; got != controlSafetyClassMutating {
+		t.Fatalf("safety class = %q, want %q", got, controlSafetyClassMutating)
+	}
 }

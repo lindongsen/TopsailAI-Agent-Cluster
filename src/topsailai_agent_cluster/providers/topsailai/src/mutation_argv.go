@@ -94,7 +94,19 @@ func mutationArgs(invocation mutationInvocation) ([]string, error) {
 		if invocation.Resolved.PID <= 0 {
 			return nil, fmt.Errorf("%w: stop requires an exact PID", errInvalidRequest)
 		}
-		return []string{"workspace", "kill", invocation.Resolved.SessionID, "-p", fmt.Sprint(invocation.Resolved.PID), "--json"}, nil
+		// `runtime stop` is the runtime-scope spelling of the same termination
+		// `workspace kill` performs, and it selects the target with the two
+		// selectors every other runtime surface already uses. It reuses the
+		// workspace kill evidence chain, so the two commands cannot disagree
+		// about which process is authorized or how the signal is delivered.
+		//
+		// `--is-task` is deliberately absent, and that is not an omission. The
+		// provider rejects it for stop with a usage error, because the stdout
+		// kind is decided by the row that authorized the target: a global
+		// override would address a different file than the evidence came from.
+		// The PID alone therefore names the process, which is why this operation
+		// stays classified as PID-only rather than exact.
+		return []string{"runtime", "stop", "-s", invocation.Resolved.SessionID, "-p", fmt.Sprint(invocation.Resolved.PID), "--json"}, nil
 	case operationAgentDriveStart:
 		// The provider selects the unique live row for the session and rejects an
 		// ambiguous target itself. No PID is passed: a cluster generation is not a

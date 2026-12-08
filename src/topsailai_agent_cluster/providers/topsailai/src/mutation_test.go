@@ -148,7 +148,7 @@ func TestMutationArgvMatchesFixedProviderCommands(t *testing.T) {
 			target:    session,
 			payload:   `{}`,
 			answers:   map[string][]runnerAnswer{authorityCall: answer(liveWorkspaceDocument("7"))},
-			want:      []string{"workspace", "kill", "s-1", "-p", "42", "--json"},
+			want:      []string{"runtime", "stop", "-s", "s-1", "-p", "42", "--json"},
 		},
 		{
 			name:      "drive start",
@@ -331,7 +331,7 @@ func TestRuntimeDeliveryAddressesTheTaskAgentRow(t *testing.T) {
 			target:    liveTaskSessionTarget(t, "9"),
 			payload:   `{}`,
 			document:  liveTaskWorkspaceDocument("9"),
-			want:      []string{"workspace", "kill", "s-1", "-p", "77", "--json"},
+			want:      []string{"runtime", "stop", "-s", "s-1", "-p", "77", "--json"},
 		},
 	}
 	for _, test := range tests {
@@ -924,5 +924,132 @@ func TestInterruptWarningsReportsADroppedHardMessage(t *testing.T) {
 				t.Fatalf("warning %q does not say the message was not delivered", got[0])
 			}
 		})
+	}
+}
+
+// siblingWorkspaceDocument reports one manager row and one member agent row under
+// the same session identifier, which is the shape a real session has while it runs
+// a manager and a task agent at once.
+//
+// The two rows differ in PID and in stdout kind, so a selector that names only the
+// session cannot tell them apart. Every test that seeds this document is therefore
+// proving that the address distinguishes siblings rather than merely reaching the
+// session.
+func siblingWorkspaceDocument(managerGeneration, memberGeneration string) string {
+	return `{"items":[` +
+		`{"session_id":"s-1","filename":"manager-row","pid":42,"is_task":false,"process_generation":"` + managerGeneration + `"},` +
+		`{"session_id":"s-1","filename":"member-row","pid":77,"is_task":true,"process_generation":"` + memberGeneration + `"}` +
+		`]}`
+}
+
+// siblingRowTarget returns the row-scoped target of one sibling in the document
+// above, minted the same way discovery mints it.
+func siblingRowTarget(t *testing.T, rowKey string, pid int64, isTask bool, generation string) *target {
+	t.Helper()
+	key, err := providerSessionKey(workspaceItem{
+		SessionID: "s-1", ProviderRowKey: rowKey, PID: pid, IsTask: isTask,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &target{ResourceKind: resourceSession, ProviderResourceKey: key, ExpectedGeneration: generation}
+}
+
+// TestAgentStopAddressesOnlyTheSelectedSibling proves stop reaches the member agent
+// it was given and never the manager that shares its session identifier.
+//
+// A session may run a manager and several task agents at once, and all of them
+// share one session identifier. The row-scoped key encodes the stdout kind, so the
+// authority read must select exactly one row and the argv must carry that row's own
+// PID. A session-only selector would resolve the manager, and the operator would
+// read a successful receipt for a process that was never signalled.
+//
+// Both directions are asserted from the same document, because a fix that always
+// chose the member row would pass a member-only test while breaking every manager
+// stop.
+func TestAgentStopAddressesOnlyTheSelectedSibling(t *testing.T) {
+	tests := []struct {
+		name       string
+		target     *target
+		wantPID    string
+		wantAbsent string
+	}{
+		{
+			name:       "stop the member agent",
+			target:     siblingRowTarget(t, "member-row", 77, true, "9"),
+			wantPID:    "77",
+			wantAbsent: "42",
+		},
+		{
+			name:       "stop the manager",
+			target:     siblingRowTarget(t, "manager-row", 42, false, "7"),
+			wantPID:    "42",
+			wantAbsent: "77",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			want := []string{"runtime", "stop", "-s", "s-1", "-p", test.wantPID, "--json"}
+			runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
+				authorityCall:              answer(siblingWorkspaceDocument("7", "9")),
+				strings.Join(want, "\x00"): answer(`{"ok":true}`),
+			}}
+			got := fixedProvider(runner).dispatch(context.Background(), mutationRequest(operationAgentStop, test.target, `{}`))
+			if !got.OK || got.Result == nil {
+				t.Fatalf("response=%+v", got)
+			}
+			last := runner.calls[len(runner.calls)-1].args
+			if !reflect.DeepEqual(last, want) {
+				t.Fatalf("argv=%v want %v", last, want)
+			}
+			// The sibling's PID must not appear anywhere in the argv, because a
+			// selector that names both processes would let the provider choose.
+			for _, arg := range last {
+				if arg == test.wantAbsent {
+					t.Fatalf("argv=%v names the sibling PID %s", last, test.wantAbsent)
+				}
+			}
+		})
+	}
+}
+
+// TestAgentStopSessionScopedKeyResolvesTheManager documents the one shape that
+// reaches the manager instead of a sibling, and why the operator surface cannot
+// produce it for stop.
+//
+// A session-scoped key matches every row of its session, so the authority read
+// returns the first live row it sees, which is the manager. That is the correct
+// reading for a target the operator named by session identifier, and it is why
+// resume uses this key: resume addresses a session, not a process.
+//
+// Stop must never use it. `ValidateStopTarget` requires a resource ID and a
+// generation, and the standalone handle form is resume-only, so a stop target is
+// always a row-scoped key minted by discovery. This test pins the provider-side
+// behaviour so a future change that widened stop to accept a session-scoped key
+// would fail here rather than silently signalling the manager.
+func TestAgentStopSessionScopedKeyResolvesTheManager(t *testing.T) {
+	key, err := sessionProviderKey("s-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	managerArgv := []string{"runtime", "stop", "-s", "s-1", "-p", "42", "--json"}
+	runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
+		authorityCall:                     answer(siblingWorkspaceDocument("7", "9")),
+		strings.Join(managerArgv, "\x00"): answer(`{"ok":true}`),
+	}}
+	target := &target{ResourceKind: resourceSession, ProviderResourceKey: key, ExpectedGeneration: "7"}
+	got := fixedProvider(runner).dispatch(context.Background(), mutationRequest(operationAgentStop, target, `{}`))
+	if !got.OK || got.Result == nil {
+		t.Fatalf("response=%+v", got)
+	}
+	last := runner.calls[len(runner.calls)-1].args
+	if !reflect.DeepEqual(last, managerArgv) {
+		t.Fatalf("argv=%v want %v", last, managerArgv)
+	}
+	// The member agent must survive, because a session-scoped key names no process.
+	for _, arg := range last {
+		if arg == "77" {
+			t.Fatalf("argv=%v names the member agent PID", last)
+		}
 	}
 }
