@@ -315,9 +315,26 @@ literal data. `exec` keeps its own `--` because the terminator is part of its sy
 | `topsailai-local` (adapter ID) | `profile_not_found` | resolves as a resource but is not a launch profile |
 | `res_0123456789abcdef0123456789abcdef` | `null` | works |
 
-**How to find the resource ID.** No CLI subcommand lists launch profiles, and neither of the two
-routes this section used to recommend actually yields one. Measured on 2026-12-08 against
-`ac.topsail`:
+**How to find the resource ID.** Use `profile <endpoint>`:
+
+```bash
+agent-cluster-cli profile <endpoint>
+agent-cluster-cli profile <endpoint> --json
+```
+
+It prints one row per launch handler with `PROFILE`, `ADAPTER`, `REVISION` and
+`LAUNCH_PROFILE_ID`. Pass the `LAUNCH_PROFILE_ID` value to `start --profile` and the
+`REVISION` value to `start --profile-revision`. `--json` returns `endpoint_id` plus a
+`rows` array carrying the same fields, so a script can read the pair without parsing
+a table.
+
+An endpoint with no configured launch adapter is stated plainly rather than shown as
+an empty table, and a provider that cannot answer is reported as a provider failure
+rather than as an empty catalog. Those are different facts and the command keeps them
+apart.
+
+**Why this command exists.** Before it, no CLI surface exposed the catalog. Measured
+on 2026-12-08 against a live endpoint, every alternative failed:
 
 | Attempt | Result |
 |---|---|
@@ -331,21 +348,21 @@ routes this section used to recommend actually yields one. Measured on 2026-12-0
 **The REPL wizard does not show a profile either.** Driven through a real pty, its prompts are
 `start.endpoint>` then `start.folder>` then `start.task>`; `start.task>` is the only `start.*` prompt
 string in the binary. The wizard resolves the profile internally, so a human watching it never sees
-the `res_...` value and cannot copy it out.
+the `res_...` value and cannot copy it out. Use `profile` when a script needs the value.
 
 **The Server route works, but only from a client that signs like the CLI.** The binary contains
 `/api/v1/launch-options?endpoint_id=`. A plain `curl` with `Authorization: Bearer <token>` returns
 `{"code":"unauthorized"}`, because the server runs `AUTH_MODE=hmac` and rejects an unsigned bearer
 header. That is a signing mismatch, **not** an unreachable route: a probe built from the project's own
 `internal/client` + `internal/security` with `AuthMode = security.ModeHMAC` returns the catalog
-(`err=<nil>`, one handler with `LaunchProfileID: res_...`). So the catalog is reachable through the
-CLI's existing signing path; it is simply not exposed as a command.
+(`err=<nil>`, one handler with `LaunchProfileID: res_...`). `profile` is that same read, exposed as a
+command.
 
 **Reading the endpoint's SQLite works, but it is a cache, not the catalog.** The endpoint mints the
 `res_...` on demand: `internal/endpoint/launch.go` `LaunchOptions` calls `adapter.LaunchProfile`, which
 goes through `GetOrCreateResourceID` (`internal/adapter/genericcli/adapter.go:526-535`). The
-`resource_mapping` row is a side effect of that minting, so a stale row is possible. Prefer the CLI
-once a `profile` command exists; until then this read is the only route that needs no HMAC signing.
+`resource_mapping` row is a side effect of that minting, so a stale row is possible. Prefer `profile`;
+this read remains the fallback when the Server is unreachable.
 The server container bind-mounts that file from the host:
 
 ```bash

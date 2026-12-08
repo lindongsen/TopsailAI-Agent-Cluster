@@ -332,17 +332,15 @@ A new row alone does not prove the task arrived, and the auto-generated session 
 the task wording, so read `messages` rather than trusting the name.
 
 **The wizard is the supported way to launch.** The standalone surface requires `--profile` and
-`--profile-revision`, and no CLI command lists their values, so a script cannot discover them. When
-a launch must be automated, drive this wizard through a terminal multiplexer rather than guessing a
-profile ID.
+`--profile-revision`. Read both with `profile <endpoint>` before starting, or drive this wizard through
+a terminal multiplexer when a human is present.
 
 The wizard resolves the profile internally and never prints it. Its prompts are `start.endpoint>`,
 `start.folder>` and `start.task>`; `start.task>` is the only `start.*` prompt string in the binary.
 So a multiplexer-driven launch works without knowing the ID, but it cannot report the ID back to you.
-When a script needs the value itself, read it from the endpoint's SQLite; the non-interactive skill
-documents that query. Note that the SQLite row is a cache of a value the endpoint mints on demand, not
-the catalog itself, and that the Server's `launch-options` route is reachable from a client that signs
-requests the way the CLI does — the catalog is simply not exposed as a command.
+When a script needs the value itself, run `profile <endpoint>`; the non-interactive skill documents
+that command. Note that the endpoint's SQLite row is a cache of a value the endpoint mints on demand,
+not the catalog itself, so prefer `profile` and treat the SQLite read as a fallback.
 
 ## The `!` Allowlisted Command Prefix
 
