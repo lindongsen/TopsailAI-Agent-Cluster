@@ -408,7 +408,7 @@ agent never reads it.
 |---|---|
 | `message.send` | `runtime send -s SESSION -p PID [-m=MESSAGE] --json` |
 | `context.inject` | `runtime btw -s SESSION -p PID [-m=MESSAGE] --json` |
-| `agent.stop` | `workspace kill SESSION -p PID --json` |
+| `agent.stop` | `runtime stop -s SESSION -p PID --json` |
 | `workspace.clean` | `workspace clean -s SESSION -p PID --yes --json` |
 
 `--is-task` is appended when the resolved row reports `is_task:true`, because that
@@ -416,6 +416,17 @@ flag selects the `.task.stdout` filename family. One session identifier can own
 both a session row and a task row, so the flag is part of the address rather than a
 display hint. This is the same selector pair `runtime logs` already carries, so one
 spelling of "address this exact agent" serves every runtime surface.
+
+`agent.stop` is the one exception, and it is the provider's rule rather than a
+choice made here: `runtime stop` rejects `--is-task` with a usage error, because the
+stdout kind is decided by the row that authorized the target and a global override
+would address a different file than the evidence came from. The PID alone therefore
+names the process, which is why this operation is classified as PID-only rather than
+exact. `runtime stop` reuses the `workspace kill` evidence chain, so candidate
+collection, identity verification, pidfd binding and the classified failure
+vocabulary are the same code, and the two commands cannot disagree about which
+process is authorized or how the signal is delivered. Its receipt carries the same
+`signal_sent` delivery state, so the Cluster-side mapping is unchanged.
 
 `agent.stop` uses `-p` rather than `-g`. The provider's `-g` compares
 `item.generation == expected_generation`, and a generation is the process start

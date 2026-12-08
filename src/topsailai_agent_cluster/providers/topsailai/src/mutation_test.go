@@ -148,7 +148,7 @@ func TestMutationArgvMatchesFixedProviderCommands(t *testing.T) {
 			target:    session,
 			payload:   `{}`,
 			answers:   map[string][]runnerAnswer{authorityCall: answer(liveWorkspaceDocument("7"))},
-			want:      []string{"workspace", "kill", "s-1", "-p", "42", "--json"},
+			want:      []string{"runtime", "stop", "-s", "s-1", "-p", "42", "--json"},
 		},
 		{
 			name:      "drive start",
@@ -331,7 +331,7 @@ func TestRuntimeDeliveryAddressesTheTaskAgentRow(t *testing.T) {
 			target:    liveTaskSessionTarget(t, "9"),
 			payload:   `{}`,
 			document:  liveTaskWorkspaceDocument("9"),
-			want:      []string{"workspace", "kill", "s-1", "-p", "77", "--json"},
+			want:      []string{"runtime", "stop", "-s", "s-1", "-p", "77", "--json"},
 		},
 	}
 	for _, test := range tests {

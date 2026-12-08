@@ -73,7 +73,7 @@ var rowAddressingTable = []rowAddressingCase{
 		operation:  operationAgentStop,
 		addressing: rowAddressingPIDOnly,
 		payload:    `{}`,
-		reason:     "workspace kill resolves the row by PID and reads is_task from that row itself, so the kind is not an argv input",
+		reason:     "runtime stop resolves the row by PID and reads is_task from that row itself, and it rejects --is-task as a usage error, so the kind is not an argv input",
 	},
 	{
 		operation:  operationWorkspaceClean,
