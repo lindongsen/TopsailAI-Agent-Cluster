@@ -11,7 +11,7 @@ The interactive REPL reports `events> events ended: provider_error` for a follow
 standalone form reports the same code:
 
 ```text
-agent-cluster-cli --json events ac.ai-dev res_24c90a3534ad76f5eb8332851a5d5641 -f
+agent-cluster-cli --json events <endpoint-id> <session-id> -f
 {"Events":null,...,"End":true,"ErrorCode":"provider_error"}
 ```
 
