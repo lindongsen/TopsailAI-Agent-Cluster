@@ -534,9 +534,17 @@ func (a *Adapter) StreamEvents(ctx context.Context, request protocol.EventsStrea
 // A positive MaxEvents and Follow together are refused here rather than resolved,
 // because one option says "stop after N" and the other says "never stop", and a
 // caller who passed both expected neither.
+//
+// The refusal is a StreamError carrying the Provider's own code for this condition
+// rather than a plain error. The Endpoint classifies a stream failure by matching
+// sentinel errors and Provider codes, so a plain error falls through to its
+// provider_error default and tells the operator the Provider failed when the
+// request was the thing that was wrong. The Provider returns invalid_request for
+// exactly this pair, so the adapter reports the same code one layer earlier and the
+// Endpoint's existing invalid_request branch becomes reachable from a local refusal.
 func eventsStreamPayload(request protocol.EventsStreamRequest) (json.RawMessage, error) {
 	if request.Follow && request.MaxEvents > 0 {
-		return nil, errors.New("max_events and follow are mutually exclusive")
+		return nil, &adapter.StreamError{Code: "invalid_request", Message: "max_events and follow are mutually exclusive"}
 	}
 	return json.Marshal(struct {
 		MaxEvents         int      `json:"max_events"`

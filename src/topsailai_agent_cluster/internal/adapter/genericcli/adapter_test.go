@@ -1233,14 +1233,28 @@ func TestEventsStreamPayloadFollowCarriesNoCount(t *testing.T) {
 }
 
 // TestEventsStreamPayloadRefusesACountBesideFollow verifies the guard still
-// refuses a contradictory request.
+// refuses a contradictory request, and that it refuses it as a classified error.
 //
 // The Server stopped inventing a count; it did not start hiding one the caller
 // really sent. A caller who passes both options expected neither, so the refusal
 // must survive the Server-side fix.
+//
+// The refusal must also carry a Provider code rather than being a plain error. The
+// Endpoint classifies a stream failure by matching sentinel errors and Provider
+// codes, so a plain error falls through to its provider_error default. That is how
+// a request the adapter refused locally reached the operator as a Provider fault,
+// which sent the investigation to a Provider that was never started.
 func TestEventsStreamPayloadRefusesACountBesideFollow(t *testing.T) {
-	if _, err := eventsStreamPayload(protocol.EventsStreamRequest{Follow: true, MaxEvents: 7}); err == nil {
+	_, err := eventsStreamPayload(protocol.EventsStreamRequest{Follow: true, MaxEvents: 7})
+	if err == nil {
 		t.Fatal("a positive count beside follow was accepted, want a refusal")
+	}
+	var streamErr *adapter.StreamError
+	if !errors.As(err, &streamErr) {
+		t.Fatalf("refusal %v is not a StreamError, so the Endpoint can only report it as provider_error", err)
+	}
+	if streamErr.Code != "invalid_request" {
+		t.Fatalf("code %q, want invalid_request because the request was wrong, not the Provider", streamErr.Code)
 	}
 }
 

@@ -282,6 +282,26 @@ func TestEventsStreamProviderGenerationRequiredKeepsItsCode(t *testing.T) {
 	}
 }
 
+// TestEventsStreamLocalInvalidRequestIsNotProviderError proves a request the
+// adapter refuses locally is reported as a request fault, not a Provider fault.
+//
+// The adapter refuses a positive count beside a follow, because one option says
+// "stop after N" and the other says "never stop". That refusal used to be a plain
+// error, so it fell through this switch to the provider_error default and told the
+// operator the Provider had failed while the Provider was never started. The
+// adapter now reports it as a StreamError carrying invalid_request, which is the
+// same code the Provider returns for the same pair, so the classification survives
+// the boundary and the operator is sent to the request instead of the Provider.
+func TestEventsStreamLocalInvalidRequestIsNotProviderError(t *testing.T) {
+	executor := &eventsExecutor{streamErr: &adapter.StreamError{Code: "invalid_request", Message: "max_events and follow are mutually exclusive"}}
+	service, transport := newEventsService(t, executor)
+	service.startEventsStream(context.Background(), eventsFrame("local-invalid", protocol.EventsStreamRequest{ResourceID: "r", ProviderGeneration: "g"}))
+	waitForFrames(t, transport, channel.FrameEventsEnd, 1)
+	if code := lastFrameOfType(t, transport, channel.FrameEventsEnd).EventsEnd.ErrorCode; code != "invalid_request" {
+		t.Fatalf("error_code=%q want invalid_request, because the request was wrong and the Provider never ran", code)
+	}
+}
+
 func TestEventsStreamProviderTimeoutIsNotCancelled(t *testing.T) {
 	executor := &eventsExecutor{streamErr: context.DeadlineExceeded}
 	service, transport := newEventsService(t, executor)

@@ -2668,3 +2668,30 @@ Why this prevents recurrence: a default and a guard are each small, local and ob
 review sees two correct changes and no defect. The disagreement is invisible in both diffs because
 neither one is wrong. Only a test that spans the seam can observe it, and the seam is precisely the
 place where no single component's test suite looks.
+
+## A local refusal must carry the code the consumer classifies on
+
+Trigger: `events -f` reported `provider_error` while the Provider was never started. The Server had
+injected a count into a follow request, and the adapter refused the contradictory pair with a plain
+`errors.New`. The Endpoint classifies a stream failure by matching sentinel errors and Provider codes
+through `providerStreamCode` (`internal/endpoint/follow.go:193`), which reads an `adapter.StreamError`
+and reports whether a code was found at all. A plain error matches nothing, so the failure fell
+through to `default: code = "provider_error"` (`internal/endpoint/events.go:168-171`). The Endpoint
+already had an `invalid_request` branch with the correct comment; nothing could reach it, because no
+local refusal carried a code.
+
+Action: when a component refuses a request before the downstream component is invoked, return the
+same classified error type the downstream component would return, carrying the code that names the
+real cause. A refusal is not a lesser failure than a Provider error, and it must not be reported as
+one. Then check reachability of the branch that should have matched: a branch whose condition no
+producer can satisfy is dead code that still compiles and still looks like protection. Prove it by
+removing the branch and confirming the test fails, and by reverting the error type and confirming the
+test fails with the fallback code.
+
+Why this prevents recurrence: a plain error is the shortest way to refuse, and it is correct at the
+layer that raises it, so review sees a correct guard. The damage is entirely in the classification:
+the operator is told the Provider failed, which sends the investigation to a component that was never
+started, and the accurate code existed one layer away and was discarded at the boundary. This is the
+recorded lesson about a single failure message for a family of errors, applied to the error type
+rather than to the message text: the code was right where it was raised and wrong where it was
+reported.

@@ -82,6 +82,41 @@ removing the adapter guard fails `TestEventsStreamPayloadRefusesACountBesideFoll
 `eventsStreamPayload` previously had no test coverage at all, which is the second half of the
 detection gap: the guard was never exercised on the shape the Server actually sent.
 
+## A second defect on the same symptom: the local refusal was unclassified
+
+The Server-side fix removes the trigger, but it does not explain why the symptom was
+`provider_error` rather than a request fault. That was a separate defect, and it would have
+reported any future local refusal the same way.
+
+`eventsStreamPayload` returned a plain `errors.New`. The Endpoint classifies a stream failure by
+matching sentinel errors and Provider codes through `providerStreamCode`
+(`internal/endpoint/follow.go:193`), which reads an `adapter.StreamError` and reports whether a code
+was found at all. A plain error matches nothing, so `runEventsStream` fell through to
+`default: code = "provider_error"` (`internal/endpoint/events.go:168-171`).
+
+The consequence is a misdirection, not just a vague message: the operator was told the Provider had
+failed while the Provider was never started. The Provider returns `invalid_request` for exactly this
+pair, so the accurate code existed one layer away and was discarded at the boundary.
+
+The refusal now returns `&adapter.StreamError{Code: "invalid_request", ...}`, which makes the
+Endpoint's existing `invalid_request` branch reachable from a local refusal. The branch already
+existed and already had the right comment; nothing could reach it, because no local refusal carried a
+code.
+
+| Test | Proves |
+|---|---|
+| `TestEventsStreamPayloadRefusesACountBesideFollow` | the refusal is a `StreamError` carrying `invalid_request` |
+| `TestEventsStreamLocalInvalidRequestIsNotProviderError` | the Endpoint reports `invalid_request`, not `provider_error` |
+
+Both were proven to have teeth. Reverting the adapter to `errors.New` fails the first with
+`refusal ... is not a StreamError, so the Endpoint can only report it as provider_error`. Removing the
+Endpoint's `invalid_request` branch fails the second with
+`error_code="provider_error" want invalid_request`.
+
+This is the same class as the recorded lesson about a single failure message for a family of errors:
+the code was correct at the layer that raised it and wrong at the layer that reported it, so the
+investigation started at the Provider instead of at the request.
+
 ## Evidence
 
 | Probe | Result |
