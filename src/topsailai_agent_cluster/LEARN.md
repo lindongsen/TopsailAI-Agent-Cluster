@@ -2622,3 +2622,49 @@ so it certifies the diagnostic without ever exercising the truncation that produ
 fixture that cannot express the failure mode is not coverage. The tell is a size
 relationship: whenever a payload bound exceeds the bound on the document carrying it, the
 carrier will truncate first and the payload bound can never be reached.
+
+## A default applied to an absent value can contradict a flag the caller set
+
+Trigger: `events -f` failed on every Endpoint with `provider_error`, while the bounded form worked
+everywhere. The CLI correctly omitted `max_events` for a follow stream, because a follow has no count.
+The Server then replaced the absent value with the bounded default
+(`internal/server/http.go:408`), so the Endpoint received `Follow=true, MaxEvents=100`. The adapter
+refused that pair before any Provider process started, and because the refusal was a plain
+`errors.New` rather than a classified stream error, the Endpoint could only report it as the generic
+`provider_error` fallback.
+
+Action: when a request carries a flag that changes the meaning of another field, apply a default to
+that field only in the mode where the default is meaningful. Read the mode first, then choose the
+fallback, and let the caller's explicit value through unchanged in both modes. Here the Server now
+reads `follow` before deciding the fallback, so a follow request carries `MaxEvents=0` and a bounded
+request still carries `100`. Then check every layer that can supply the same default: the CLI already
+zeroed the count for a follow at `EventsOptionsFromFlags`, so the Server was the only layer
+reintroducing it, and a fix in the CLI would have changed nothing.
+
+Why this prevents recurrence: a default is written as a safe fallback for an absent value, and it is
+correct in the mode it was designed for. The contradiction appears only in the other mode, where the
+same field is meaningless, and nothing in the default's own code names that mode. The failure is also
+mislabelled: an unclassified error becomes the Endpoint's `default` branch, so a precise
+"these two options are mutually exclusive" reaches the operator as a generic provider fault, which
+sends the investigation to the Provider that never ran. The tell is a fallback error code: when a
+surface reports `provider_error` for a request the Provider never received, the cause is a refusal
+above the Provider, and the branch that should have matched is the place to look.
+
+## A seam between two correct behaviours needs a test that crosses it
+
+Trigger: the same defect. The Server's test asserted that an absent `max_events` keeps the default,
+and it did so on a request that was not a follow. The adapter's mutual-exclusion guard was correct and
+untested on the shape the Server actually sent — `eventsStreamPayload` had no test coverage at all.
+Both halves were individually right, both suites were green, and the disagreement lived exactly
+between them.
+
+Action: when two components must agree about one request, write at least one test that drives the
+request through the producing component and asserts what the consuming component receives. A test of
+either side alone certifies its own behaviour and says nothing about the pair. Then prove the test has
+teeth by reverting the fix and confirming it fails with the defect value, because a test written after
+the fix passes by construction.
+
+Why this prevents recurrence: a default and a guard are each small, local and obviously correct, so
+review sees two correct changes and no defect. The disagreement is invisible in both diffs because
+neither one is wrong. Only a test that spans the seam can observe it, and the seam is precisely the
+place where no single component's test suite looks.
