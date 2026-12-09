@@ -463,11 +463,19 @@ is the one that was parsed. This is how the argument traps below are caught befo
 These are verified behaviours, not hypotheticals. Each one changes what a command means without
 reporting an error.
 
-- **Quote every text payload.** `send <endpoint> <resource> [text] [generation]` has two
+- **A text payload is one argv token.** `send <endpoint> <resource> [text] [generation]` has two
   optional positionals. `send ep res hello world` parses `hello` as the text and `world` as the
   **generation**, and the confirmation line shows `parameters={"text":"hello"}`. Three or more
   words are rejected with `unexpected arguments "..."; quote the message text so it stays one
-  argument`. Always pass one quoted argument, or omit the text and pipe a multi-line block.
+  argument`. The CLI receives argv tokens, so "one token" is the rule and quoting is only how a
+  shell produces one: `send ep res "hello world"` and an argv array `["send","ep","res","hello
+  world"]` are the same request. Omit the text and pipe a multi-line block when the text is long.
+- **A dash-led payload word needs `--`.** The help and version scans read the option region of the
+  command line, so a payload word that looks like an option is refused rather than silently
+  answered: `btw ep res -v <gen>` reports `option "-v" must be written before the command, or after
+  -- if it is payload text`. Write `btw ep res -- -v <gen>` when the text really begins with a dash.
+  Without the terminator the CLI would print a version banner and exit 0 while sending nothing,
+  which a caller checking only the exit status cannot distinguish from success.
 - **`interrupt` gives the action word its own slot.** The grammar is
   `interrupt [soft|hard] <endpoint> <resource> [message] [generation]`. The action word is a
   subcommand, exactly like `drive <start|stop|status>`, so the message is a **separate** positional
@@ -636,9 +644,16 @@ token that cannot be signed is reported as a local configuration error before an
   `status`/`error_code`, or you will report a refusal as a success.
 - **Forgetting `--yes` and calling it a failure.** The refusal is exit `2` with the exact
   payload printed. Read that payload, then re-run with `--yes` only if it is what you meant.
-- **Passing unquoted multi-word text.** Two words silently become text plus generation; three
-  or more are rejected. Quote the text, or pipe a block and finish it with a standalone `EOF`
-  line or Ctrl+D.
+- **Splitting a text payload across argv tokens.** Two words silently become text plus generation;
+  three or more are rejected. Pass the text as one token, or pipe a block and finish it with a
+  standalone `EOF` line or Ctrl+D.
+- **Writing a dash-led payload word without `--`.** The word is refused as a misplaced option, and
+  before that guard existed it printed a version banner and exited 0 while sending nothing. Write
+  `--` before the payload when the text begins with a dash.
+- **Passing both `--task` and a positional task to `start`.** The two spellings state one value, so
+  the pair is refused with `start accepts either --task or a positional task, not both; the
+  positional "..." would be discarded`. Choose one; the positional was previously dropped and the
+  command still reported success.
 - **Assuming `list` is fresh.** `list` renders only the persisted inventory. Use `refresh` when
   the answer must be current, and remember `refresh` is the only command that forces a
   collection.
@@ -687,7 +702,8 @@ token that cannot be signed is reported as a local configuration error before an
 ## Verification Checklist
 
 - [ ] The command spelling was taken from `agent-cluster-cli help <command>`, not recalled.
-- [ ] Every text payload is one quoted argument, or a piped block terminated by `EOF`.
+- [ ] Every text payload is one argv token, or a piped block terminated by `EOF`.
+- [ ] A dash-led payload word is written after `--`, and `start` carries only one task spelling.
 - [ ] Every mutating command carries `--yes`, and the printed `parameters=` was read first.
 - [ ] The result was judged by `status`/`error_code`, not by the exit status alone.
 - [ ] `--json` was used when the result must be parsed, and stdout was parsed without stderr.

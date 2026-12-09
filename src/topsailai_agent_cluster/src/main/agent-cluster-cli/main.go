@@ -170,7 +170,14 @@ func runWithIO(args []string, input io.Reader, output, errors io.Writer, termina
 	// would otherwise turn into exit code 2 on stderr. The request is detected on
 	// the raw arguments because flag.Parse stops at the first positional, so a
 	// command-level --help would never reach the flag set at all.
-	if requested, target := helpRequest(args); requested {
+	//
+	// Both meta scans read metaScanArgs rather than the raw arguments, because a
+	// meta-option is a request only in the option region. Reading the whole argv
+	// let a dash-led payload word answer the request: "btw ep res -v gen" printed
+	// a version banner and exited 0 while the message was never sent, which is
+	// indistinguishable from success to a caller that checks the exit status.
+	metaArgs := metaScanArgs(args)
+	if requested, target := helpRequest(metaArgs); requested {
 		if target == "" {
 			writeUsage(output, flags)
 			return nil
@@ -182,7 +189,7 @@ func runWithIO(args []string, input io.Reader, output, errors io.Writer, termina
 	// reports an unregistered option as an error the caller would turn into exit
 	// code 2, and flag.Parse stops at the first positional argument, so a
 	// command-level -v would never reach the flag set at all.
-	if version.Requested(args, versionValueOptions) {
+	if version.Requested(metaArgs, versionValueOptions) {
 		if rawJSONRequested(args) {
 			return version.WriteJSON(output, "agent-cluster-cli")
 		}
@@ -580,6 +587,59 @@ func rawJSONRequested(args []string) bool {
 		return strings.TrimPrefix(arg, "--json=") != "false"
 	}
 	return false
+}
+
+// metaScanArgs returns the part of the raw arguments in which a meta-option is a
+// request rather than data.
+//
+// The help and version scans run before flag parsing, so they see every token
+// including the ones a command treats as payload. Scanning the whole argv made a
+// dash-led payload word answer the request: "btw ep res -v gen" printed a version
+// banner and exited 0 while the message was never sent, and "start ... --task 任务
+// -h 把CI修好" printed help instead of launching. Both are silent in the direction
+// that matters, because exit 0 is the documented success status.
+//
+// The returned prefix is the leading options, the command word, the options that
+// follow it, and at most one positional after the command. That single positional
+// is kept because "help <command>" names its target there, and a meta-option
+// written after it is still a request. Every later positional belongs to the
+// command, so the scan stops at the first one it would have to treat as data.
+//
+// The consequence is deliberate and worth stating: "--help" written after a
+// command's own positionals is data, not a request. "help <command>" and
+// "--help <command>" are the supported spellings, and both still work. The
+// alternative is a payload word that silently answers a request the operator never
+// made, which is the defect this function exists to prevent.
+//
+// A "--" terminator ends the prefix, because after it every token is data by
+// definition; the existing scans already stop there, and truncating here keeps
+// that rule in one place.
+func metaScanArgs(args []string) []string {
+	positionals := 0
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		if arg == "--" {
+			return args[:index]
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			positionals++
+			// The command word and one target are the only positionals a
+			// meta-option may follow. A third positional is payload, so the
+			// prefix ends before it.
+			if positionals > 2 {
+				return args[:index]
+			}
+			continue
+		}
+		// A value-taking option written as a separate pair owns the next
+		// argument, so a value that happens to spell a meta-option is not read
+		// as a request. This mirrors helpRequest's own rule.
+		name, hasValue := splitOptionName(arg)
+		if !hasValue && globalOptionNames[name] && !booleanGlobalOptions[name] && index+1 < len(args) && !strings.HasPrefix(args[index+1], "-") {
+			index++
+		}
+	}
+	return args
 }
 
 // helpRequest reports whether the raw arguments ask for help and which command
@@ -1825,6 +1885,15 @@ func action(ctx context.Context, api tui.CommandAPI, output io.Writer, input io.
 		positionalLimit--
 	}
 	if operation == "start" && task != "" {
+		// A positional task and --task are two ways to state one value, so
+		// accepting both would leave the command choosing between them. The
+		// positional was silently discarded, which made "start ep res MARKER1
+		// MARKER2 --task MARKER3" submit MARKER3 and report success while the
+		// operator's first two words were never sent. Refusing the pair keeps the
+		// mistake visible instead of resolving it by precedence.
+		if len(args) >= 4 {
+			return fmt.Errorf("start accepts either --task or a positional task, not both; the positional %q would be discarded; run help start for valid syntax", args[3])
+		}
 		positionalLimit--
 		textStart = 0
 	}
@@ -1981,6 +2050,13 @@ func action(ctx context.Context, api tui.CommandAPI, output io.Writer, input io.
 // at the first positional, so a flag written after the command stays positional and would
 // silently become a payload or a target generation. The caller passes the command name
 // explicitly because a command with an action word keeps that word in args[0].
+//
+// The refusal names both remedies because the two cases are indistinguishable here. A
+// genuine option belongs before the command. A payload word that merely begins with a dash
+// belongs after the "--" terminator, and moving it before the command would answer a
+// version or help request instead of sending it: "btw ep res -v gen" printed a version
+// banner and exited 0 before this refusal existed. Naming only the first remedy would send
+// the operator to a spelling that produces a different wrong outcome.
 func rejectMisplacedFlags(command string, args []string) error {
 	for _, arg := range args[1:] {
 		if !strings.HasPrefix(arg, "-") || arg == "-" {
@@ -1989,7 +2065,7 @@ func rejectMisplacedFlags(command string, args []string) error {
 		if _, err := strconv.ParseFloat(arg, 64); err == nil {
 			continue
 		}
-		return fmt.Errorf("option %q must be written before the command; run help %s for valid syntax", arg, command)
+		return fmt.Errorf("option %q must be written before the command, or after -- if it is payload text; run help %s for valid syntax", arg, command)
 	}
 	return nil
 }
