@@ -284,11 +284,28 @@ func renderCommandExecResult(out io.Writer, result map[string]any, policy ColorP
 	if err := json.Unmarshal([]byte(receipt.ProviderResponse), &snapshot); err != nil {
 		// An unreadable document is reported as a diagnostic instead of being
 		// silently dropped, so the operator knows output exists but is unusable.
+		// The truncation flag is consulted first, because a document that was
+		// shortened at the wire bound is the one cause the operator can act on:
+		// reporting only the parse error sends them looking for a malformed
+		// provider answer that never existed.
+		if receipt.ProviderResponseTruncated {
+			_, writeErr := fmt.Fprintf(out, "output unavailable: the document reached the %d-byte provider response bound and was shortened\n", protocol.MaxProviderResponseBytes)
+			return writeErr
+		}
 		_, writeErr := fmt.Fprintf(out, "output unavailable: %v\n", err)
 		return writeErr
 	}
 	if _, err := fmt.Fprintf(out, "exit_code: %d\ntruncated: %t\n", snapshot.ExitCode, snapshot.Truncated); err != nil {
 		return err
+	}
+	// The receipt's own truncation flag is reported separately from the
+	// snapshot's, because they answer different questions: the snapshot flag
+	// describes the command's output, while this one describes the document that
+	// carried it. A shortened document is never presented as complete evidence.
+	if receipt.ProviderResponseTruncated {
+		if _, err := fmt.Fprintf(out, "document_truncated: true (provider response bound %d bytes)\n", protocol.MaxProviderResponseBytes); err != nil {
+			return err
+		}
 	}
 	if snapshot.Stdout != "" {
 		if _, err := fmt.Fprintf(out, "stdout:\n%s\n", filterProviderOutput(snapshot.Stdout, policy)); err != nil {

@@ -1,3 +1,9 @@
+# Compiled command entry points built into any workspace bin folder.
+# `**/` is required, not cosmetic: a root-anchored `/bin/` matches only the
+# repository root, so a project below it would lose protection the moment its
+# own .gitignore stopped supplying the rule.
+**/bin/
+
 *.o
 *.so
 .coverage

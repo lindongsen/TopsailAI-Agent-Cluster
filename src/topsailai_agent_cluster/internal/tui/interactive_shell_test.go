@@ -406,6 +406,64 @@ func TestRenderCommandExecResultReportsUnreadableDocument(t *testing.T) {
 	}
 }
 
+// TestRenderCommandExecResultNamesTheBoundWhenTheDocumentWasShortened proves a
+// document shortened at the wire bound is reported as a bound, not as a parse
+// error.
+//
+// The two causes are indistinguishable from the parse error alone, and they send
+// the operator in opposite directions: a malformed provider answer is a provider
+// defect, while a shortened document is a bound the deployment chose. Naming the
+// bound is what turns "invalid JSON output" into an actionable message.
+func TestRenderCommandExecResultNamesTheBoundWhenTheDocumentWasShortened(t *testing.T) {
+	var output strings.Builder
+	result := map[string]any{
+		"command_id":                  "cmd-1",
+		"status":                      string(protocol.StatusFinished),
+		"provider_response":           `{"argv":["git","status"],"exit_code":0,"stdout":"trunc`,
+		"provider_response_truncated": true,
+	}
+	if err := renderCommandExecResult(&output, result, ColorPolicy{}); err != nil {
+		t.Fatalf("renderCommandExecResult: %v", err)
+	}
+	rendered := output.String()
+	if !strings.Contains(rendered, "output unavailable") {
+		t.Fatalf("shortened document was dropped: %q", rendered)
+	}
+	if !strings.Contains(rendered, "provider response bound") {
+		t.Fatalf("the bound was not named: %q", rendered)
+	}
+	if strings.Contains(rendered, "unexpected end of JSON input") {
+		t.Fatalf("a shortened document was reported as a parse error: %q", rendered)
+	}
+}
+
+// TestRenderCommandExecResultLabelsAShortenedDocument proves a document that
+// still decodes is labelled when the receipt says it was shortened, so a
+// shortened snapshot is never presented as complete evidence.
+func TestRenderCommandExecResultLabelsAShortenedDocument(t *testing.T) {
+	document, err := json.Marshal(protocol.CommandExecResult{Argv: []string{"git", "status"}, ExitCode: 0, Stdout: "partial\n", Truncated: true})
+	if err != nil {
+		t.Fatalf("marshal document: %v", err)
+	}
+	var output strings.Builder
+	result := map[string]any{
+		"command_id":                  "cmd-1",
+		"status":                      string(protocol.StatusFinished),
+		"provider_response":           string(document),
+		"provider_response_truncated": true,
+	}
+	if err := renderCommandExecResult(&output, result, ColorPolicy{}); err != nil {
+		t.Fatalf("renderCommandExecResult: %v", err)
+	}
+	rendered := output.String()
+	if !strings.Contains(rendered, "document_truncated: true") {
+		t.Fatalf("a shortened document was not labelled: %q", rendered)
+	}
+	if !strings.Contains(rendered, "stdout:") {
+		t.Fatalf("the readable output was dropped: %q", rendered)
+	}
+}
+
 // TestRenderCommandExecResultPrintsTheEndpointErrorMessage proves a refusal
 // renders the Endpoint's own explanation, not only its code.
 //

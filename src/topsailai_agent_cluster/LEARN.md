@@ -2523,3 +2523,102 @@ no configuration change, so an operator who asks twice receives two answers and 
 rule the contract states. Naming the ordering source is what turns "flaky test" into "the rule has no
 defined winner", and the two remedies are genuinely different: sorting makes the answer reproducible
 while still picking arbitrarily, refusing makes it correct.
+
+## A premise about a sibling project's change must be verified per method, not as a set
+
+Trigger: the human reported that the TopsailAI provider had changed `stop`, `interrupt` and
+`pause` to require an explicit confirmation parameter, and asked whether the Cluster must follow.
+Reading the provider's own source showed that only `stop` has a handler-level confirmation
+(`src/topsailai/workspace/control_handlers/stop.py:56,106,122`); `pause` and
+`soft_interrupt`/`hard_interrupt` accept their payloads unchanged
+(`pause.py:114`, `interrupt.py:184,231`). Accepting the premise as a set would have added a
+`confirm` key to two payloads whose handlers ignore unknown keys, producing argv that looks
+corrected and changes nothing.
+
+Action: when a change is reported across several operations, verify each operation separately
+against the producing project's source and its usage document, then report the split. Name the
+file and line for each verdict, and say explicitly which operations are unaffected and why. A
+premise is a claim about another project's surface, so it needs the same evidence as a defect
+claim. Then check the reachability question the premise implies rather than the one it states:
+here the real risk was not the three named operations but a `stop` entry an operator could add to
+the editable control-action catalog, which would dry-run and still be reported as succeeded.
+
+Why this prevents recurrence: a grouped premise is convenient and usually right in direction, so
+confirming one member feels like confirming all of them. The unverified members are the ones that
+take a no-op edit, and a no-op edit is invisible in review because the added key is plausible and
+the tests still pass. Verifying per method converts "the provider changed these three" into "the
+provider changed this one, and here is what the other two actually accept".
+
+## A root-anchored ignore rule does not protect a nested directory
+
+Trigger: the project-level `.gitignore` was staged for deletion while the three built binaries under
+`src/topsailai_agent_cluster/bin/` were protected only by that file's `/bin/` rule. The root
+`.gitignore` had also gained a `/bin/` rule, which looked like the same protection. It is not: a
+leading slash anchors the pattern to the directory holding that `.gitignore`, so the root rule matches
+only `<repo>/bin/` and never `<repo>/src/<project>/bin/`. A probe confirmed it — with the project file
+moved aside, `git check-ignore` reported the nested binary as not ignored.
+
+Action: when an ignore rule must cover a directory that can appear at any depth, write `**/bin/`
+rather than `/bin/`, and prove it by moving the nearer `.gitignore` aside and re-running
+`git check-ignore` on the deepest real artifact. Do the same for `.tmp/` and `.task/`: they are
+written without a leading slash precisely so they match at any depth, and a future edit that anchors
+them would silently stop protecting every nested workspace.
+
+Why this prevents recurrence: two files carrying the same rule text look like redundancy, so the
+nearer one is treated as the one that matters and its deletion looks harmless while the farther one
+appears to cover it. The failure is silent in the direction that matters: nothing is tracked yet, so
+no status output changes, and the exposure appears only at the next `git add -A` after the deletion
+commits. The probe is what separates "a rule with this text exists" from "this artifact is ignored",
+and moving the nearer file aside is the only way to test the farther rule on its own.
+
+## A tracked binary can be an intentional runtime dependency
+
+Trigger: a content scan for ELF headers found `docker/pause` tracked in the provider repository, which
+looks like a build artifact committed by mistake. It is not: both `docker/Dockerfile` and
+`docker/Dockerfile.binary` copy it in as PID 1, and the commit that added it is the human's own
+`refactor: docker`.
+
+Action: before reporting a tracked binary as a violation, check whether a build or runtime file
+references it. Search the Dockerfiles, Makefiles and scripts for the file name, and read the commit
+that introduced it. A vendored init, a prebuilt toolchain, or a fixture the build cannot produce
+locally is a legitimate tracked binary; a stray output of `go build` or `make` is not. Report the
+distinction rather than the count.
+
+Why this prevents recurrence: a path-based or content-based scan answers "is this a binary", never
+"should this binary be here", and the second question is the one that decides whether removing it
+breaks the product. Deleting a vendored PID 1 makes every image fail to start, and the failure appears
+at container build time rather than in the repository, so the connection to the deletion is lost.
+
+## A bound that keeps bytes valid is not a bound that keeps a document parseable
+
+Trigger: `!git status` in the interactive REPL printed
+`output unavailable: unexpected end of JSON input` while the command itself succeeded.
+`commandexec.Execute` captures each stream up to `MaxStreamBytes = 256 << 10`
+(`internal/commandexec/runner.go:19`), then `commandexec.Receipt` marshals the result and
+passes the document through `adapter.BoundedProviderResponse`
+(`internal/commandexec/commandexec.go:217-218`), which cuts it at
+`MaxProviderResponseBytes = 64 << 10` (`internal/protocol/command.go:189`). Cutting a JSON
+document at a byte offset lands inside the `stdout` string, so the renderer's
+`json.Unmarshal` fails (`internal/tui/interactive_shell.go:284-288`). Measured: the
+envelope fits while `stdout` is at most 65424 bytes and breaks at 65425. `git status` in
+this repository is 211762 bytes, so the failure is deterministic.
+
+Action: when a document has a typed consumer, bound its fields before marshalling, never
+the serialized envelope. `BoundedProviderResponse` preserves UTF-8 rune boundaries
+(`internal/adapter/provider_response.go:22-24`), which keeps the bytes valid UTF-8 and
+still leaves the document unparseable, so "valid UTF-8" is not evidence that truncation
+is safe. Check the two bounds against each other: a stream bound larger than the envelope
+bound guarantees the envelope bound will fire on ordinary output. Then check whether the
+consumer reads the truncation flag, because here `renderCommandExecResult` never reads
+`ProviderResponseTruncated`, so the one fact that explained the failure was discarded and
+the operator saw a parse error instead of "the output was too large to carry".
+
+Why this prevents recurrence: the two bounds live in different packages and neither names
+the other, so each looks correct in isolation. The truncation helper is tested only for
+rune safety (`internal/adapter/provider_response_test.go:27`), which passes for the defect
+it sits beside, and the renderer's own test
+(`internal/tui/interactive_shell_test.go:394`) feeds a hand-written `{not json` document,
+so it certifies the diagnostic without ever exercising the truncation that produces it. A
+fixture that cannot express the failure mode is not coverage. The tell is a size
+relationship: whenever a payload bound exceeds the bound on the document carrying it, the
+carrier will truncate first and the payload bound can never be reached.
