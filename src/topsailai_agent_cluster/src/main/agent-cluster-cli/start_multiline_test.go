@@ -140,8 +140,14 @@ func TestStandaloneStartRejectsEmptyBlock(t *testing.T) {
 
 // TestStandaloneStartRejectsOversizedBlock proves the task payload bound is
 // enforced while reading, so an oversized task never reaches admission.
+//
+// The fixture is built from the contract ceiling rather than a fixed size, because
+// a hardcoded block stops being oversized the moment the bound is raised: three
+// 4000-byte lines were 12000 bytes, which the 96 KiB ceiling accepts, so the test
+// asserted a refusal that no longer happens.
 func TestStandaloneStartRejectsOversizedBlock(t *testing.T) {
-	input := strings.Repeat(strings.Repeat("x", 4000)+"\n", 3) + "EOF\n"
+	oversized := protocol.MaxInitialTaskCeilingBytes/4000 + 1
+	input := strings.Repeat(strings.Repeat("x", 4000)+"\n", oversized) + "EOF\n"
 	_, _, stub, err := runStartAction(t, input, tui.ColorPolicy{}, "start", "ep", "session")
 	if err == nil || !strings.Contains(err.Error(), "task exceeds the maximum length") {
 		t.Fatalf("error=%v", err)

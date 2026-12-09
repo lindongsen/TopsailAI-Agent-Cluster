@@ -47,25 +47,51 @@ func DecodeAgentStartPayload(data []byte) (AgentStartPayload, error) {
 }
 
 // Validate rejects launch input that cannot be safely passed as literal Provider arguments.
+//
+// It enforces the contract ceiling, not a configured bound: this package has no
+// configuration access, and the ceiling is the largest task any process may
+// accept. A caller that owns a configured bound calls ValidateWithLimit instead.
 func (p AgentStartPayload) Validate() error {
+	return p.ValidateWithLimit(protocol.MaxInitialTaskCeilingBytes)
+}
+
+// ValidateWithLimit rejects launch input above one configured bound.
+//
+// The bound is a parameter rather than a package constant because the Endpoint
+// owns it: one deployment may accept larger tasks than another, and the adapter
+// that knows the configured value is the only layer that can enforce it. A bound
+// above the contract ceiling is refused here as well, so a misconfiguration
+// cannot widen the contract from below.
+func (p AgentStartPayload) ValidateWithLimit(maxBytes int) error {
 	if p.Folder == "" {
 		return fmt.Errorf("agent.start folder is required")
 	}
 	if err := protocol.ValidateFolder(p.Folder); err != nil {
 		return fmt.Errorf("invalid agent.start folder: %w", err)
 	}
+	if maxBytes <= 0 || maxBytes > protocol.MaxInitialTaskCeilingBytes {
+		maxBytes = protocol.MaxInitialTaskCeilingBytes
+	}
 	if p.Task == "" {
 		return nil
 	}
-	if !utf8.ValidString(p.Task) || strings.ContainsRune(p.Task, 0) || strings.TrimSpace(p.Task) == "" || len(p.Task) > protocol.MaxInitialTaskBytes {
-		return fmt.Errorf("agent.start task must be nonblank UTF-8 without NUL and at most %d bytes", protocol.MaxInitialTaskBytes)
+	if !utf8.ValidString(p.Task) || strings.ContainsRune(p.Task, 0) || strings.TrimSpace(p.Task) == "" || len(p.Task) > maxBytes {
+		return fmt.Errorf("agent.start task must be nonblank UTF-8 without NUL and at most %d bytes", maxBytes)
 	}
 	return nil
 }
 
 // MarshalAgentStartPayload validates and encodes one typed payload.
 func MarshalAgentStartPayload(payload AgentStartPayload) (json.RawMessage, error) {
-	if err := payload.Validate(); err != nil {
+	return MarshalAgentStartPayloadWithLimit(payload, protocol.MaxInitialTaskCeilingBytes)
+}
+
+// MarshalAgentStartPayloadWithLimit validates against one configured bound and
+// encodes the payload. The bound is validated by ValidateWithLimit, so a caller
+// that passes an unusable value gets the contract ceiling rather than a silently
+// widened or narrowed one.
+func MarshalAgentStartPayloadWithLimit(payload AgentStartPayload, maxBytes int) (json.RawMessage, error) {
+	if err := payload.ValidateWithLimit(maxBytes); err != nil {
 		return nil, err
 	}
 	encoded, err := json.Marshal(payload)

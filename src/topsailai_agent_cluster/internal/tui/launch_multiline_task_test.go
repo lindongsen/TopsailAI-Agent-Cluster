@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"topsailai_agent_cluster/internal/protocol"
 )
 
 // launchMultiLineTaskInput drives the wizard through the endpoint choice, the
@@ -115,15 +117,19 @@ func TestLaunchMultiLineTaskRejectsEmptyBlock(t *testing.T) {
 
 // TestLaunchMultiLineTaskRejectsOversizedBlock proves the task payload bound is
 // enforced while reading, so an oversized task never reaches admission.
+//
+// The fixture exceeds the contract ceiling, because that is the bound the CLI
+// enforces: the Endpoint owns the configured bound, so a CLI-side rejection must
+// be a task that could never succeed anywhere. Each line stays under the per-line
+// bound, so the block bound is what rejects the task.
 func TestLaunchMultiLineTaskRejectsOversizedBlock(t *testing.T) {
 	stub := &launchStub{interactiveStub: startupStub()}
-	// Each line stays under the per-line bound, so the block bound is what
-	// rejects the task.
-	input := "1\n\n" + strings.Repeat(strings.Repeat("x", 4000)+"\n", 3) + "EOF\n"
-	lines, done, stop := startInputReader(strings.NewReader(input), 8192)
+	lines := protocol.MaxInitialTaskCeilingBytes/8000 + 1
+	input := "1\n\n" + strings.Repeat(strings.Repeat("x", 8000)+"\n", lines) + "EOF\n"
+	linesRead, done, stop := startInputReader(strings.NewReader(input), 8192)
 	defer func() { stop(); done.Wait() }()
 	var out, trusted strings.Builder
-	err := projectLaunch(context.Background(), stub, stub, &interactiveState{}, "endpoint-1", lines, &out, &trusted, InteractiveOptions{})
+	err := projectLaunch(context.Background(), stub, stub, &interactiveState{}, "endpoint-1", linesRead, &out, &trusted, InteractiveOptions{})
 	if err == nil || !strings.Contains(err.Error(), "task exceeds the maximum length") {
 		t.Fatalf("error=%v", err)
 	}

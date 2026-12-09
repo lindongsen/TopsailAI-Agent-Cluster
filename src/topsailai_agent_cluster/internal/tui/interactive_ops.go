@@ -537,10 +537,33 @@ func advancedInterruptPayload(name, standard, document string) (json.RawMessage,
 }
 
 // TaskPayload validates one literal initial task and encodes the standard start payload.
-// The same bounds are enforced again by the adapter before any provider invocation.
+//
+// It prechecks against the contract ceiling, not a configured bound, because this
+// package runs inside the CLI. The Endpoint owns the configured bound: it is the
+// process that execs the Provider argv and the one that holds fleet policy. A CLI
+// that enforced its own configured bound would be a second authority for one
+// contract, and the two would disagree, so raising the Endpoint bound would appear
+// to do nothing because the CLI refused first. Prechecking at the ceiling therefore
+// only refuses a task that could never succeed anywhere, and the Endpoint still
+// enforces the deployment's real bound before any provider invocation.
 func TaskPayload(task string) (json.RawMessage, error) {
-	if !utf8.ValidString(task) || strings.ContainsRune(task, 0) || strings.TrimSpace(task) == "" || len(task) > protocol.MaxInitialTaskBytes {
-		return nil, fmt.Errorf("task must be nonblank UTF-8 without NUL and at most %d bytes", protocol.MaxInitialTaskBytes)
+	return TaskPayloadWithLimit(task, protocol.MaxInitialTaskCeilingBytes)
+}
+
+// TaskPayloadWithLimit validates one literal initial task against a configured
+// bound and encodes the standard start payload.
+//
+// The bound is a parameter rather than a constant because the CLI owns it: one
+// operator dispatches one-line instructions and another dispatches task
+// documents, and only the process that read the configuration knows which. A
+// bound above the contract ceiling is clamped, so a misconfiguration cannot
+// widen the contract from below.
+func TaskPayloadWithLimit(task string, maxBytes int) (json.RawMessage, error) {
+	if maxBytes <= 0 || maxBytes > protocol.MaxInitialTaskCeilingBytes {
+		maxBytes = protocol.MaxInitialTaskCeilingBytes
+	}
+	if !utf8.ValidString(task) || strings.ContainsRune(task, 0) || strings.TrimSpace(task) == "" || len(task) > maxBytes {
+		return nil, fmt.Errorf("task must be nonblank UTF-8 without NUL and at most %d bytes", maxBytes)
 	}
 	encoded, err := json.Marshal(map[string]string{"task": task})
 	if err != nil {

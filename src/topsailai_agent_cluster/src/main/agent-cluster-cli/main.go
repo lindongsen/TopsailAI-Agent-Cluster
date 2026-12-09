@@ -1686,6 +1686,13 @@ func resolveActionPayload(operation, value string) (json.RawMessage, error) {
 	case "send", "btw":
 		return tui.MessagePayload(value)
 	case "start":
+		// The CLI prechecks against the contract ceiling, not a configured bound.
+		// The Endpoint owns the configured bound, because it is the process that
+		// execs the Provider argv and the one that holds fleet policy. A CLI that
+		// enforced its own configured bound would be a second authority for one
+		// contract, and the two would disagree: raising the Endpoint bound would
+		// appear to do nothing because the CLI refused first. Prechecking at the
+		// ceiling therefore only refuses a task that could never succeed anywhere.
 		return tui.TaskPayload(value)
 	}
 	return json.RawMessage(`{}`), nil
@@ -1894,7 +1901,12 @@ func action(ctx context.Context, api tui.CommandAPI, output io.Writer, input io.
 			if profile == "" || profileRevision == "" {
 				return fmt.Errorf("start requires --profile and --profile-revision")
 			}
-			block, err := tui.ReadTaskMultiLineBlock(input, 0)
+			// The block is bounded by the contract ceiling for the same reason the
+			// --task form is: the Endpoint owns the configured bound, so the CLI
+			// only refuses a task that could never succeed anywhere. Reading with
+			// the ceiling also keeps the per-line bound equal to it, so a task
+			// written as one long line is not refused by a smaller line bound.
+			block, err := tui.ReadTaskMultiLineBlockWithLimit(input, protocol.MaxInitialTaskCeilingBytes)
 			if err != nil {
 				return err
 			}

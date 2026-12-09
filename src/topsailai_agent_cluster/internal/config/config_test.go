@@ -348,6 +348,78 @@ func TestValidateRejectsInvalidDetailBound(t *testing.T) {
 	}
 }
 
+// TestEndpointTaskBoundConfiguration proves the task bound is configurable and
+// that the configuration cannot escape the contract.
+//
+// The default must stay zero so the protocol default applies, exactly as the
+// detail bound does: copying the constant here would make the default a second
+// source of truth that drifts from the value the adapter resolves. The ceiling
+// case is asserted too, because a bound above it could never be carried by the
+// Provider argv and would fail as a provider fault instead of a startup error.
+func TestEndpointTaskBoundConfiguration(t *testing.T) {
+	defaults := Defaults("agent-cluster-endpoint")
+	if defaults.TaskMaxBytes != 0 {
+		t.Fatalf("default task bound = %d, want 0 so the protocol default applies", defaults.TaskMaxBytes)
+	}
+	t.Setenv("AGENT_CLUSTER_ENDPOINT_TASK_MAX_BYTES", "70000")
+	cfg, err := Load(nil, "agent-cluster-endpoint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TaskMaxBytes != 70000 {
+		t.Fatalf("environment did not configure the task bound: %d", cfg.TaskMaxBytes)
+	}
+	cfg, err = Load([]string{"--task-max-bytes", "50000"}, "agent-cluster-endpoint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TaskMaxBytes != 50000 {
+		t.Fatalf("flag did not override the task bound: %d", cfg.TaskMaxBytes)
+	}
+}
+
+// TestEndpointTaskBoundRejectsInvalidValues proves a bad task bound is refused at
+// load time rather than becoming a provider fault on the first start.
+func TestEndpointTaskBoundRejectsInvalidValues(t *testing.T) {
+	cases := []struct {
+		name  string
+		value string
+	}{
+		{"negative", "-1"},
+		{"above ceiling", "98305"},
+		{"malformed", "invalid"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Setenv("AGENT_CLUSTER_ENDPOINT_TASK_MAX_BYTES", testCase.value)
+			if _, err := Load(nil, "agent-cluster-endpoint"); err == nil {
+				t.Fatalf("accepted AGENT_CLUSTER_ENDPOINT_TASK_MAX_BYTES=%q", testCase.value)
+			}
+		})
+	}
+}
+
+// TestValidateRejectsInvalidTaskBound proves Validate refuses the same values Load
+// refuses, so a caller that builds a Config directly cannot bypass the ceiling.
+func TestValidateRejectsInvalidTaskBound(t *testing.T) {
+	base := Defaults("agent-cluster-endpoint")
+	negative := base
+	negative.TaskMaxBytes = -1
+	if err := negative.Validate(); err == nil {
+		t.Fatal("Validate accepted a negative task bound")
+	}
+	aboveCeiling := base
+	aboveCeiling.TaskMaxBytes = 98305
+	if err := aboveCeiling.Validate(); err == nil {
+		t.Fatal("Validate accepted a task bound above the contract ceiling")
+	}
+	atCeiling := base
+	atCeiling.TaskMaxBytes = 98304
+	if err := atCeiling.Validate(); err != nil {
+		t.Fatalf("Validate rejected the ceiling itself: %v", err)
+	}
+}
+
 func TestEndpointChannelWriteBoundConfiguration(t *testing.T) {
 	// The write bound exists so a blocked write fails before the Server's
 	// liveness window expires the peer. The defaults therefore have to satisfy

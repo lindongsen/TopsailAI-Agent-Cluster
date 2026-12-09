@@ -243,3 +243,35 @@ func TestResourceKindBoundsMatchProtocolVocabulary(t *testing.T) {
 		}
 	}
 }
+
+// TestTaskBoundSchemaCoversContractCeiling ties the agent.start task bound in the
+// schema to the constant the code enforces.
+//
+// The comparison is "at least", not "equal", and the direction is deliberate.
+// JSON Schema maxLength counts code points while the Go validator counts bytes, so
+// a schema bound equal to the byte ceiling would reject a task the code accepts:
+// 98304 code points of Chinese text is 294912 bytes, and the schema would call it
+// legal while the code refuses it. A schema bound at or above the byte ceiling can
+// therefore never be stricter than the code, which is the only safe direction for a
+// contract that is documentation rather than a runtime check. A bound below the
+// ceiling is the defect this test exists to catch, because raising the constant
+// would leave the schema silently refusing input the code accepts.
+func TestTaskBoundSchemaCoversContractCeiling(t *testing.T) {
+	schema := loadSchema(t, "agent-start-payload.schema.json")
+	properties, ok := schema["properties"].(map[string]any)
+	if !ok {
+		t.Fatal("agent-start-payload.schema.json declares no properties, so this guard checked nothing")
+	}
+	task, ok := properties["task"].(map[string]any)
+	if !ok {
+		t.Fatal("agent-start-payload.schema.json declares no task property, so this guard checked nothing")
+	}
+	bound, ok := task["maxLength"].(float64)
+	if !ok {
+		t.Fatalf("agent-start-payload.schema.json task declares no maxLength, so the bound the code enforces is undocumented")
+	}
+	if bound < float64(protocol.MaxInitialTaskCeilingBytes) {
+		t.Errorf("agent-start-payload.schema.json task maxLength is %v but MaxInitialTaskCeilingBytes is %d, so the schema is stricter than the code and refuses a task the code accepts",
+			bound, protocol.MaxInitialTaskCeilingBytes)
+	}
+}
