@@ -6,7 +6,7 @@ author: DawsonLin
 license: Apache-2.0
 metadata:
   tags: [agent-cluster, cli, non-interactive, automation, json, scripting]
-  related_skills: [agent-cluster-cli-interactive, agent-cluster-watch-trigger]
+  related_skills: [agent-cluster-cli-interactive, agent-cluster-cli-watch-trigger]
 ---
 
 # Agent Cluster CLI Non-Interactive Mode

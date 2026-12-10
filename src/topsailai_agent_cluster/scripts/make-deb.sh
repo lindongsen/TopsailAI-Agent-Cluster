@@ -16,6 +16,8 @@
 #     bin/agent-cluster-cli        operator CLI (endpoint only)
 #     bin/agent-cluster-node-setup env-file regenerator
 #     lib/cli-env.sh               shared env writer
+#     skills/                      shipped skill documents and their scripts
+#                                  (endpoint only, beside the CLI that reads them)
 #     conf/                        configuration conffiles
 #     certs/                       TLS material
 #     data/                        SQLite state
@@ -385,6 +387,57 @@ function add_link() {
     ln -sfn "${destination}" "${PKG_ROOT}${target}" || die "cannot link ${target}"
 }
 
+# Installs the shipped skill tree beside the CLI.
+#
+# The skills are documents plus the scripts those documents tell an operator to
+# run, so the tree is copied with its own layout and its own modes rather than
+# flattened into one directory. A behaviour script that loses its executable bit
+# still runs through the interpreter, but the executor's shebang is what the
+# trigger wrapper points at, so the mode is part of what the document promises.
+#
+# Only tracked files are copied. The tree carries a .gitignore and, after any
+# local run, __pycache__ directories; shipping either would put a repository
+# artifact and a build by-product into a product payload, and the by-product is
+# also stale the moment the source changes.
+#
+# The tree is installed under the product root rather than under /usr/share so
+# the whole product stays one directory, which is the same reason conf/, certs/
+# and data/ are real directories there.
+function add_skills_tree() {
+    local source_root="${PROJECT_DIR}/skills"
+    [ -d "${source_root}" ] || die "missing skill tree ${source_root}"
+    local target_root="${OPT_DIR}/skills"
+    local listing
+    listing=$(cd "${PROJECT_DIR}" && git ls-files -- skills 2>/dev/null) || listing=""
+    if [ -z "${listing}" ]; then
+        # A build from an exported tree has no index, so the tracked-file filter
+        # is unavailable. The same exclusions are applied by path instead, so the
+        # fallback ships the same set rather than a larger one.
+        listing=$(cd "${source_root}" && find . -type f \
+            ! -path '*/__pycache__/*' ! -path '*/bin/*' ! -name '.gitignore' |
+            sed 's|^\./||' | sort) || listing=""
+    fi
+    local count=0
+    local relative
+    while IFS= read -r relative; do
+        [ -n "${relative}" ] || continue
+        case "${relative}" in
+            skills/.gitignore|*/__pycache__/*|*/bin/*) continue ;;
+        esac
+        relative="${relative#skills/}"
+        local source="${source_root}/${relative}"
+        [ -f "${source}" ] || continue
+        local mode=0644
+        [ -x "${source}" ] && mode=0755
+        add_file "${source}" "${target_root}/${relative}" "${mode}"
+        count=$((count + 1))
+    done <<<"${listing}"
+    # An empty payload would install a directory that promises skills and holds
+    # none, which reads as a working install until an operator opens it.
+    [ "${count}" -gt 0 ] || die "the skill tree shipped no file"
+    echo "  skills  : ${count} files under ${target_root}"
+}
+
 # Adds the /opt layout directories that make one directory show the whole product.
 #
 # The program payload lives under /opt/agent-cluster, and configuration, TLS
@@ -634,6 +687,10 @@ function build_role_package() {
         add_link "${SBIN_DIR}/agent-cluster-cli" "${OPT_DIR}/bin/agent-cluster-cli"
         add_link "${SBIN_DIR}/topsailai_agent_cluster" "agent-cluster-cli"
         add_link "${SBIN_DIR}/topsailai2" "agent-cluster-cli"
+        # The skills document the CLI surface, so they ship with the package that
+        # installs the CLI. A Server-only node has no operator CLI and therefore
+        # no reader for them, which is why this is not part of the shared layout.
+        add_skills_tree
     fi
     add_layout_dirs
     add_copyright

@@ -6,7 +6,7 @@ author: DawsonLin
 license: Apache-2.0
 metadata:
   tags: [agent-cluster, cli, interactive, repl, tui, scope, row-number]
-  related_skills: [agent-cluster-cli-noninteractive, agent-cluster-watch-trigger]
+  related_skills: [agent-cluster-cli-noninteractive, agent-cluster-cli-watch-trigger]
 ---
 
 # Agent Cluster CLI Interactive Mode

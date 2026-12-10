@@ -151,6 +151,7 @@ providers/topsailai/ independent Go module: the production Provider CLI
 providers/mock/      independent Go module: the test-only Provider CLI
 protocol/            language-neutral JSON Schema for the Provider CLI wire protocol
 conf/                shipped configuration templates
+skills/              shipped skill documents and their scripts, installed beside the CLI
 scripts/             launcher, packaging and maintenance scripts
 docker/              Server container image
 tests/               bdd, integration, packaging, harness, live and manual suites
@@ -163,6 +164,13 @@ features/            one-line records of capabilities added autonomously
 `README.md`, `Makefile`, `go.mod` and `src/`. They do not import a cluster package and are not compiled
 into the Endpoint. Build and test either one from its own directory, or through the `make` targets
 above.
+
+`skills/` holds the skill documents that describe the operator CLI surface, plus the scripts those
+documents tell an operator to run. The endpoint package installs the tree at
+`/opt/agent-cluster/skills/`, beside the `agent-cluster-cli` binary, so a node installed from the
+package carries the documents and their executor. The packager copies only tracked files, so a
+`__pycache__` directory left by a local run is never shipped; the Server package ships no skills,
+because a Server-only node installs no operator CLI.
 
 ## Before committing
 

@@ -527,6 +527,86 @@ func TestDebEndpointShipsTheCliAliases(t *testing.T) {
 	}
 }
 
+// TestDebEndpointShipsTheSkillTree proves the endpoint package installs the
+// shipped skills beside the CLI, and that the Server package does not.
+//
+// The skills document the operator CLI surface, so they belong to the package
+// that installs that CLI. A Server-only node has no CLI and no reader for them,
+// and shipping them there would put a document about a command that node cannot
+// run into its payload.
+//
+// The assertions are deliberately about identity rather than about a count. A
+// count would pass while the tree shipped the wrong files, and the two files that
+// must never appear are the ones a naive copy would include: the repository's own
+// .gitignore and a __pycache__ by-product left by a local run. The executable bit
+// is asserted because the watch-trigger document tells an operator to point a
+// wrapper at the executor, and a non-executable executor still runs only through
+// an interpreter the document does not name.
+func TestDebEndpointShipsTheSkillTree(t *testing.T) {
+	packages := buildDebPackages(t)
+	pkg := packages["endpoint"]
+
+	// Every tracked skill file must be present, at the same relative path, with
+	// the mode the source carries.
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatalf("cannot resolve the project root: %v", err)
+	}
+	listing, err := exec.Command("git", "-C", root, "ls-files", "--", "skills").Output()
+	if err != nil {
+		t.Fatalf("cannot list the tracked skill files: %v", err)
+	}
+	tracked := 0
+	for _, line := range strings.Split(string(listing), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line == "skills/.gitignore" {
+			continue
+		}
+		relative := strings.TrimPrefix(line, "skills/")
+		path := debOptDir + "/skills/" + relative
+		entry, ok := pkg.entries[path]
+		if !ok {
+			t.Fatalf("the endpoint package is missing the skill file %s", path)
+		}
+		if entry.target != "" {
+			t.Fatalf("%s must be a real file, not a symlink to %s", path, entry.target)
+		}
+		source := filepath.Join(root, line)
+		info, statErr := os.Stat(source)
+		if statErr != nil {
+			t.Fatalf("cannot stat the source %s: %v", source, statErr)
+		}
+		want := "rw-r--r--"
+		if info.Mode().Perm()&0o111 != 0 {
+			want = "rwxr-xr-x"
+		}
+		if entry.mode != want {
+			t.Fatalf("%s has mode %q, want %q", path, entry.mode, want)
+		}
+		tracked++
+	}
+	if tracked == 0 {
+		t.Fatal("no tracked skill file was found, so this test proved nothing")
+	}
+
+	// A repository artifact and a build by-product must never reach a payload.
+	for path := range pkg.entries {
+		if !strings.HasPrefix(path, debOptDir+"/skills/") {
+			continue
+		}
+		if strings.HasSuffix(path, "/.gitignore") || strings.Contains(path, "__pycache__") {
+			t.Fatalf("the endpoint package ships the non-product path %s", path)
+		}
+	}
+
+	// The Server package installs no operator CLI, so it must ship no skills.
+	for path := range packages["server"].entries {
+		if strings.HasPrefix(path, debOptDir+"/skills") {
+			t.Fatalf("the server package must not ship %s", path)
+		}
+	}
+}
+
 // TestDebPackagedConfigReferencesEveryShippedConffile proves the packaged
 // configuration names every conffile the config package installs.
 //
