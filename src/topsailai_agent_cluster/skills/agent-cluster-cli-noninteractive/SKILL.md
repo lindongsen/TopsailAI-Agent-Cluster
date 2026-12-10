@@ -248,7 +248,7 @@ trailing `--yes` belongs to `apt-get`. Write the confirming `--yes` before `--`,
 | `--endpoint-token <token>` | Token the target Endpoint accepts; requires a single endpoint |
 | `--wait-timeout-ms <n>` | Maximum local wait for command completion |
 | `--max-bytes <n>` | Maximum output snapshot size in bytes (default `65536`) |
-| `--lines <n>` | Output lines for `logs` (default `100`; the standalone surface accepts any non-negative count, and a negative value is rejected) |
+| `--lines <n>` | Output lines for `logs` (default `100`; the standalone surface accepts any non-negative count, and a negative value is rejected; the interactive REPL defaults to `300` and accepts `100`-`1000`) |
 | `--follow`, `-f` | Stream output records until interrupted; `logs` only |
 | `--limit <n>` | Maximum history rows; `0` keeps the provider's own window |
 | `--max-chars <n>`, `-c <n>` | Maximum characters per message; ceiling `100000` |
@@ -256,13 +256,21 @@ trailing `--yes` belongs to `apt-get`. Write the confirming `--yes` before `--`,
 | `--generation <g>` | Target generation, as an alternative to the positional slot |
 | `-s <id>`, `--session <id>` | Provider session identifier for `resume` |
 | `--profile <id>`, `--profile-revision <rev>` | Launch profile for `start` (both required); the id is a cluster resource ID `res_...`, see "Launching an agent non-interactively" |
-| `--folder <path>`, `--task <text>` | Working folder and literal initial task for `start` |
+| `--folder <path>`, `--task <text>` | Working folder (required for `start`) and literal initial task for `start` |
 | `--no-color`, `--no-truncate`, `--no-progress` | Presentation only; never change the data |
 | `--help`, `-h` | Detailed help for the command; same output as `help <command>`; exits `0` |
 | `--version`, `-v` | Print the binary identity; add `--json` for a structured document; exits `0` |
 
 `--` ends option parsing. Before it, `--help` and `-v` are meta-options; after it, everything is
 literal data. `exec` keeps its own `--` because the terminator is part of its syntax.
+
+**`--help` is answered only while at most two positionals have been read**, meaning the command
+word and one target. So `list --help`, `send --help`, `send ep --help` and `info wa-1 --help` all
+print that command's help and exit `0`. A `--help` written after a command's own positionals is
+data, not a request: `send ep res --help` is refused with `option "--help" must be written before
+the command, or after -- if it is payload text`, and `logs ep res --help` is read as a third
+positional and reports the usage line. The alternative would let a payload word silently answer a
+request the caller never made, so write `--` when the payload really begins with a dash.
 
 ## Command Reference
 
@@ -295,7 +303,7 @@ literal data. `exec` keeps its own `--` because the terminator is part of its sy
 | `interrupt` | `interrupt [soft\|hard] <endpoint> <resource> [message] [generation]` — the action word is its own slot; both actions accept a message; the generation travels in `--generation` only | `--yes` |
 | `ctl` (alias `control`) | `ctl <endpoint> <resource> <action> [json] [generation]` | `--yes` |
 | `exec` | `exec <endpoint> <resource> <generation> -- <argv...>` or `exec <endpoint> -- <argv...>`; `--yes` goes **before** `--` | `--yes` |
-| `start` | `start <endpoint> <resource> [text] [generation] --profile <id> --profile-revision <rev>` | `--yes` |
+| `start` | `start <endpoint> <resource> [text] [generation] --profile <id> --profile-revision <rev> --folder <path>` | `--yes` |
 | `resume` | `resume <endpoint> <resource> [generation]` or `resume <endpoint> -s <session-id> [--generation g]` | `--yes` |
 | `stop` | `stop <endpoint> <resource> <generation>` | `--yes` |
 | `clean` | `clean <endpoint> <resource> [generation]` | `--yes` |
@@ -514,6 +522,17 @@ do not assume the CLI's 98304 is the deployment's limit.
 that never happened, so a caller checking only the exit status reads a missing folder as a success.
 Always state `--folder`, and treat `effect unknown` as a failure to investigate rather than a launch.
 
+**The three required options are not validated at the same moment, and only one of them is a usage
+error.** `--profile` and `--profile-revision` are checked twice. The first check sits on the path
+that reads a task from stdin, before the read, so a `start` with no task text and no profile fails
+immediately with `start requires --profile and --profile-revision` and exit `2`. The second check
+lives in `PrepareAction`, which runs `RequireConfirmation` first and only then builds the intent, so
+a `start ... --task "x"` without a profile prints the confirmation line first and refuses the pair
+only once `--yes` is added. `--folder` is different: `ValidateFolder` returns nil for an empty
+value, so the CLI never rejects it, and the Endpoint refuses it with `agent.start folder is
+required` inside a receipt that exits `0`. Read `error_code` and `error_message` for all three, and
+never infer "the options were fine" from the exit status.
+
 **`startup_confirmed: false` is normal.** The receipt says `Launch submitted; startup is not confirmed`. Confirm in two steps:
 
 ```bash
@@ -557,6 +576,14 @@ target-less operation such as `model set` and `project add`.
 Read the `parameters=` fragment before adding `--yes`. It is the canonical payload the command
 will submit, so it is the cheapest way to confirm that the text, action word or argv you meant
 is the one that was parsed. This is how the argument traps below are caught before submission.
+
+Read-only commands never ask: `list`, `refresh`, `endpoints`, `history`, `messages`, `show`,
+`info`, `logs`, `events`, `status <command-id>`, `profile <endpoint>`, `project <endpoint>`,
+`model <endpoint> <session>`, `model registry <endpoint>`, `drive status`, `help`. A bare `model`
+or `project` only prints its usage line, so it proves nothing about the gate. `version` is not a
+command at all; the binary identity is the `--version` option. The gate is unconditional for the
+rest: `PrepareAction` calls `RequireConfirmation` before any capability preflight, and that
+function has no exemption branch, so no mutating command quietly skips the check.
 
 ## Argument Traps
 
@@ -611,8 +638,9 @@ reporting an error.
   provider limitation rather than a syntax error, and use `soft` when a message must reach the agent.
 - **`exec` requires `--`, and `--yes` must come before it.** Without `--` the command reports
   `usage: exec <endpoint-id> <resource-id> <generation> -- <argv...>`. The argv array comes from
-  the shell's own word splitting and is never re-tokenized. The endpoint-only form
-  (`exec <endpoint> -- <argv>`) must not carry a generation.
+  the shell's own word splitting and is never re-tokenized. A caller that builds argv itself, such
+  as a plugin passing a list, supplies one element per program argument and never needs quoting.
+  The endpoint-only form (`exec <endpoint> -- <argv>`) must not carry a generation.
   A `--yes` written after `--` becomes part of the argv, so the command stays unconfirmed and the
   refusal says `the --yes after -- is part of the command argv, so it did not confirm; write --yes
   before --`. That wording is the signal to move the flag, not to add it again. The tail is never
