@@ -124,8 +124,7 @@ a spoken name only. `topsailai2` is a real installed symlink to `agent-cluster-c
 2026-12-01 (`/usr/local/sbin/topsailai2 -> agent-cluster-cli`, resolving to
 `/opt/agent-cluster/bin/agent-cluster-cli`), so it runs and reports the same version. Prefer the
 canonical name `agent-cluster-cli` in scripts, because the symlink is a local convenience that another
-host may not have. The cluster CLI is also reachable as `/usr/local/bin/topsailai_agent_cluster`.
-Resolve the target from the sentence, then run the canonical binary name.
+host may not have. Resolve the target from the sentence, then run the canonical binary name.
 
 The local surface is documented in the `topsailai-agent-worker` skill. Verified traps on this host
 (2026-11-30), all read-only probes:
@@ -822,9 +821,8 @@ token that cannot be signed is reported as a local configuration error before an
   `agent-cluster-cli`, whose default deployment location is
   `/opt/agent-cluster/bin/agent-cluster-cli`. That path is the product root every node and role
   installs under, so it is the path to name in a script, a unit file or a diagnostic. The
-  `topsailai2` symlink in `/usr/local/sbin` resolves to it, and `/usr/local/bin/topsailai_agent_cluster`
-  is a separate convenience link that may point at a development checkout instead, so neither
-  symlink is the deployment location.
+  `topsailai2` symlink in `/usr/local/sbin` resolves to it, but it is a local convenience that
+  another host may not have, so it is not the deployment location.
 - **scripts/**: None. Every command in this skill is invoked directly.
 - **references/**: None. The command grammar, confirmation matrix, JSON shapes and exit codes
   are complete in this document.
