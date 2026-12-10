@@ -232,6 +232,106 @@ func TestStandaloneHelpStatesTheFolderRequirementAndTheSendConfirmation(t *testi
 	}
 }
 
+// TestStandaloneHelpStatesTheYesRequirementForEveryMutatingCommand proves every
+// standalone command that the confirmation gate guards documents --yes.
+//
+// The gate lives in CommandRunner.PrepareAction, so a command reaches it only
+// when its standalone path builds an ActionRequest with Confirmed set from the
+// --yes flag. A help body that omits the flag therefore advertises a command the
+// operator cannot run: the refusal arrives as "confirmation required ... rerun
+// with --yes" for a flag the help never mentioned.
+//
+// Each entry names the exact sentence that carries the requirement, because a
+// bare "--yes" substring is satisfied by prose such as "still needs --yes" in a
+// neighbouring parameter. That weaker assertion was measured to pass with the
+// dedicated --yes line removed, so it certified nothing. The expected text is
+// the claim itself, so a regression reports which command lost which sentence.
+func TestStandaloneHelpStatesTheYesRequirementForEveryMutatingCommand(t *testing.T) {
+	for _, tc := range []struct {
+		target string
+		claim  string
+	}{
+		{"start", "--yes: confirm the start"},
+		{"resume", "--yes: confirm the resume"},
+		{"stop", "--yes: confirm the stop"},
+		{"clean", "--yes: required confirmation for this destructive operation"},
+		{"drive", "requires --yes and a generation"},
+		{"send", "--yes: confirm the send"},
+		{"btw", "--yes: confirm the injection"},
+		{"interrupt", "--yes: confirm the interrupt"},
+		{"ctl", "--yes: confirm the control action"},
+		{"exec", "--yes: confirm the command"},
+		{"project", "--yes: confirm the mutation"},
+		{"model", "requires --yes"},
+	} {
+		var output bytes.Buffer
+		if err := PrintNonInteractiveCommandHelp(&output, tc.target); err != nil {
+			t.Fatalf("standalone %q help: %v", tc.target, err)
+		}
+		if !strings.Contains(output.String(), tc.claim) {
+			t.Fatalf("standalone %q help must state %q: %q", tc.target, tc.claim, output.String())
+		}
+	}
+}
+
+// TestStandaloneHelpDoesNotInheritTheInteractiveConfirmationClaim proves the
+// standalone surface never repeats the REPL's no-confirmation sentence.
+//
+// The REPL submits an explicit text directly, so its catalog entry states that
+// truthfully. The standalone surface confirms every mutating command, so the
+// same sentence is false there. A command whose standalone body inherits the
+// catalog entry therefore advertises the opposite of its own behaviour, which is
+// exactly the defect this test refuses: it names the sentence, so a regression
+// reports the wrong claim instead of a hash mismatch.
+func TestStandaloneHelpDoesNotInheritTheInteractiveConfirmationClaim(t *testing.T) {
+	for _, target := range []string{
+		"start", "resume", "stop", "clean", "drive",
+		"send", "btw", "interrupt", "ctl", "exec", "project", "model",
+	} {
+		var output bytes.Buffer
+		if err := PrintNonInteractiveCommandHelp(&output, target); err != nil {
+			t.Fatalf("standalone %q help: %v", target, err)
+		}
+		for _, claim := range []string{
+			"without a confirmation question",
+			"submits directly",
+			"rejected in interactive mode",
+		} {
+			if strings.Contains(output.String(), claim) {
+				t.Fatalf("standalone %q help must not claim %q: %q", target, claim, output.String())
+			}
+		}
+	}
+}
+
+// TestStandaloneStopHelpStatesItsOwnGrammar proves stop no longer prints the
+// interactive row-number grammar.
+//
+// stop overrode only its syntax, so its standalone body inherited the catalog
+// entry: a bare row number, a current-session default and a rejected --json. The
+// standalone surface has no rendered table and does accept --json, so all three
+// were false. The row-number sentence is asserted absent by its own wording,
+// because a row number is the one argument the standalone form cannot accept.
+func TestStandaloneStopHelpStatesItsOwnGrammar(t *testing.T) {
+	var output bytes.Buffer
+	if err := PrintNonInteractiveCommandHelp(&output, "stop"); err != nil {
+		t.Fatal(err)
+	}
+	rendered := output.String()
+	if strings.Contains(rendered, "bare list row number") {
+		t.Fatalf("standalone stop help must not advertise a row number: %q", rendered)
+	}
+	if strings.Contains(rendered, "rejected in interactive mode") {
+		t.Fatalf("standalone stop help must not reject --json: %q", rendered)
+	}
+	if !strings.Contains(rendered, "--yes: confirm the stop") {
+		t.Fatalf("standalone stop help must state the --yes requirement: %q", rendered)
+	}
+	if !strings.Contains(rendered, "--json: write the structured receipt") {
+		t.Fatalf("standalone stop help must advertise --json: %q", rendered)
+	}
+}
+
 // TestUnitCStartAuthorityStateSnapshotCanBeComparedExactly verifies the exact parser or renderer contract.
 func TestUnitCStartAuthorityStateSnapshotCanBeComparedExactly(t *testing.T) {
 	state := seedUnitCState()
