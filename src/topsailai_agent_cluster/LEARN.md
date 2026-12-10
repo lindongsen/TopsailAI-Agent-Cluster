@@ -2695,3 +2695,53 @@ started, and the accurate code existed one layer away and was discarded at the b
 recorded lesson about a single failure message for a family of errors, applied to the error type
 rather than to the message text: the code was right where it was raised and wrong where it was
 reported.
+
+## A probe that takes a different code path is not evidence about the path in question
+
+Trigger: `help.go:81` stated that an empty `--folder` "arrives as `effect unknown` on a zero exit
+status". A live probe returned `adapter_not_configured` with `effect_certainty: not_applied`, so the
+sentence was reported to the human as false and an edit was planned. The probe was wrong, not the
+sentence. It used a launch profile that resolved to no configured adapter, so it failed during
+capability resolution and never reached the folder check. Re-probing with the real profile
+`res_5e008617bdff66ddb4a97da1741921de` produced exactly what the help claimed: exit `0`,
+`effect unknown`, `error_message: agent.start folder is required`.
+
+Action: before reporting a documented behaviour as false, confirm the probe reached the code path the
+document describes. Read the error the probe produced and locate where it is raised; if it is raised
+earlier than the documented check, the probe proved something about a different path. Then re-probe
+with inputs that satisfy every earlier gate, and state which gate the successful probe passed. Here
+the two paths differ in the result they build: a coded resolution failure returns a populated result
+with `not_applied`, while the folder error is a plain `fmt.Errorf` that
+`projectRefusalResult` (`internal/adapter/genericcli/project_registry.go:179`) turns into an empty
+result, which `executor.go:307-309` fills with `EffectUnknown` and `renderActionResult` renders as
+nil, so the exit status is 0.
+
+Why this prevents recurrence: a probe that fails early returns a plausible, specific error, so it
+looks like a successful measurement of the documented behaviour. The documentation is then "corrected"
+to match a path it never described, which is worse than leaving it alone: the true sentence is
+replaced by a false one, and the next reader has no way to tell. Reading where the probe's error is
+raised is what separates "the document is wrong" from "the probe did not arrive".
+
+## A requirement to add a capability must first be checked against the shipped binary
+
+Trigger: the issue asked for `start` to accept a task from standard input, and the plan assumed the
+capability was missing. Measured against a freshly built binary, all three shapes already worked:
+a sentinel block, a plain stream with no sentinel, and a file redirect. `readMultiLineBlockFrom`
+(`internal/tui/multiline_input.go:196-232`) finishes on `line == MultiLineTerminator || atEnd`, where
+`atEnd` is `errors.Is(result.err, io.EOF)`, so end of input is a first-class terminator rather than a
+hang. The real defect was the opposite of the request: a positional text silently suppressed the
+stdin read, so `printf ... | send ep res <generation>` submitted the generation as the message and
+dropped the whole piped message while printing a plausible confirmation line.
+
+Action: when a request asks for a capability, run the shipped binary on the requested input shapes
+before reading any implementation. Record the exit code and the output for each shape, and only then
+read the source to explain what was measured. If the capability exists, say so and look for the
+adjacent defect the request is actually describing, because a user who asks for a missing feature is
+often reporting a silent failure of the feature that exists. State the refutation as the deliverable
+rather than implementing a duplicate path.
+
+Why this prevents recurrence: an issue is written from a symptom, and a symptom of "my input was not
+used" is indistinguishable from "the input form is unsupported". Implementing the requested form would
+have added a second way to do what already worked, while the silent discard stayed. Measuring first
+converts the request into a fact about the current behaviour, and the fact pointed at a different
+defect: the precedence between an explicit argument and a stream, which is correct but invisible.
