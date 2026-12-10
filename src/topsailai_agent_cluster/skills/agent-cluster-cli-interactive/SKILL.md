@@ -434,8 +434,13 @@ and `lf` disables truncation when a long cell must be read in full.
 
 ## File Structure Description
 
-- **bin/**: None. This skill documents the installed `agent-cluster-cli` binary and ships no
-  executable of its own.
+- **bin/**: None. This skill ships no executable of its own. It documents the installed
+  `agent-cluster-cli`, whose default deployment location is
+  `/opt/agent-cluster/bin/agent-cluster-cli`. That path is the product root every node and role
+  installs under, so it is the path to name in a unit file, a diagnostic or a script that starts the
+  REPL. The `topsailai2` symlink in `/usr/local/sbin` resolves to it, and
+  `/usr/local/bin/topsailai_agent_cluster` is a separate convenience link that may point at a
+  development checkout instead, so neither symlink is the deployment location.
 - **scripts/**: None. Every command is typed at the REPL prompt.
 - **references/**: None. The scope model, command matrix, row-number rules and identifier traps are
   complete in this document.

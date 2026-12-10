@@ -518,11 +518,18 @@ func runWithIO(args []string, input io.Reader, output, errors io.Writer, termina
 	case "drive":
 		return driveWithProgress(ctx, api, output, errors, flags.Args()[1:], *confirmed, *jsonMode, *waitTimeoutMS, *generation)
 	case "send", "btw", "interrupt", "start", "resume", "stop", "clean":
+		// The text slot is the fourth positional, and it may carry the "-"
+		// sentinel instead of literal text. Both hints read it, so a sentinel
+		// invocation is described exactly like the omitted form it replaces.
+		textSlot := ""
+		if flags.NArg() >= 4 {
+			textSlot = flags.Arg(3)
+		}
 		// A bare send, btw or start reads a multi-line block from the
 		// command input. On a terminal nothing else would prompt, so the
 		// operator would face a silent wait; the hint goes to the diagnostics
 		// stream to keep the machine-readable output clean.
-		if hint := multiLineHint(flags.Arg(0), flags.NArg(), *task, terminal); hint != "" {
+		if hint := multiLineHint(flags.Arg(0), flags.NArg(), *task, textSlot, terminal); hint != "" {
 			if _, err := fmt.Fprintln(errors, hint); err != nil {
 				return err
 			}
@@ -530,7 +537,7 @@ func runWithIO(args []string, input io.Reader, output, errors io.Writer, termina
 		// A positional text suppresses the block read, so a pending stdin
 		// stream is discarded without notice. The hint names that discard on
 		// the diagnostics stream, because the precedence itself must not change.
-		if hint := discardedStdinHint(flags.Arg(0), flags.NArg(), *task, stdinCarriesPendingInput(input)); hint != "" {
+		if hint := discardedStdinHint(flags.Arg(0), flags.NArg(), *task, textSlot, stdinCarriesPendingInput(input)); hint != "" {
 			if _, err := fmt.Fprintln(errors, hint); err != nil {
 				return err
 			}
@@ -1743,6 +1750,66 @@ func driveOperation(action string) (string, bool) {
 	return "", false
 }
 
+// stdinSentinel is the conventional spelling for "read this text from standard
+// input". It is a sentinel rather than a flag because the text occupies a
+// positional slot on send and btw, and because start already has --task.
+//
+// The sentinel is resolved before any payload is built, so the existing block
+// readers stay the only code that touches the stream. Omitting the text keeps
+// working and stays the primary form; the sentinel exists because "-" is what an
+// operator already expects from other tools, and a value that looks like a
+// request must not be sent as literal text.
+//
+// A literal "-" is still expressible: omit the text and pipe the line, because
+// the block reader treats every line as content and never as a sentinel.
+const stdinSentinel = "-"
+
+// textFromStdin reports whether an explicit text value asks for standard input.
+func textFromStdin(value string) bool {
+	return value == stdinSentinel
+}
+
+// readTextBlock reads the multi-line text block for one operation from the
+// command input.
+//
+// It is the single place that touches the stream, so the omitted-text form and
+// the "-" sentinel cannot drift apart: both arrive here and both get the same
+// reader, the same bound and the same echo. A second copy of this logic is what
+// would let one spelling gain a bound the other lacks.
+func readTextBlock(operation string, input io.Reader, output, diagnostics io.Writer, color tui.ColorPolicy, jsonMode bool) (string, error) {
+	switch operation {
+	case "send":
+		block, err := tui.ReadMultiLineBlock(input, 0)
+		if err != nil {
+			return "", err
+		}
+		return block.Text, nil
+	case "btw":
+		block, err := tui.ReadContextMultiLineBlock(input, 0)
+		if err != nil {
+			return "", err
+		}
+		return block.Text, nil
+	case "start":
+		// The block is bounded by the contract ceiling for the same reason the
+		// --task form is: the Endpoint owns the configured bound, so the CLI
+		// only refuses a task that could never succeed anywhere. Reading with
+		// the ceiling also keeps the per-line bound equal to it, so a task
+		// written as one long line is not refused by a smaller line bound.
+		block, err := tui.ReadTaskMultiLineBlockWithLimit(input, protocol.MaxInitialTaskCeilingBytes)
+		if err != nil {
+			return "", err
+		}
+		// The accepted task is echoed verbatim with colour, so the operator can
+		// verify exactly what will be sent before the command is admitted.
+		if err := tui.WriteTaskEcho(taskEchoWriter(output, diagnostics, jsonMode), block.Text, color); err != nil {
+			return "", err
+		}
+		return block.Text, nil
+	}
+	return "", nil
+}
+
 // resolveActionPayload converts one positional payload argument into the
 // standard operation payload. Plain text is accepted for every operation that
 // carries user text, so no caller has to write JSON; a JSON object is still
@@ -1936,61 +2003,37 @@ func action(ctx context.Context, api tui.CommandAPI, output io.Writer, input io.
 		}
 		payload = resolved
 	} else {
+		// The text slot is either an explicit value or a request for the block.
+		// "-" is the conventional spelling of "read it from stdin", so it is
+		// resolved here instead of being sent as literal text. Omitting the text
+		// is still the primary form and reaches the same reader, so the two
+		// spellings cannot drift apart.
+		explicitText := ""
 		if len(args) >= 4 {
-			resolved, err := resolveActionPayload(operation, args[3])
+			explicitText = args[3]
+		}
+		switch {
+		case operation == "start" && task != "":
+			// --task states the task, so no block is read and the payload is
+			// built from the flag below.
+		case explicitText != "" && !textFromStdin(explicitText):
+			resolved, err := resolveActionPayload(operation, explicitText)
 			if err != nil {
 				return err
 			}
 			payload = resolved
-		} else if operation == "send" {
-			// A send without a text argument reads a multi-line block from the
-			// command input, so a message never has to be quoted into one line.
-			block, err := tui.ReadMultiLineBlock(input, 0)
-			if err != nil {
-				return err
-			}
-			resolved, err := resolveActionPayload(operation, block.Text)
-			if err != nil {
-				return err
-			}
-			payload = resolved
-		} else if operation == "btw" {
-			// A btw without a text argument reads a multi-line context
-			// block from the command input, so context text never has to be
-			// quoted into one line. The block keeps the message payload bound,
-			// because context injection carries the same text field as send.
-			block, err := tui.ReadContextMultiLineBlock(input, 0)
-			if err != nil {
-				return err
-			}
-			resolved, err := resolveActionPayload(operation, block.Text)
-			if err != nil {
-				return err
-			}
-			payload = resolved
-		} else if operation == "start" && task == "" {
-			// A start without a task reads a multi-line task block, so a task
-			// never has to be quoted into one line. The accepted task is echoed
-			// verbatim with colour, so the operator can verify exactly what will
-			// be sent before the command is admitted. The launch profile is
-			// validated first, because reading a whole task block only to reject
-			// the invocation would waste the operator's input.
-			if profile == "" || profileRevision == "" {
+		default:
+			// The launch profile is validated before the read, because reading a
+			// whole task block only to reject the invocation would waste the
+			// operator's input.
+			if operation == "start" && (profile == "" || profileRevision == "") {
 				return fmt.Errorf("start requires --profile and --profile-revision")
 			}
-			// The block is bounded by the contract ceiling for the same reason the
-			// --task form is: the Endpoint owns the configured bound, so the CLI
-			// only refuses a task that could never succeed anywhere. Reading with
-			// the ceiling also keeps the per-line bound equal to it, so a task
-			// written as one long line is not refused by a smaller line bound.
-			block, err := tui.ReadTaskMultiLineBlockWithLimit(input, protocol.MaxInitialTaskCeilingBytes)
+			text, err := readTextBlock(operation, input, output, diagnostics, color, jsonMode)
 			if err != nil {
 				return err
 			}
-			if err := tui.WriteTaskEcho(taskEchoWriter(output, diagnostics, jsonMode), block.Text, color); err != nil {
-				return err
-			}
-			resolved, err := resolveActionPayload(operation, block.Text)
+			resolved, err := resolveActionPayload(operation, text)
 			if err != nil {
 				return err
 			}
@@ -2001,7 +2044,24 @@ func action(ctx context.Context, api tui.CommandAPI, output io.Writer, input io.
 		}
 	}
 	if operation == "start" && task != "" {
-		resolved, err := tui.TaskPayload(task)
+		// --task - asks for the block exactly as omitting --task does, so the
+		// flag form and the omitted form reach one reader and one bound. The
+		// value is resolved here rather than by clearing the flag earlier,
+		// because the positional-conflict check above must still see that the
+		// task was stated: "--task -" beside a positional task is two ways to
+		// state one value, and that pair stays refused.
+		text := task
+		if textFromStdin(text) {
+			if profile == "" || profileRevision == "" {
+				return fmt.Errorf("start requires --profile and --profile-revision")
+			}
+			read, err := readTextBlock(operation, input, output, diagnostics, color, jsonMode)
+			if err != nil {
+				return err
+			}
+			text = read
+		}
+		resolved, err := tui.TaskPayload(text)
 		if err != nil {
 			return err
 		}
@@ -2146,23 +2206,28 @@ func noColorPresent() bool { _, ok := os.LookupEnv("NO_COLOR"); return ok }
 // multiLineHint reports how to finish a multi-line block, or an empty string
 // when the invocation carries its text explicitly. Only a terminal needs the
 // hint, because a piped stream already ends at the end of input.
-func multiLineHint(operation string, narg int, task string, terminal bool) string {
+//
+// The "-" sentinel reads the block, so it is treated exactly like an omitted
+// text: a hint that appeared only for the omitted form would leave the operator
+// waiting silently on the spelling this change adds.
+func multiLineHint(operation string, narg int, task, text string, terminal bool) string {
 	if !terminal {
 		return ""
 	}
 	switch operation {
 	case "send":
-		if narg == 3 {
+		if narg == 3 || textFromStdin(text) {
 			return tui.MultiLineHint
 		}
 	case "btw":
 		// A positional text supplies the context, so no block is read.
-		if narg == 3 {
+		if narg == 3 || textFromStdin(text) {
 			return tui.MultiLineContextHint
 		}
 	case "start":
 		// A positional task or --task supplies the text, so no block is read.
-		if narg == 3 && task == "" {
+		// Either slot may carry the sentinel, and both then read the block.
+		if (narg == 3 && task == "") || textFromStdin(task) || textFromStdin(text) {
 			return tui.MultiLineTaskHint
 		}
 	}
@@ -2186,7 +2251,11 @@ func multiLineHint(operation string, narg int, task string, terminal bool) strin
 // device and carries nothing, so warning there would put a false diagnostic on
 // every ordinary invocation and train the operator to ignore the line that
 // matters. Only a pipe or a regular file can hold a block that is being dropped.
-func discardedStdinHint(operation string, narg int, task string, pendingInput bool) string {
+//
+// The "-" sentinel is not a discard: it reads the pending stream, so reporting
+// it would tell the operator their block was ignored at the exact moment it was
+// consumed.
+func discardedStdinHint(operation string, narg int, task, text string, pendingInput bool) string {
 	if !pendingInput {
 		return ""
 	}
@@ -2194,15 +2263,16 @@ func discardedStdinHint(operation string, narg int, task string, pendingInput bo
 	case "send", "btw":
 		// The text slot is the first positional after the resource, so a fourth
 		// argument means the text was stated and no block will be read.
-		if narg >= 4 {
+		if narg >= 4 && !textFromStdin(text) {
 			return "stdin carries a block and a positional text was supplied, so the block is ignored; omit the text to read it from stdin"
 		}
 	case "start":
 		// start states its task either positionally or through --task, and both
 		// suppress the block read. The positional form is the ambiguous one,
 		// because the operator may have meant the pipe; --task is an explicit
-		// statement, so it is not reported.
-		if narg >= 4 && task == "" {
+		// statement, so it is not reported. Either slot carrying the sentinel
+		// reads the block, so neither is a discard.
+		if narg >= 4 && task == "" && !textFromStdin(text) {
 			return "stdin carries a block and a positional task was supplied, so the block is ignored; omit the task to read it from stdin"
 		}
 	}

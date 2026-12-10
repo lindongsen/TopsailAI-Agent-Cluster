@@ -403,20 +403,20 @@ agent-cluster-cli start ac.node-1 ignored \
   --yes
 ```
 
-**The task can come from stdin, in three shapes.** All three are verified against the shipped binary.
-The reader finishes on a standalone `EOF` line **or** on end of input, so a sentinel is a convenience
-rather than a requirement. The accepted task is echoed verbatim before submission, so it can be
-checked before anything is launched.
+**The task can come from stdin, in four shapes.** All four are verified against the shipped binary.
+The reader finishes on a standalone `EOF` line **or** on end of input, so a sentinel line is a
+convenience rather than a requirement. The accepted task is echoed verbatim before submission, so it
+can be checked before anything is launched.
 
 ```bash
-# 1. Sentinel block: a standalone EOF line ends the task.
+# 1. Omitted task: the reader runs because no task was stated.
 printf 'line one\nline two\nEOF\n' | agent-cluster-cli start ac.node-1 ignored \
   --profile res_0123456789abcdef0123456789abcdef \
   --profile-revision topsailai-launch-v1 \
   --folder /path/to/project \
   --yes
 
-# 2. Plain stream with no sentinel: end of input ends the task.
+# 2. Omitted task, plain stream: end of input ends the task.
 printf 'line one\nline two\n' | agent-cluster-cli start ac.node-1 ignored \
   --profile res_0123456789abcdef0123456789abcdef \
   --profile-revision topsailai-launch-v1 \
@@ -429,7 +429,39 @@ agent-cluster-cli start ac.node-1 ignored \
   --profile-revision topsailai-launch-v1 \
   --folder /path/to/project \
   --yes < brief.txt
+
+# 4. Dash sentinel: "-" states "read the task from stdin" explicitly.
+printf 'line one\nline two\n' | agent-cluster-cli start ac.node-1 ignored \
+  --profile res_0123456789abcdef0123456789abcdef \
+  --profile-revision topsailai-launch-v1 \
+  --folder /path/to/project \
+  --task - \
+  --yes
 ```
+
+**`-` is the conventional stdin sentinel, and it is a statement of intent rather than a requirement.**
+`--task -` and a positional `-` both read the block, so a script can say where the text comes from
+instead of relying on an absent argument. The same sentinel works on `send` and `btw`, where the text
+occupies a positional slot with no flag form:
+
+```bash
+printf 'the message\n' | agent-cluster-cli send ac.node-1 res_0123456789abcdef0123456789abcdef - --yes
+printf 'side context\n' | agent-cluster-cli btw ac.node-1 res_0123456789abcdef0123456789abcdef - --yes
+```
+
+**A literal `-` is still sendable, through the omitted form.** The block reader treats every line as
+content, so a piped `-` is the message itself:
+
+```bash
+printf -- '-\n' | agent-cluster-cli send ac.node-1 res_0123456789abcdef0123456789abcdef --yes
+```
+
+**The sentinel is not reported as a discarded block.** A `-` states that stdin is the source, so the
+"stdin carries a block and an explicit text was supplied" hint is suppressed for it. That hint still
+fires for real literal text, because there the pipe really is being ignored.
+
+**`--task -` beside a positional task is still refused**, because two statements of the task conflict
+regardless of what one of them contains.
 
 The REPL wizard reaches the same multi-line reader when `start.task>` is answered with an empty line,
 so neither surface is limited to one line.
@@ -437,7 +469,8 @@ so neither surface is limited to one line.
 **An explicit task wins over stdin, and the pipe is then discarded.** A positional task and
 `--task "text"` both suppress the stdin read entirely, so `printf ... | start ... --task "x"` submits
 `x` and never reads the pipe. Precedence itself is unchanged: an explicit argument is the more
-specific statement of intent.
+specific statement of intent. The one exception is the `-` sentinel, which is not text at all: it
+names stdin as the source, so it reads the block instead of suppressing it.
 
 The discard is reported for the **positional** form only, because that is the ambiguous one: the
 operator may have meant the pipe. `--task` is an explicit statement of intent, so it is silent. The
@@ -785,8 +818,13 @@ token that cannot be signed is reported as a local configuration error before an
 
 ## File Structure Description
 
-- **bin/**: None. This skill documents an existing installed binary,
-  `agent-cluster-cli`, and ships no executable of its own.
+- **bin/**: None. This skill ships no executable of its own. It documents the installed
+  `agent-cluster-cli`, whose default deployment location is
+  `/opt/agent-cluster/bin/agent-cluster-cli`. That path is the product root every node and role
+  installs under, so it is the path to name in a script, a unit file or a diagnostic. The
+  `topsailai2` symlink in `/usr/local/sbin` resolves to it, and `/usr/local/bin/topsailai_agent_cluster`
+  is a separate convenience link that may point at a development checkout instead, so neither
+  symlink is the deployment location.
 - **scripts/**: None. Every command in this skill is invoked directly.
 - **references/**: None. The command grammar, confirmation matrix, JSON shapes and exit codes
   are complete in this document.
