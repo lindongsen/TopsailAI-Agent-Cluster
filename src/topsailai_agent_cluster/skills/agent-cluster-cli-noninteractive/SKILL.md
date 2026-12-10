@@ -109,6 +109,34 @@ data, which a stopped session still has and which is keyed by the provider's own
 `messages` prints oldest first, so the newest turn is the **last** element. Reading `.messages[0]`
 answers "how did this start", not "what just happened".
 
+### The Rendered Table Is For Reading, Not For Addressing
+
+The rendered `list` table prints a `NO` column (`1`, `2`, `3`, ...) and truncates every long path to
+`...`. Both are presentation, and both mislead a caller who treats them as data. Measured 2026-12-10
+on `1.7.0+25+g185b1e0`.
+
+**The `NO` column is not an address.** A row number exists only after an interactive render, so the
+standalone surface refuses it: `logs ac.topsail 3` is not a session, and `logs`' own help states that
+"a row number is not accepted, because a row number only exists after an interactive render". The
+table hands you a number that no standalone command will accept. Address a session by its
+`SESSION_ID` column (`wa-...`) or by the `res_...` from `--json`; never by the row number.
+
+**A truncated path cannot be resolved by eye.** The `PROJECT_WORKSPACE` column keeps only the last
+20 columns of an over-wide path, so `/srv/work/topsailai-weixin/workspace` and
+`/data/work/topsailai-weixin/workspace` both render as `...lai-weixin/workspace` — two different
+checkouts. The rendered form gives no way to tell them apart, and guessing wrong means editing or
+committing in the wrong repository. Read the full path from
+`--json` (`provider_project_workspace`) whenever the path is going to be used rather than merely
+recognised:
+
+```bash
+agent-cluster-cli --json list 2>/dev/null \
+  | jq -r '.[] | [.provider_session_id,.provider_project_workspace] | @tsv'
+```
+
+The same truncation applies to `history` (`PROJECT_WORKSPACE`) and `project` (`PATH`), so the rule is
+general: **a rendered table is for a human to scan; a script and a decision read `--json`.**
+
 ## Choosing The Entry Point: Local Runtime Or Cluster
 
 Two command surfaces can reach an agent, and the choice depends on where the agent runs, not on
@@ -236,10 +264,33 @@ that separator, and `exec ep -- apt-get install --yes pkg` is a legitimate invoc
 trailing `--yes` belongs to `apt-get`. Write the confirming `--yes` before `--`, as in
 `exec <endpoint> --yes -- <argv...>`.
 
+**`--endpoint` is a filter, and it never fills a positional slot.** Measured 2026-12-10 on
+`1.7.0+25+g185b1e0`. `btw`, `logs`, `messages`, `send`, `start` and every other command that names
+an endpoint take it as their **first positional**, so `--endpoint` is a filter only on the commands
+that list endpoints rather than address one.
+Writing it in front of a command that already needs the endpoint does not fail as an unknown flag:
+the flag is accepted, the positional count is then one short, and the command reports its own usage
+line instead.
+
+```text
+# Wrong: the flag is swallowed, then the positional count fails
+agent-cluster-cli --endpoint ac.topsail logs res_abc -n 3
+# -> usage: logs <endpoint-id> <session-id>   (exit 2)
+
+# Right: the endpoint is the first positional
+agent-cluster-cli logs ac.topsail res_abc -n 3
+```
+
+The failure is misleading because the message names the syntax, not the swallowed flag, so it reads
+as "I typed the command wrong" when the real cause is "the endpoint I supplied was ignored". The
+`[--endpoint <id>]` in the `help` overview is a global-option listing, not a promise that every
+command accepts it in place of its positional. Only `list`, `refresh` and `endpoints` use it as a
+filter; `refresh` and `endpoints` also take the endpoint positionally, so either form works there.
+
 | Option | Meaning |
 |---|---|
 | `--json` | Write the structured document instead of the rendered form |
-| `--endpoint <id>` | Filter by endpoint ID; also required by `--endpoint-token` |
+| `--endpoint <id>` | Filter by endpoint ID; **`list`/`refresh`/`endpoints` only** — it never fills another command's positional endpoint slot; also required by `--endpoint-token` |
 | `--yes` | Confirm a mutating action |
 | `--server-url <url>` | Server API URL (default `http://127.0.0.1:8080`) |
 | `--token <token>` | Server credential; `hmac` mode needs `key_id.secret` form |
@@ -791,6 +842,17 @@ token that cannot be signed is reported as a local configuration error before an
   collection.
 - **Expecting `list` to show every endpoint.** Offline endpoints are omitted by default and
   reported as a hidden count on stdout; `--all` includes them.
+- **Writing `--endpoint` in front of a command that takes the endpoint positionally.** The flag is
+  accepted and then ignored, so the positional count is one short and the command prints its own
+  usage line — which reads as a syntax mistake rather than a swallowed flag. `--endpoint` filters
+  `list`/`refresh`/`endpoints` only; every other command takes the endpoint as its first positional.
+- **Addressing a session by the rendered `NO` column.** That number exists only in an interactive
+  render, so no standalone command accepts it. Use `SESSION_ID` (`wa-...`) or the `res_...` from
+  `--json`.
+- **Reading a path out of a rendered table.** Long paths keep only their last 20 columns, so
+  `/srv/work/topsailai-weixin/workspace` and `/data/work/topsailai-weixin/workspace` both render as
+  `...lai-weixin/workspace`. Read `provider_project_workspace` from `--json` before using a path for
+  anything.
 - **Using a cluster resource ID where a provider session ID is required.** `messages` accepts
   only the provider session ID, because a stopped session has no cluster resource ID.
 - **Using a provider session ID where a cluster resource ID is required.** `logs` accepts only the
