@@ -277,6 +277,7 @@ literal data. `exec` keeps its own `--` because the terminator is part of its sy
 | `show` | `show <endpoint-or-session>` | Endpoint or session detail; returns `{capabilities, command_history, endpoint, inventory, session}` |
 | `info` | `info <session-id>` | Session detail including the provider's own `provider_metadata` and `provider_runtime` documents |
 | `logs` | `logs <endpoint> <session> [-n N\|--lines N] [-f\|--follow]` | Bounded output snapshot, or a live tail with `--follow`; `-n` and `--lines` are one bound |
+| `events` | `events <endpoint> <session> [--max-events N] [-f\|--follow] [--all] [--event-types P] [--exclude-event-types P] [--max-bytes N]` | Streams provider events. **No replay**: a bounded read reports what happens next, and an empty result means nothing happened while watching, never that nothing ever happened. `--max-events` and `--follow` are mutually exclusive. `--all` shows the tool-call payload events the default view hides; `--event-types` **replaces** the default view while `--exclude-event-types` **composes** with it. A dropped link resumes from the current moment, so events produced while the link was down are lost. `--json` writes one JSON object per line with the reduced-view fact as a field |
 | `history` | `history <endpoint-id-or-hostname> [--limit N]` | Live provider session history, never a persisted projection |
 | `messages` | `messages <endpoint> <session-id> [-c N] [-t N]` | Persisted conversation; a stopped session can still be read. The session must be a provider session ID, not a cluster resource ID |
 | `project` | `project <endpoint>` | Managed projects as standard Project resources; a live provider read |
@@ -402,17 +403,84 @@ agent-cluster-cli start ac.node-1 ignored \
   --yes
 ```
 
-**Working command, multi-line task via stdin.** This is the form to prefer: the non-interactive form reads a multi-line task and terminates on a standalone `EOF` line or Ctrl+D. The accepted task is echoed verbatim before submission, so it can be checked. The REPL wizard reaches the same multi-line reader when `start.task>` is answered with an empty line, so neither surface is limited to one line.
+**The task can come from stdin, in three shapes.** All three are verified against the shipped binary.
+The reader finishes on a standalone `EOF` line **or** on end of input, so a sentinel is a convenience
+rather than a requirement. The accepted task is echoed verbatim before submission, so it can be
+checked before anything is launched.
 
 ```bash
-printf 'line one\nline two\nline three\nEOF\n' | agent-cluster-cli start ac.node-1 ignored \
+# 1. Sentinel block: a standalone EOF line ends the task.
+printf 'line one\nline two\nEOF\n' | agent-cluster-cli start ac.node-1 ignored \
   --profile res_0123456789abcdef0123456789abcdef \
   --profile-revision topsailai-launch-v1 \
   --folder /path/to/project \
   --yes
+
+# 2. Plain stream with no sentinel: end of input ends the task.
+printf 'line one\nline two\n' | agent-cluster-cli start ac.node-1 ignored \
+  --profile res_0123456789abcdef0123456789abcdef \
+  --profile-revision topsailai-launch-v1 \
+  --folder /path/to/project \
+  --yes
+
+# 3. File redirect: the file's end is the task's end.
+agent-cluster-cli start ac.node-1 ignored \
+  --profile res_0123456789abcdef0123456789abcdef \
+  --profile-revision topsailai-launch-v1 \
+  --folder /path/to/project \
+  --yes < brief.txt
 ```
 
-An empty multi-line task is rejected rather than submitting nothing.
+The REPL wizard reaches the same multi-line reader when `start.task>` is answered with an empty line,
+so neither surface is limited to one line.
+
+**An explicit task wins over stdin, and the pipe is then discarded.** A positional task and
+`--task "text"` both suppress the stdin read entirely, so `printf ... | start ... --task "x"` submits
+`x` and never reads the pipe. Precedence itself is unchanged: an explicit argument is the more
+specific statement of intent.
+
+The discard is reported for the **positional** form only, because that is the ambiguous one: the
+operator may have meant the pipe. `--task` is an explicit statement of intent, so it is silent. The
+diagnostic goes to stderr and never to stdout, so `--json` output stays parseable:
+
+```text
+stdin carries a block and a positional task was supplied, so the block is ignored; omit the task to read it from stdin
+```
+
+The same rule applies to `send` and `btw`, whose positional text suppresses the block read in exactly
+the same way. Those three commands — `start`, `send` and `btw` — are the only ones that read a block
+from stdin; `interrupt` and every other command take their payload from arguments only, so a pipe
+given to them is never read and never reported. The dangerous shape is the generation slot:
+`printf ... | send ep res <generation>` submits the generation as the message text and drops the whole
+piped message, then prints a plausible confirmation line.
+
+**The bounds, and how each one reports.** A task is bounded in total, and the refusal names the limit
+rather than truncating:
+
+| Input | Result |
+|---|---|
+| empty stdin, no task argument | `payload must not be empty`, exit `2` |
+| total above 96 KiB (98304 bytes) | `task exceeds the maximum length of 98304 bytes`, exit `2` |
+| exactly 98304 bytes, one line or many | accepted |
+| quotes, backslash, `$`, backtick, tab, CJK | preserved verbatim, no shell re-interpretation |
+
+The bound is a byte count, not a line count, so many short lines reach it just as one long line does.
+There is no separate per-line bound for a task: the per-line limit is derived from the body bound, so
+a single long line is refused by the body bound and never by a smaller line limit. A task that must
+exceed 96 KiB is not expressible through this surface; split the work into several launches rather
+than relying on truncation, because no truncation happens.
+
+The 96 KiB figure is the contract ceiling, and the CLI reader always uses it, because the CLI has no
+task-bound setting of its own. A deployment can configure a smaller bound on the Endpoint with
+`AGENT_CLUSTER_ENDPOINT_TASK_MAX_BYTES` (or `--task-max-bytes`), and that smaller bound is enforced
+later, by the Endpoint, so a task between the two values is read by the CLI and then refused by the
+Endpoint with its own message. Treat the number in whichever message you receive as authoritative, and
+do not assume the CLI's 98304 is the deployment's limit.
+
+**`--folder` is required, and omitting it fails quietly.** The cluster refuses an empty folder with
+`agent.start folder is required`, but the shipped binary exits **0** with `effect unknown` for a launch
+that never happened, so a caller checking only the exit status reads a missing folder as a success.
+Always state `--folder`, and treat `effect unknown` as a failure to investigate rather than a launch.
 
 **`startup_confirmed: false` is normal.** The receipt says `Launch submitted; startup is not confirmed`. Confirm in two steps:
 

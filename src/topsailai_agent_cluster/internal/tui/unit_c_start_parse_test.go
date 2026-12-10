@@ -183,7 +183,7 @@ func TestUnitCStartStandaloneHelpMatchesCurrentPreCContract(t *testing.T) {
 	}{
 		{"", "2fffe06952587e7c0d5f068f24a6369adcafef4b3600eb3600ecb76ecda84f58", 9322},
 		{"list", "9d399fc4955eae152b11e2a24c29ff3a7a2706f8eccfeb06afc15571f96422ba", 4136},
-		{"start", "5aba2e77635b157cc4939ef316dc658779dae2fb3481b5251ee5ff0440b4401b", 1977},
+		{"start", "f603121b8db5c52797e9455e2b0ea79fa5d23ac0ae7eb4b1b3f8fdbd3faed69e", 2126},
 		{"btw", "dc23dccbdc22f96c8152eaf6bc96f905ecbfb201a7943cde38629b4c24ac89ed", 1181},
 		{"control", "687f9ba133d29a477be40b43b8a73628df8ed59cd6f85869e2d9091f24f516b7", 1119},
 	} {
@@ -197,7 +197,41 @@ func TestUnitCStartStandaloneHelpMatchesCurrentPreCContract(t *testing.T) {
 	}
 }
 
-// TestUnitCStartAuthorityStateSnapshotCanBeComparedExactly invokes the real rejecting dispatcher.
+// TestStandaloneHelpStatesTheFolderRequirementAndTheSendConfirmation proves the
+// two corrected sentences are present as text, not only as a digest.
+//
+// A digest pin cannot say what changed: it fails with two opaque hex strings, so
+// a reverted sentence and an unrelated edit look identical. These assertions name
+// the fact each sentence carries, so a regression reports the wrong claim instead
+// of a hash mismatch.
+func TestStandaloneHelpStatesTheFolderRequirementAndTheSendConfirmation(t *testing.T) {
+	var start bytes.Buffer
+	if err := PrintNonInteractiveCommandHelp(&start, "start"); err != nil {
+		t.Fatal(err)
+	}
+	// --folder is required by the provider, and the refusal arrives on a zero
+	// exit status, so the help must not call it optional.
+	if !strings.Contains(start.String(), "it is required, because the provider refuses an empty folder") {
+		t.Fatalf("start help must state the folder requirement: %q", start.String())
+	}
+	if strings.Contains(start.String(), "--folder: optional working folder") {
+		t.Fatalf("start help must not call --folder optional: %q", start.String())
+	}
+
+	var send bytes.Buffer
+	if err := PrintNonInteractiveCommandHelp(&send, "send"); err != nil {
+		t.Fatal(err)
+	}
+	// The standalone surface confirms every mutating command, so the interactive
+	// sentence "without a confirmation question" is false here.
+	if !strings.Contains(send.String(), "still needs --yes") {
+		t.Fatalf("send help must state the --yes requirement: %q", send.String())
+	}
+	if strings.Contains(send.String(), "without a confirmation question") {
+		t.Fatalf("send help must not claim no confirmation is needed: %q", send.String())
+	}
+}
+
 // TestUnitCStartAuthorityStateSnapshotCanBeComparedExactly verifies the exact parser or renderer contract.
 func TestUnitCStartAuthorityStateSnapshotCanBeComparedExactly(t *testing.T) {
 	state := seedUnitCState()

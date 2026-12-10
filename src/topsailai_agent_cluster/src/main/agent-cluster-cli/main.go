@@ -527,6 +527,14 @@ func runWithIO(args []string, input io.Reader, output, errors io.Writer, termina
 				return err
 			}
 		}
+		// A positional text suppresses the block read, so a pending stdin
+		// stream is discarded without notice. The hint names that discard on
+		// the diagnostics stream, because the precedence itself must not change.
+		if hint := discardedStdinHint(flags.Arg(0), flags.NArg(), *task, stdinCarriesPendingInput(input)); hint != "" {
+			if _, err := fmt.Fprintln(errors, hint); err != nil {
+				return err
+			}
+		}
 		// Colour follows the output boundary, so a redirected stdout stays plain
 		// even when stdin is an interactive terminal.
 		color := tui.OutputColorPolicy(output)
@@ -2159,6 +2167,67 @@ func multiLineHint(operation string, narg int, task string, terminal bool) strin
 		}
 	}
 	return ""
+}
+
+// discardedStdinHint reports that a positional text was supplied while a real
+// stdin stream is pending, so that stream is silently never read.
+//
+// The read is skipped by design: a positional text and a stdin block are two
+// ways to state one value, and the positional wins. That precedence is correct
+// but invisible, and the failure it produces is the worst kind. "printf ... |
+// send ep res <generation>" submits the generation as the message text and
+// drops the whole piped message, then prints a plausible confirmation line, so
+// the operator believes the message was delivered. The hint names the discard
+// instead of changing the precedence, because a caller that states its text
+// explicitly must keep working.
+//
+// The condition is "a stream is pending", not "stdin is not a terminal". A
+// scripted call normally runs with stdin on /dev/null, which is a character
+// device and carries nothing, so warning there would put a false diagnostic on
+// every ordinary invocation and train the operator to ignore the line that
+// matters. Only a pipe or a regular file can hold a block that is being dropped.
+func discardedStdinHint(operation string, narg int, task string, pendingInput bool) string {
+	if !pendingInput {
+		return ""
+	}
+	switch operation {
+	case "send", "btw":
+		// The text slot is the first positional after the resource, so a fourth
+		// argument means the text was stated and no block will be read.
+		if narg >= 4 {
+			return "stdin carries a block and a positional text was supplied, so the block is ignored; omit the text to read it from stdin"
+		}
+	case "start":
+		// start states its task either positionally or through --task, and both
+		// suppress the block read. The positional form is the ambiguous one,
+		// because the operator may have meant the pipe; --task is an explicit
+		// statement, so it is not reported.
+		if narg >= 4 && task == "" {
+			return "stdin carries a block and a positional task was supplied, so the block is ignored; omit the task to read it from stdin"
+		}
+	}
+	return ""
+}
+
+// stdinCarriesPendingInput reports whether the command input is a stream that
+// could hold a block, which means a pipe or a regular file.
+//
+// A character device is excluded on purpose: a terminal is handled by the
+// terminal check, and /dev/null is what a scripted caller inherits, so treating
+// it as pending input would report a discard that cannot happen. A reader that
+// is not an *os.File is a test double or an in-memory source, so it is treated
+// as pending, because a caller that injected a reader is exercising the read.
+func stdinCarriesPendingInput(input io.Reader) bool {
+	file, ok := input.(*os.File)
+	if !ok {
+		return true
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return false
+	}
+	mode := info.Mode()
+	return mode.IsRegular() || mode&os.ModeNamedPipe != 0
 }
 
 // taskEchoWriter selects the stream that carries the verbatim task echo. Under

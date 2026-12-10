@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -262,6 +263,115 @@ func TestMultiLineHint(t *testing.T) {
 				t.Fatalf("hint=%q want=%q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestDiscardedStdinHint covers the matrix that decides when a piped block is
+// reported as discarded. The hint exists because the precedence is invisible:
+// a positional text wins over stdin, so "printf ... | send ep res <generation>"
+// submits the generation as the message and drops the piped message while
+// printing a plausible confirmation line.
+//
+// The fourth argument is "stdin carries pending input", not "stdin is not a
+// terminal". The distinction is the whole point of the helper: a scripted call
+// inherits /dev/null, which is not a terminal and holds nothing, so a
+// terminal-based condition would warn on every ordinary invocation.
+func TestDiscardedStdinHint(t *testing.T) {
+	cases := []struct {
+		name    string
+		op      string
+		narg    int
+		task    string
+		pending bool
+		want    bool
+	}{
+		{name: "send with positional text and a pipe", op: "send", narg: 4, pending: true, want: true},
+		{name: "send with positional text and a generation", op: "send", narg: 5, pending: true, want: true},
+		{name: "btw with positional text and a pipe", op: "btw", narg: 4, pending: true, want: true},
+		{name: "start with positional task and a pipe", op: "start", narg: 4, pending: true, want: true},
+		// A bare send reads the pipe, so nothing is discarded.
+		{name: "send bare reads the pipe", op: "send", narg: 3, pending: true},
+		{name: "btw bare reads the pipe", op: "btw", narg: 3, pending: true},
+		{name: "start bare reads the pipe", op: "start", narg: 3, pending: true},
+		// --task is an explicit statement of the task, so the pipe is not
+		// reported: the operator already said what to send.
+		{name: "start with task flag", op: "start", narg: 3, task: "do work", pending: true},
+		// No pending stream, so there is nothing to discard and the hint would
+		// be a false diagnostic.
+		{name: "send with positional text and no stream", op: "send", narg: 4},
+		{name: "start with positional task and no stream", op: "start", narg: 4},
+		// Operations that never read a block are unaffected.
+		{name: "stop", op: "stop", narg: 4, pending: true},
+		{name: "resume", op: "resume", narg: 4, pending: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := discardedStdinHint(tc.op, tc.narg, tc.task, tc.pending)
+			if tc.want && got == "" {
+				t.Fatal("expected a discard hint")
+			}
+			if !tc.want && got != "" {
+				t.Fatalf("hint=%q want empty", got)
+			}
+		})
+	}
+}
+
+// TestStdinCarriesPendingInput pins the condition that decides whether a
+// discard can happen at all. /dev/null is the case that matters: it is not a
+// terminal, so a terminal-based condition reported a discard on every scripted
+// invocation, and the false diagnostic trained the operator to ignore the line
+// that does matter.
+func TestStdinCarriesPendingInput(t *testing.T) {
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatalf("open %s: %v", os.DevNull, err)
+	}
+	defer devNull.Close()
+	if stdinCarriesPendingInput(devNull) {
+		t.Fatal("/dev/null holds no block, so it must not be reported as pending input")
+	}
+
+	regular, err := os.CreateTemp(t.TempDir(), "pending")
+	if err != nil {
+		t.Fatalf("create temp file: %v", err)
+	}
+	defer regular.Close()
+	if !stdinCarriesPendingInput(regular) {
+		t.Fatal("a regular file can hold a block, so it must be reported as pending input")
+	}
+
+	// A reader that is not an *os.File is an injected source, so a caller is
+	// exercising the read and the hint must stay reachable.
+	if !stdinCarriesPendingInput(strings.NewReader("PIPED\n")) {
+		t.Fatal("an injected reader must be treated as pending input")
+	}
+}
+
+// TestStandaloneSendWithPositionalTextWarnsAboutThePipe proves the hint reaches
+// the diagnostics stream on the real dispatch path, not only through the helper.
+// The endpoint is unreachable, so the command fails after the hint is written,
+// which is the same order the operator sees.
+func TestStandaloneSendWithPositionalTextWarnsAboutThePipe(t *testing.T) {
+	var output, diagnostics strings.Builder
+	_ = runWithIO([]string{"--server-url", "http://127.0.0.1:1", "--yes", "send", "ep", "res", "POSITIONAL"}, strings.NewReader("PIPED\n"), &output, &diagnostics, false, nil)
+	if !strings.Contains(diagnostics.String(), "the block is ignored") {
+		t.Fatalf("diagnostics=%q", diagnostics.String())
+	}
+	// The warning must never reach stdout, because --json output has to stay
+	// machine-readable.
+	if strings.Contains(output.String(), "the block is ignored") {
+		t.Fatalf("output=%q", output.String())
+	}
+}
+
+// TestStandaloneSendWithoutTextDoesNotWarn proves the warning is limited to the
+// invocation that actually discards the pipe.
+func TestStandaloneSendWithoutTextDoesNotWarn(t *testing.T) {
+	var output, diagnostics strings.Builder
+	_ = runWithIO([]string{"--server-url", "http://127.0.0.1:1", "--yes", "send", "ep", "res"}, strings.NewReader("PIPED\n"), &output, &diagnostics, false, nil)
+	if strings.Contains(diagnostics.String(), "the block is ignored") {
+		t.Fatalf("diagnostics=%q", diagnostics.String())
 	}
 }
 
