@@ -264,9 +264,13 @@ trailing `--yes` belongs to `apt-get`. Write the confirming `--yes` before `--`,
 `--` ends option parsing. Before it, `--help` and `-v` are meta-options; after it, everything is
 literal data. `exec` keeps its own `--` because the terminator is part of its syntax.
 
-**`--help` is answered only while at most two positionals have been read**, meaning the command
-word and one target. So `list --help`, `send --help`, `send ep --help` and `info wa-1 --help` all
-print that command's help and exit `0`. A `--help` written after a command's own positionals is
+**`--help` is answered only while at most two positionals have been read.** The scan stops at the
+third positional, so `list --help`, `send --help`, `send ep --help` and `info wa-1 --help` all print
+help and exit `0`. The target is the **first** positional only, so a two-word command answers with
+its parent's help: `drive status --help`, `model registry --help` and `project add --help` print the
+`drive`, `model` and `project` help respectively. That parent help is sufficient, because its syntax
+line already spells the subcommands, and `help` itself takes one word only, so `help drive status`
+is refused with `usage: help [command]`. A `--help` written after a command's own positionals is
 data, not a request: `send ep res --help` is refused with `option "--help" must be written before
 the command, or after -- if it is payload text`, and `logs ep res --help` is read as a third
 positional and reports the usage line. The alternative would let a payload word silently answer a
@@ -352,7 +356,7 @@ on 2026-12-08 against a live endpoint, every alternative failed:
 | `endpoints --json` | 7 keys only (`endpoint_id`, `instance_id`, `display_name`, `hostname`, `connection_state`, `observed_at_ms`, `capability_revision`) |
 | `info <session> --json` | no `launch_profile_id` field, although the binary carries that JSON tag |
 | `model registry <endpoint>` | lists models, not launch profiles |
-| `start` without `--profile` | `start requires --profile and --profile-revision`; it does not offer a choice |
+| `start` without `--profile` | `start requires --profile and --profile-revision`; it does not offer a choice. That refusal is immediate only when no task text is supplied; with `--task` the confirmation line comes first, see "The three required options are not validated at the same moment" |
 
 **The REPL wizard does not show a profile either.** Driven through a real pty, its prompts are
 `start.endpoint>` then `start.folder>` then `start.task>`; `start.task>` is the only `start.*` prompt
