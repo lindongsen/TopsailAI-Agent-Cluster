@@ -1358,6 +1358,13 @@ func modelSelectWithProgress(ctx context.Context, api tui.CommandAPI, output, di
 	// provider identity travels with the catalog query because the provider would
 	// otherwise reverse-resolve the opaque mapping key by scanning every workspace
 	// row, which is the cost this field exists to remove.
+	//
+	// The query and the submitted intent address the cluster resource ID the lookup
+	// resolved, not the operator's token. A provider session ID is a documented way
+	// to name the session, but the Endpoint resolves a target through the durable
+	// mapping, so forwarding the token as the routing identity made a documented
+	// identifier fail as a provider error. A token that resolved to nothing is
+	// forwarded unchanged, so the Endpoint still reports the real reason.
 	identity := tui.SessionReadIdentity(ctx, api, endpoint.EndpointID, sessionID)
 	if generationFlag == "" {
 		generationFlag = identity.Generation
@@ -1366,7 +1373,7 @@ func modelSelectWithProgress(ctx context.Context, api tui.CommandAPI, output, di
 		}
 	}
 	query := protocol.ModelCatalogQuery{
-		Target: protocol.CommandTarget{Kind: protocol.ResourceSession, ResourceID: sessionID, ProviderGeneration: generationFlag, ProviderTarget: identity.ProviderTarget},
+		Target: protocol.CommandTarget{Kind: protocol.ResourceSession, ResourceID: identity.ResourceID, ProviderGeneration: generationFlag, ProviderTarget: identity.ProviderTarget},
 	}
 	catalog, err := querier.GetModelCatalog(ctx, endpoint.EndpointID, query)
 	if err != nil {
@@ -1375,7 +1382,7 @@ func modelSelectWithProgress(ctx context.Context, api tui.CommandAPI, output, di
 	if catalog.ErrorCode != "" {
 		return tui.ModelCatalogError(identity.Label, catalog.ErrorCode)
 	}
-	view := tui.NewModelCatalogView(endpoint.EndpointID, sessionID, catalog)
+	view := tui.NewModelCatalogView(endpoint.EndpointID, identity.ResourceID, catalog)
 	row, err := tui.ResolveModelProfileSelector(view, profile, identity.Label)
 	if err != nil {
 		return err
@@ -1391,7 +1398,7 @@ func modelSelectWithProgress(ctx context.Context, api tui.CommandAPI, output, di
 	if err != nil {
 		return err
 	}
-	request := tui.ActionRequest{Operation: protocol.OperationAgentModelSelect, OperationLabel: "model select", EndpointID: endpoint.EndpointID, ResourceID: sessionID, ProviderGeneration: generationFlag, Payload: payload, Confirmed: confirmed, WaitTimeoutMS: waitTimeoutMS, ProviderTarget: identity.ProviderTarget}
+	request := tui.ActionRequest{Operation: protocol.OperationAgentModelSelect, OperationLabel: "model select", EndpointID: endpoint.EndpointID, ResourceID: identity.ResourceID, ProviderGeneration: generationFlag, Payload: payload, Confirmed: confirmed, WaitTimeoutMS: waitTimeoutMS, ProviderTarget: identity.ProviderTarget}
 	runner := legacyRunner(api)
 	progress := tui.NewActionProgress(diagnostics, request)
 	intent, err := runner.PrepareAction(ctx, request)

@@ -323,18 +323,25 @@ func (r CommandRunner) ModelCatalog(ctx context.Context, out, errors io.Writer, 
 	// fact. The identity travels with the query because the provider would
 	// otherwise reverse-resolve the opaque mapping key by scanning every workspace
 	// row, which is the cost this field exists to remove.
-	providerTarget, label := providerIdentityFromInventory(ctx, r.API, endpoint.EndpointID, resourceID)
+	//
+	// The query addresses the cluster resource ID the lookup resolved, not the
+	// operator's token. A provider session ID is a valid way to name the session,
+	// but the Endpoint resolves a target through the durable mapping, so forwarding
+	// the token as the routing identity made a documented identifier fail as a
+	// provider error. A token that resolved to nothing is forwarded unchanged, so
+	// the Endpoint still reports the real reason instead of the client inventing one.
+	identity := providerIdentityFromInventory(ctx, r.API, endpoint.EndpointID, resourceID)
 	query := protocol.ModelCatalogQuery{
-		Target: protocol.CommandTarget{Kind: protocol.ResourceSession, ResourceID: resourceID, ProviderGeneration: generation, ProviderTarget: providerTarget},
+		Target: protocol.CommandTarget{Kind: protocol.ResourceSession, ResourceID: identity.ResourceID, ProviderGeneration: generation, ProviderTarget: identity.ProviderTarget},
 	}
 	catalog, err := querier.GetModelCatalog(ctx, endpoint.EndpointID, query)
 	if err != nil {
 		return err
 	}
 	if catalog.ErrorCode != "" {
-		return modelCatalogError(label, catalog.ErrorCode)
+		return modelCatalogError(identity.Label, catalog.ErrorCode)
 	}
-	view := NewModelCatalogView(endpoint.EndpointID, resourceID, catalog)
+	view := NewModelCatalogView(endpoint.EndpointID, identity.ResourceID, catalog)
 	if jsonMode {
 		return RenderJSON(out, view)
 	}
@@ -345,7 +352,7 @@ func (r CommandRunner) ModelCatalog(ctx context.Context, out, errors io.Writer, 
 		// An empty catalog is a real answer, not a failure and not an unsupported
 		// adapter, so it is stated plainly instead of rendering an empty table that
 		// looks like a rendering fault.
-		_, err := fmt.Fprintf(out, "session %s offers no selectable model profile\n", label)
+		_, err := fmt.Fprintf(out, "session %s offers no selectable model profile\n", identity.Label)
 		return err
 	}
 	return RenderModelCatalog(out, view, options)
