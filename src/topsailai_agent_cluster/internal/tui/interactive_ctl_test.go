@@ -642,9 +642,13 @@ func TestInterruptExamplesParseUnderTheActionWordGrammar(t *testing.T) {
 		if err != nil {
 			t.Fatalf("standalone example %q does not tokenize: %v", example, err)
 		}
-		// The standalone grammar is interrupt [soft|hard] <endpoint> <resource>
-		// [message], so the action word and the message are the first and last
-		// tokens after the command word and the target.
+		// The standalone grammar is agent-cluster-cli [options] interrupt
+		// [soft|hard] <endpoint> <resource> [message], so a process-global option
+		// such as --yes precedes the command word and is stripped before the
+		// positional grammar is checked. The option is global because the parser
+		// stops at the first positional command, so a --yes written after the
+		// command word would be read as an argument instead of a flag.
+		tokens = stripLeadingGlobalOptions(tokens)
 		if len(tokens) < 3 || tokens[0] != "interrupt" {
 			t.Fatalf("standalone example %q does not name a target: %v", example, tokens)
 		}
@@ -659,4 +663,28 @@ func TestInterruptExamplesParseUnderTheActionWordGrammar(t *testing.T) {
 			t.Fatalf("standalone example %q has %d positionals after the target, so the message is unquoted: %v", example, len(rest)-2, tokens)
 		}
 	}
+}
+
+// stripLeadingGlobalOptions removes the process-global options that precede the
+// command word in a standalone example.
+//
+// The standalone parser stops at the first positional command, so a global option
+// must be written before the command word; a --yes written after it is read as an
+// argument instead of a flag. An example therefore begins with its options, and
+// the positional grammar starts at the command word.
+//
+// Only the boolean options are listed, because a value-taking option would consume
+// the following token and the helper cannot know whether that token is the value or
+// the command. An unknown leading option is a failure rather than a silent skip, so
+// a newly hoisted option makes this helper report itself instead of quietly
+// mis-parsing the example it was given.
+func stripLeadingGlobalOptions(tokens []string) []string {
+	boolean := map[string]bool{"--yes": true, "--json": true, "--no-color": true, "--no-progress": true, "--no-truncate": true}
+	for len(tokens) > 0 && strings.HasPrefix(tokens[0], "-") {
+		if !boolean[tokens[0]] {
+			panic("stripLeadingGlobalOptions: unhandled leading option " + tokens[0])
+		}
+		tokens = tokens[1:]
+	}
+	return tokens
 }

@@ -332,6 +332,94 @@ func TestStandaloneStopHelpStatesItsOwnGrammar(t *testing.T) {
 	}
 }
 
+// TestStandaloneHelpExamplesCarryTheYesFlag proves every standalone example line
+// for a mutating command is an invocation the operator can actually run.
+//
+// A parameter list that states --yes is not enough: the examples are the lines an
+// operator copies, and the catalog examples are the interactive spelling, which
+// carries no endpoint, no resource and no --yes. A command that overrides its
+// parameters but inherits the catalog examples therefore documents the flag and
+// then demonstrates an invocation that exits 2 with "confirmation required".
+//
+// The assertion parses the rendered Examples block instead of the source slice,
+// because the defect is a missing override: the inherited slice is not visible in
+// the command's own case block, so only the rendered output shows what the
+// operator reads. Commands that mix read-only and mutating forms are listed with
+// the subcommand word that makes an example mutating, so a read-only example is
+// not required to carry a flag it does not need.
+func TestStandaloneHelpExamplesCarryTheYesFlag(t *testing.T) {
+	for _, tc := range []struct {
+		target string
+		// mutatingWord is empty when every example of the command mutates.
+		mutatingWord string
+	}{
+		{target: "start"},
+		{target: "resume"},
+		{target: "stop"},
+		{target: "clean"},
+		{target: "send"},
+		{target: "btw"},
+		{target: "interrupt"},
+		{target: "ctl"},
+		{target: "exec"},
+		{target: "drive", mutatingWord: "drive start"},
+		{target: "drive", mutatingWord: "drive stop"},
+		{target: "project", mutatingWord: "project add"},
+		{target: "project", mutatingWord: "project remove"},
+		{target: "model", mutatingWord: "model set"},
+	} {
+		var output bytes.Buffer
+		if err := PrintNonInteractiveCommandHelp(&output, tc.target); err != nil {
+			t.Fatalf("standalone %q help: %v", tc.target, err)
+		}
+		examples := renderedExamples(output.String())
+		if len(examples) == 0 {
+			t.Fatalf("standalone %q help rendered no examples: %q", tc.target, output.String())
+		}
+		matched := 0
+		for _, example := range examples {
+			if tc.mutatingWord != "" && !strings.Contains(example, tc.mutatingWord) {
+				continue
+			}
+			matched++
+			if !strings.Contains(example, "--yes") {
+				t.Fatalf("standalone %q example %q must carry --yes, because the command is confirmed on this surface", tc.target, example)
+			}
+		}
+		if matched == 0 {
+			t.Fatalf("standalone %q help rendered no example for %q: %v", tc.target, tc.mutatingWord, examples)
+		}
+	}
+}
+
+// renderedExamples returns the example lines of a rendered help body, without the
+// two-space indent the renderer adds. It stops at the first line that is neither
+// indented nor blank, so a later section is never read as an example.
+func renderedExamples(rendered string) []string {
+	lines := strings.Split(rendered, "\n")
+	start := -1
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "Examples:" {
+			start = i + 1
+			break
+		}
+	}
+	if start < 0 {
+		return nil
+	}
+	var examples []string
+	for _, line := range lines[start:] {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "  ") {
+			break
+		}
+		examples = append(examples, strings.TrimSpace(line))
+	}
+	return examples
+}
+
 // TestUnitCStartAuthorityStateSnapshotCanBeComparedExactly verifies the exact parser or renderer contract.
 func TestUnitCStartAuthorityStateSnapshotCanBeComparedExactly(t *testing.T) {
 	state := seedUnitCState()

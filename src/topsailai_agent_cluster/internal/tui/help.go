@@ -375,7 +375,7 @@ func nonInteractiveHelpEntry(name string) commandHelp {
 		entry.syntax = "agent-cluster-cli [options] resume <endpoint> <resource> [generation] | resume <endpoint> -s <session-id> [--generation <generation>]"
 		entry.description = "resume a stopped session identified by resource ID or by provider session ID; the endpoint must prove from a complete fresh inventory that the session has no live generation"
 		entry.parameters = []string{"endpoint: endpoint ID", "resource: session/resource ID of the stopped session", "-s <session_id> (or --session <session_id>): name the provider session identifier directly, for a session the endpoint has not discovered and therefore has no resource ID for; the client does not check whether the session exists, because the operator named the exact target and the endpoint mints the mapping when the command arrives", "generation: optional expected generation; a live generation is rejected instead of resumed. In the -s form state it with --generation, because the positional slot belongs to the resource ID", "a handle and a positional resource are mutually exclusive, because they are two ways to name one target", "--yes: confirm the resume, which is required because it starts a provider process", "--json: write the structured receipt instead of the rendered one"}
-		entry.examples = []string{"resume endpoint-1 res_abc", "resume endpoint-1 res_abc gen-1", "resume endpoint-1 -s 20261013131753", "resume endpoint-1 -s 20261013131753 --generation gen-1"}
+		entry.examples = []string{"--yes resume endpoint-1 res_abc", "--yes resume endpoint-1 res_abc gen-1", "--yes resume endpoint-1 -s 20261013131753", "--yes resume endpoint-1 -s 20261013131753 --generation gen-1"}
 	case "stop":
 		// stop only overrode its syntax, so the standalone body inherited the
 		// interactive catalog entry: a bare row number, a current-session default
@@ -442,7 +442,7 @@ func nonInteractiveHelpEntry(name string) commandHelp {
 		entry.syntax = "agent-cluster-cli [options] project <endpoint-id-or-hostname> | project add <endpoint-id-or-hostname> <folder> [name] | project remove <endpoint-id-or-hostname> <project-id>"
 		entry.description = "list the managed projects of one endpoint as standard Project resources, or register and remove one registry entry; the catalog is a live provider read"
 		entry.parameters = []string{"endpoint-id-or-hostname: endpoint to query; a hostname shared by several endpoints is rejected with the candidate list", "add: register one folder in the endpoint's project registry; the folder must resolve inside the endpoint's configured project root, and an endpoint with no configured root refuses with project_root_unconfigured", "remove: delete one registry entry only; the folder on disk is never deleted", "both mutations are mutating and require the control scope on the endpoint", "--yes: confirm the mutation, which is required for add and remove because both change the endpoint's registry", "--json: write the project catalog document instead of the rendered table"}
-		entry.examples = []string{"project endpoint-1", "project ai-dev", "project add endpoint-1 /work/gamma gamma", "project remove endpoint-1 prj_alpha"}
+		entry.examples = []string{"project endpoint-1", "project ai-dev", "--yes project add endpoint-1 /work/gamma gamma", "--yes project remove endpoint-1 prj_alpha"}
 	case "history":
 		// history exists on both surfaces, but the standalone form has no current
 		// endpoint and no rendered table, so it states the mandatory endpoint
@@ -484,6 +484,10 @@ func nonInteractiveHelpEntry(name string) commandHelp {
 		entry.syntax = "agent-cluster-cli [options] send <endpoint> <resource> [text] [generation]"
 		entry.description = "send a message to one session; without text it reads a multi-line message from stdin"
 		entry.parameters = []string{"endpoint: endpoint ID", "resource: session/resource ID", "text: message text, or a JSON object with a text field; an explicit text still needs --yes, because every mutating command is confirmed on this surface", "without text: read a multi-line message from stdin and finish it with a standalone EOF line or Ctrl+D; the terminator is never part of the message, and a positional text suppresses this read entirely", "generation: optional expected generation", "--yes: confirm the send, which is required because it changes provider state", "--json: write the structured receipt instead of the rendered one"}
+		// The examples are replaced too, because the catalog examples are the
+		// interactive spelling: they carry no endpoint, no resource and no --yes,
+		// so a copied standalone invocation would fail on the missing target.
+		entry.examples = []string{"--yes send endpoint-1 res_abc hello world", `--yes send endpoint-1 res_abc {"text":"hello"}`, "--yes send endpoint-1 res_abc gen-1 hello world"}
 	case "profile":
 		// The standalone form has no current endpoint, so the endpoint is
 		// mandatory here even though the interactive form defaults it. It states
@@ -501,7 +505,7 @@ func nonInteractiveHelpEntry(name string) commandHelp {
 		// catalog already states.
 		entry.syntax = "agent-cluster-cli [options] " + name + " <endpoint> <resource> [text] [generation]"
 		entry.parameters = []string{"endpoint: endpoint ID", "resource: session/resource ID", "text: literal context text; no JSON is required, and an explicit text still needs --yes, because every mutating command is confirmed on this surface", "without text: read a multi-line context block from stdin and finish it with a standalone EOF line or Ctrl+D; the terminator is never part of the context, and a positional text suppresses this read entirely", "generation: optional expected generation", "--yes: confirm the injection, which is required because it changes provider state", "--json: write the structured receipt instead of the rendered one"}
-		entry.examples = []string{"btw endpoint-1 res_abc the deployment notes are in docs/", `btw endpoint-1 res_abc {"text":"context"}`}
+		entry.examples = []string{"--yes btw endpoint-1 res_abc the deployment notes are in docs/", `--yes btw endpoint-1 res_abc {"text":"context"}`}
 	case "interrupt":
 		// interrupt is the only spelling of execution interruption, so the
 		// standalone entry replaces the interactive parameter list instead of
@@ -511,7 +515,7 @@ func nonInteractiveHelpEntry(name string) commandHelp {
 		// separate slot and never has to be prefixed with an action word.
 		entry.syntax = "agent-cluster-cli [options] " + name + " [soft|hard] <endpoint> <resource> [message] [generation]"
 		entry.parameters = []string{"soft|hard: action word; hard is the default when it is omitted", "endpoint: endpoint ID", "resource: session/resource ID", "message: optional literal message; both actions accept one, and the cluster forwards it without deciding which action may carry it", "generation: optional expected generation", "--yes: confirm the interrupt, which is required because it cannot be undone", "--json: write the structured receipt instead of the rendered one"}
-		entry.examples = []string{"interrupt endpoint-1 res_abc", "interrupt soft endpoint-1 res_abc", `interrupt soft endpoint-1 res_abc "stop and summarize now"`, "interrupt hard endpoint-1 res_abc"}
+		entry.examples = []string{"--yes interrupt endpoint-1 res_abc", "--yes interrupt soft endpoint-1 res_abc", `--yes interrupt soft endpoint-1 res_abc "stop and summarize now"`, "--yes interrupt hard endpoint-1 res_abc"}
 	case "ctl":
 		entry.syntax = "agent-cluster-cli [options] ctl <endpoint> <resource> <action> [json] [generation]"
 		// The catalog entry is the interactive spelling, so its parameters
@@ -519,7 +523,7 @@ func nonInteractiveHelpEntry(name string) commandHelp {
 		// separates the payload by argv position and accepts --json, so both
 		// lists are replaced instead of inherited.
 		entry.parameters = []string{"endpoint: endpoint ID", "resource: session/resource ID", "action: advertised control action name", "json: optional JSON object payload; empty sends no parameters", "generation: optional expected generation", "--yes: confirm the control action, which is required because it mutates the session", "--json: write the structured receipt instead of the rendered one"}
-		entry.examples = []string{"ctl endpoint-1 res_abc heartbeat", `ctl endpoint-1 res_abc pause {"reason":"maintenance"}`}
+		entry.examples = []string{"--yes ctl endpoint-1 res_abc heartbeat", `--yes ctl endpoint-1 res_abc pause {"reason":"maintenance"}`}
 	case "exec":
 		// exec is a standalone-only spelling: it has no interactive command word
 		// because the interactive form is the "!" input prefix. It therefore has
@@ -528,7 +532,7 @@ func nonInteractiveHelpEntry(name string) commandHelp {
 		entry.syntax = "agent-cluster-cli [options] exec <endpoint> <resource> <generation> -- <argv...> | exec <endpoint> -- <argv...>"
 		entry.description = "run one allowlisted command; the argv array is taken from the shell's own word splitting and is never re-tokenized, and the allowlist decision is made by the endpoint. Naming a resource runs the command in that session's working directory; naming only the endpoint runs it on the machine itself, in the endpoint-configured command directory, which is the same form the interactive ! prefix uses in endpoint scope"
 		entry.parameters = []string{"endpoint: endpoint ID", "resource: session/resource ID; omit it to run on the endpoint itself", "generation: target generation; required with a resource, and refused without one because an endpoint addresses no process", "--: separates the target from the argv array", "argv: program and arguments; the program must be allowlisted by the endpoint", "--yes: confirm the command, which is required because it runs a program on the endpoint", "--json: write the structured receipt instead of the rendered one"}
-		entry.examples = []string{"exec endpoint-1 res_abc gen-1 -- git status", "exec endpoint-1 res_abc gen-1 -- ls -la", "exec endpoint-1 -- git status"}
+		entry.examples = []string{"--yes exec endpoint-1 res_abc gen-1 -- git status", "--yes exec endpoint-1 res_abc gen-1 -- ls -la", "--yes exec endpoint-1 -- git status"}
 	case "help":
 		entry.syntax = "agent-cluster-cli help [command]"
 	case "interactive":
