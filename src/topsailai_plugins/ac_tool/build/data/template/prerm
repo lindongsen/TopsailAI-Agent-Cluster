@@ -1,21 +1,69 @@
 #!/bin/sh
 # ac_tool pre-removal script.
 #
-# The plugin is compiled to extension modules, so an upgrade replaces the .so
-# files while a stale .pyc from an earlier source install can survive beside
-# them and be imported instead. Clearing the cache on remove and upgrade keeps
-# the installed tree matching the package that owns it.
+# Two jobs, both about leaving the node as it was found.
 #
-# The package ships no shell startup file, so there is nothing to clean outside
-# the install tree.
+# First, remove the symlink that postinst created under TOPSAILAI_HOME. dpkg
+# does not know about that link because it is created at install time, not
+# shipped in the payload, so this script is the only thing that can remove it.
+# The link is removed only when it is a symlink pointing at this package's
+# payload: a real directory there belongs to someone else and is left alone.
+#
+# Second, clear stale *.pyc files from the payload. The plugin is compiled to
+# extension modules, so an upgrade replaces the .so files while a .pyc from an
+# earlier source install can survive beside them and be imported instead.
+#
+# The link path is read from the state file that postinst wrote, so the link is
+# removed from the place it was actually created rather than from a path
+# re-derived in a possibly different removal environment.
 
 case "$1" in
     remove|upgrade|0)
-        echo "clearing pyc files: lib_home is '${lib_home}', pwd is '${PWD}'"
-        if [ -d "${lib_home}" ]; then
-            find "${lib_home}" -name "*.pyc" -exec rm -f {} +
+        PAYLOAD="${lib_home}"
+        STATE_FILE="/var/lib/topsailai-plugin-ac-tool/link_path"
+
+        # Prefer the path recorded by postinst. Re-resolving the root here would
+        # use the removal environment, which may carry a different HOME than the
+        # install, so the link would be missed and left behind as an orphan.
+        if [ -r "${STATE_FILE}" ]; then
+            link_path="$(cat "${STATE_FILE}")"
+        else
+            if [ -n "${TOPSAILAI_HOME}" ]; then
+                root="${TOPSAILAI_HOME}"
+            elif [ -n "${HOME}" ]; then
+                root="${HOME}/.topsailai"
+            else
+                root="/topsailai"
+            fi
+            link_path="${root}/plugins/ac_tool"
         fi
+
+        # Remove the link only when it points at this package's payload. A
+        # dangling link to the same payload is still ours and is removed; a
+        # link to somewhere else, or a real directory, is not.
+        if [ -L "${link_path}" ]; then
+            target="$(readlink "${link_path}")"
+            if [ "${target}" = "${PAYLOAD}" ]; then
+                echo "ac_tool: removing link ${link_path}"
+                rm -f "${link_path}"
+            else
+                echo "ac_tool: ${link_path} points at ${target}, not ${PAYLOAD}; leaving it" >&2
+            fi
+        fi
+
+        # Python writes __pycache__ beside the module at import time, so those
+        # directories are not in dpkg's file list. Removing only the *.pyc files
+        # would leave the directories behind, and dpkg cannot then remove the
+        # parent directories it does own, so the payload path survives a purge.
+        # Remove the files and then the now-empty directories.
+        if [ -d "${PAYLOAD}" ]; then
+            echo "ac_tool: clearing pyc files under ${PAYLOAD}"
+            find "${PAYLOAD}" -name "*.pyc" -exec rm -f {} +
+            find "${PAYLOAD}" -depth -type d -name "__pycache__" -exec rmdir {} + 2>/dev/null || true
+        fi
+
+        rm -f "${STATE_FILE}"
+        rmdir "$(dirname "${STATE_FILE}")" 2>/dev/null || true
     ;;
 esac
-
 exit 0

@@ -1,0 +1,86 @@
+#!/bin/sh
+# ac_tool post-install script.
+#
+# The package payload installs to a fixed system path, /topsailai/plugins/ac_tool,
+# because a deb records its file paths at build time and dpkg verifies and
+# removes exactly those paths. Moving the payload into a per-user directory from
+# this script would leave dpkg's file list pointing at files that no longer
+# exist: `dpkg -V` reports them missing and `dpkg --purge` cannot remove them,
+# so the files become orphans.
+#
+# What is per-user is the *link*, not the payload. This script resolves
+# TOPSAILAI_HOME at install time and creates a symlink from
+# ${TOPSAILAI_HOME}/plugins/ac_tool to the fixed payload. dpkg owns the payload
+# and stays consistent; the link is created and removed by this package's own
+# scripts, so nothing is left behind.
+#
+# TOPSAILAI_HOME is resolved the same way the core library resolves it: an
+# explicit TOPSAILAI_HOME, else $HOME/.topsailai, else /topsailai. The fallback
+# matters because dpkg may run this script with a minimal environment.
+
+set -e
+
+PAYLOAD="/topsailai/plugins/ac_tool"
+
+# The link path is recorded here at install time and read back by prerm. A
+# fixed system location is used because it must be readable by prerm regardless
+# of which HOME dpkg runs it with.
+STATE_DIR="/var/lib/topsailai-plugin-ac-tool"
+STATE_FILE="${STATE_DIR}/link_path"
+
+# Resolve the install root. An explicit TOPSAILAI_HOME wins, matching
+# folder_constants.py, so an operator can direct the link without editing the
+# package.
+if [ -n "${TOPSAILAI_HOME}" ]; then
+    root="${TOPSAILAI_HOME}"
+elif [ -n "${HOME}" ]; then
+    root="${HOME}/.topsailai"
+else
+    root="/topsailai"
+fi
+
+# A relative root would create the link somewhere unexpected, so refuse it
+# rather than guessing.
+case "${root}" in
+    /*) ;;
+    *)
+        echo "ac_tool: refusing to link into a non-absolute root '${root}'" >&2
+        exit 1
+        ;;
+esac
+
+link_dir="${root}/plugins"
+link_path="${link_dir}/ac_tool"
+
+# The plugins directory may not exist on a fresh node, so create it. `mkdir -p`
+# is idempotent and also succeeds when the path already exists as a directory.
+if [ ! -d "${link_dir}" ]; then
+    echo "ac_tool: creating ${link_dir}"
+    mkdir -p "${link_dir}"
+fi
+
+# Replace any previous link so an upgrade or a re-install points at the current
+# payload. `-f` removes an existing symlink; a real directory is left alone and
+# reported, because deleting a directory that holds someone else's files would
+# destroy data this package does not own.
+if [ -L "${link_path}" ]; then
+    rm -f "${link_path}"
+elif [ -e "${link_path}" ]; then
+    echo "ac_tool: ${link_path} exists and is not a symlink; leaving it untouched" >&2
+    echo "ac_tool: point TOPSAILAI_PLUGIN_TOOLS at ${PAYLOAD}/plugin_ac_tool instead" >&2
+    exit 0
+fi
+
+ln -s "${PAYLOAD}" "${link_path}"
+echo "ac_tool: linked ${link_path} -> ${PAYLOAD}"
+echo "ac_tool: set TOPSAILAI_PLUGIN_TOOLS=${link_path}/plugin_ac_tool"
+
+# Record the link path so prerm removes the link from the place it was actually
+# created. prerm cannot re-resolve the root reliably: dpkg may run it with a
+# different HOME than the install, and an operator may have set TOPSAILAI_HOME
+# only for the install. Re-deriving the path there would miss the link and leave
+# an orphan pointing at a payload that no longer exists.
+mkdir -p "${STATE_DIR}"
+printf '%s\n' "${link_path}" > "${STATE_FILE}"
+
+exit 0

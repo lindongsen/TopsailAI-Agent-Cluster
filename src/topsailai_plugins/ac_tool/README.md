@@ -374,7 +374,7 @@ ac_tool/
 ├── Makefile                # build-deb / test / clean / help
 ├── build/
 │   ├── build.yaml          # one package block, read by dev-tools
-│   └── data/template/      # control and prerm templates
+│   └── data/template/      # control, postinst and prerm templates
 ├── plugin_ac_tool/
 │   ├── __init__.py
 │   └── ac_tool.py          # execute_ac_command, TOOLS, TOOLS_INFO
@@ -400,31 +400,54 @@ The result is `build/output/topsailai-plugin-ac-tool-<timestamp>+<commit>.deb`.
 The version carries the short commit of this repository, so an installed
 artifact always names the commit that produced it.
 
-The package installs to `/root/.topsailai/plugins/ac_tool`, which is
-`TOPSAILAI_HOME` resolved for this node:
+The payload installs to a fixed system path, `/topsailai/plugins/ac_tool`:
 
 ```text
-/root/.topsailai/plugins/ac_tool/
+/topsailai/plugins/ac_tool/
 ├── README.md
 └── plugin_ac_tool/
     ├── __init__.py
     └── ac_tool.so          # compiled from ac_tool.py
 ```
 
-`TOPSAILAI_HOME` is not a fixed path. `folder_constants.py:31-41` resolves it as
-an explicit `TOPSAILAI_HOME`, else `$HOME/.topsailai`, else `/topsailai`. With
-`HOME=/root` the result is `/root/.topsailai`, a symlink to
-`/work/hosts/.topsailai`. On this node that directory is a bind mount, so a
-container that mounts `/work` shares it with the host and keeps the plugin across
-a rebuild. A container without a `/work` mount has a plain `/root/.topsailai` in
-its writable layer, so there a rebuild discards the plugin and the package must be
-reinstalled. `/topsailai` is only the fallback root, and inside a container it
-always lives in the writable layer that a rebuild throws away.
+The payload path is fixed because a deb records its file paths at build time and
+dpkg verifies and removes exactly those paths. Moving the payload into a per-user
+directory from `postinst` would leave dpkg's file list pointing at files that no
+longer exist: `dpkg -V` reports them missing and `dpkg --purge` cannot remove
+them, so the files become orphans.
 
-`build.yaml` is a static file and the builder does not expand
-`$TOPSAILAI_HOME`, so the resolved path is written out in full. A node whose
-`HOME` differs needs that value changed; this is the accepted cost of a
-node-local package.
+What is per-user is the link, not the payload. `postinst` resolves
+`TOPSAILAI_HOME` at install time and creates a symlink from
+`${TOPSAILAI_HOME}/plugins/ac_tool` to the fixed payload:
+
+```text
+${TOPSAILAI_HOME}/plugins/ac_tool -> /topsailai/plugins/ac_tool
+```
+
+`TOPSAILAI_HOME` is not a fixed path. `folder_constants.py:31-41` resolves it as
+an explicit `TOPSAILAI_HOME`, else `$HOME/.topsailai`, else `/topsailai`, and
+`postinst` follows the same order. With `HOME=/root` the link lands in
+`/root/.topsailai/plugins/ac_tool`, which on this node is a symlink to
+`/work/hosts/.topsailai`. That directory is a bind mount, so a container that
+mounts `/work` shares it with the host and keeps the link across a rebuild. A
+container without a `/work` mount has a plain `/root/.topsailai` in its writable
+layer, so a rebuild discards the link and the package must be reinstalled.
+
+`postinst` creates the `plugins` directory when it is missing, so a fresh node
+needs no manual preparation. It refuses a relative root rather than guessing, and
+it leaves a real directory at the link path untouched, because deleting a
+directory that holds someone else's files would destroy data this package does
+not own.
+
+`postinst` records the link path in `/var/lib/topsailai-plugin-ac-tool/link_path`
+and `prerm` reads it back. Re-deriving the path at removal time would use the
+removal environment, which may carry a different `HOME` than the install, so the
+link would be missed and left behind as an orphan pointing at a payload that no
+longer exists. The state file is removed with the package.
+
+`build.yaml` is a static file and the builder does not expand any variable, so
+the payload path is written out in full. That is correct here: the payload path
+is the same on every node, and only the link varies.
 
 `ac_tool.py` is compiled to an extension module, so the installed tree carries
 `ac_tool.so` rather than the source file. The plugin uses only the standard
@@ -454,14 +477,22 @@ Install the package on the node that runs the agent:
 dpkg -i topsailai-plugin-ac-tool-*.deb
 ```
 
-The package installs the plugin under `TOPSAILAI_HOME` and does nothing else.
-Installing it only puts the files on disk; the two variables below are what make
-the plugin load, and setting them is the caller's job:
+The package puts the payload at `/topsailai/plugins/ac_tool` and creates a link
+at `${TOPSAILAI_HOME}/plugins/ac_tool`. It does nothing else. Installing it only
+puts the files on disk and the link in place; the two variables below are what
+make the plugin load, and setting them is the caller's job:
+
 
 ```bash
-TOPSAILAI_PLUGIN_TOOLS="/root/.topsailai/plugins/ac_tool/plugin_ac_tool"
+TOPSAILAI_PLUGIN_TOOLS="${TOPSAILAI_HOME}/plugins/ac_tool/plugin_ac_tool"
 TOPSAILAI_ENABLED_TOOLS="ac_tool,+"
 ```
+
+Point `TOPSAILAI_PLUGIN_TOOLS` at the link, not at the payload path. The link is
+what follows `TOPSAILAI_HOME`, so a node that resolves a different root needs no
+change to this variable. Either path works, because the link resolves to the same
+directory, but the link keeps the configuration independent of where the payload
+lives.
 
 The `+` is required. `TOPSAILAI_ENABLED_TOOLS` is an allowlist, and a bare
 `ac_tool` drops every built-in tool that is not named, leaving one tool instead
@@ -472,6 +503,10 @@ The variable is read once at process startup, so a running agent must be
 restarted to pick up the new path. The package ships no `/etc/profile.d` script,
 so a login shell does not carry these variables either; export them wherever the
 agent is launched, or set them on the process that spawns it.
+
+Removing the package removes the link and the payload. `prerm` removes the link
+only when it points at this package's payload, so a link or directory that
+belongs to something else is left alone.
 
 The CLI itself is a separate package. `ac_tool` only wraps it, so the node also
 needs `agent-cluster-cli` at `/opt/agent-cluster/bin/agent-cluster-cli`, or

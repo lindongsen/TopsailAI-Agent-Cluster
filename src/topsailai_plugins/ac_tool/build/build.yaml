@@ -5,22 +5,25 @@
 # The builder is not owned by any repository, so this packaging path needs
 # nothing from another project: `make build-deb` here is self-contained.
 #
-# Install target: /root/.topsailai/plugins/ac_tool/
+# Install target: /topsailai/plugins/ac_tool/
 #
-# That path is TOPSAILAI_HOME resolved for this node, not a literal default.
-# folder_constants.py:31-41 resolves TOPSAILAI_HOME as: an explicit
-# TOPSAILAI_HOME, else $HOME/.topsailai, else /topsailai. With HOME=/root the
-# result is /root/.topsailai, which is a symlink to /work/hosts/.topsailai.
-# On this node that directory is a bind mount, so a container that mounts /work
-# shares it with the host and keeps the plugin across a rebuild. A container
-# without a /work mount has a plain /root/.topsailai in its writable layer, so
-# there a rebuild discards the plugin and the package must be reinstalled.
-# /topsailai is only the fallback root and, inside a container, always lives in
-# the writable layer that a rebuild discards.
+# The payload path is fixed, and that is deliberate. A deb records its file
+# paths at build time, and dpkg verifies and removes exactly those paths. If the
+# payload were placed under a per-user directory chosen at install time, dpkg's
+# file list would point at files that no longer exist: `dpkg -V` would report
+# them missing and `dpkg --purge` could not remove them, leaving orphans.
 #
-# The path is written out in full because build.yaml is a static file: the
-# builder does not expand $TOPSAILAI_HOME. A node whose HOME differs needs this
-# value changed, which is the accepted cost of a node-local package.
+# What is per-user is the link, not the payload. The postinst resolves
+# TOPSAILAI_HOME at install time and creates
+# ${TOPSAILAI_HOME}/plugins/ac_tool as a symlink to this fixed payload, creating
+# the plugins directory when it does not exist yet. The prerm removes that link.
+# dpkg therefore owns a stable payload and stays consistent, while the path the
+# loader is pointed at follows the node's TOPSAILAI_HOME.
+#
+# /topsailai is the documented fallback root in the core library
+# (folder_constants.py sets FOLDER_ROOT = "/topsailai" and overrides it from
+# TOPSAILAI_HOME or $HOME/.topsailai), so it is a product default rather than
+# one operator's path.
 #
 # `src.project` names the package folder, not this project folder. The builder
 # compiles the named folder and then deletes every *.so left under it, so the
@@ -30,8 +33,9 @@
 # with no importable code.
 #
 # The installed package path is therefore
-# /root/.topsailai/plugins/ac_tool/plugin_ac_tool, which is exactly what the
-# loader is pointed at: TOPSAILAI_PLUGIN_TOOLS names the package folder itself.
+# /topsailai/plugins/ac_tool/plugin_ac_tool, which is exactly what the loader is
+# pointed at through the symlink: TOPSAILAI_PLUGIN_TOOLS names the package
+# folder itself.
 #
 # The package version is not declared here: the builder derives it from the
 # build timestamp plus the short commit of this repository, so an installed
@@ -45,21 +49,24 @@ topsailai-plugin-ac-tool:
     project: 'plugin_ac_tool'
     include: []
     exclude: []
-    lib_home: '/root/.topsailai/plugins/ac_tool/plugin_ac_tool'
+    lib_home: '/topsailai/plugins/ac_tool/plugin_ac_tool'
   # The README documents the CLI surface a caller needs, so it ships beside the
   # package. The Makefile does not: it drives a build tool that no target node
   # runs.
   #
   # The package ships no shell startup file. Installing it only puts the plugin
-  # on disk; activation is the caller's job through TOPSAILAI_PLUGIN_TOOLS and
-  # TOPSAILAI_ENABLED_TOOLS.
+  # on disk and links it into TOPSAILAI_HOME; activation is the caller's job
+  # through TOPSAILAI_PLUGIN_TOOLS and TOPSAILAI_ENABLED_TOOLS.
   non-src:
-    'README.md': '/root/.topsailai/plugins/ac_tool/README.md'
+    'README.md': '/topsailai/plugins/ac_tool/README.md'
   control:
     template: 'build/data/template/control'
     params:
       depends: ''
+  postinst:
+    template: 'build/data/template/postinst'
+    params: {}
   prerm:
     template: 'build/data/template/prerm'
     params:
-      lib_home: '/root/.topsailai/plugins/ac_tool'
+      lib_home: '/topsailai/plugins/ac_tool'
