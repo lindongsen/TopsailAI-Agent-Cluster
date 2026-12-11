@@ -23,6 +23,7 @@ The Server remains a router and the Endpoint remains the local authority. A chan
 | `S-01` | Server and established Endpoint peer | bidirectional | authenticated WebSocket frames | `internal/channel` |
 | `S-02` | Server and candidate Endpoint connection | bidirectional | bounded WebSocket handshake | `internal/channel` |
 | `S-03` | Operator request and shared peer write | request to transport | HTTP cancellation plus WebSocket write | Server channel service |
+| `S-04` | Operator and any installed binary | request to standard output | process argv and stdout | `internal/version` and each provider module |
 
 ## S-01 Established peer writes
 
@@ -103,6 +104,49 @@ Existing API timeout responses and machine error codes remain stable unless a se
 - No peer failure may trigger a broad process or container restart.
 - No stale peer cleanup may remove a newer replacement peer.
 - No handshake candidate may be exposed as routable before the required attachment state is complete.
+
+## S-04 The version document
+
+### Exchanged semantics
+
+The operator asks an installed binary which build it is, and the binary answers with
+one document. The document carries nine facts: `component`, `version`, `commit`,
+`treeState`, `buildDate`, `toolchain`, `compiler`, `os` and `arch`. The human-readable
+form is six lines and the first line is `{component} {version}`. The machine form is
+one JSON object with exactly those nine keys, requested by `--json`.
+
+### Ownership
+
+The binary owns the answer. No Server, Endpoint or channel participates, so the
+version answer is available on a node whose Server is unreachable and on a binary
+that cannot start. Each provider module owns its own implementation because a
+provider is an independent module that must not import the cluster packages; the
+contract is the shared fact, not the shared code.
+
+### Invariants
+
+- `version` is the release version and never carries a packaging marker. A build
+  from an uncommitted tree states that fact in `treeState`, not in `version`.
+- `commit` is the complete hash, so it can be passed to git without translation.
+- `toolchain` carries no platform suffix, because `os` and `arch` carry the platform.
+- A fact the build did not supply is reported as `unknown`, and `version` becomes
+  `0.0.0-unpackaged`. No field is ever fabricated.
+- The answer exits zero, writes only to standard output, writes nothing to standard
+  error, emits no colour, and ends with one newline.
+
+### Failure behaviour
+
+The version answer cannot fail. It is produced before configuration is read, so a
+binary with a missing or invalid configuration still answers. A request that is not
+recognised as a version request is not answered, and the binary continues to its
+normal behaviour.
+
+### Compatibility
+
+The nine field names and their order are the contract. Adding a field is a contract
+change that requires a new decision; renaming or removing one breaks every consumer
+that parses the document. The human-readable layout is stable at six lines so a
+consumer may read the first line alone.
 
 ## Failure principles
 

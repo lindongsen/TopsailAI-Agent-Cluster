@@ -41,6 +41,47 @@ Agent Cluster must bound channel writes, report slow and failed writes without e
 | Volume ID | Scope | Status | Owning module |
 |---|---|---|---|
 | `PRD-M01` | Bounded and observable bidirectional channel writes and handshakes | active | `internal/channel` |
+| `PRD-M02` | One version document reported by every binary | active | `internal/version` and each provider module |
+
+## PRD-M02 One version document reported by every binary
+
+Every binary the product ships answers `-v` and `--version` with one document that
+states the same nine facts in the same order, in a human-readable form and, on
+request, as one JSON object. The binaries are `agent-cluster-cli`,
+`agent-cluster-server`, `agent-cluster-endpoint`, `agent-cluster-provider-topsailai`
+and `agent-cluster-provider-mock`.
+
+The nine facts are `component`, `version`, `commit`, `treeState`, `buildDate`,
+`toolchain`, `compiler`, `os` and `arch`. `version` is the release version and never
+carries a packaging marker. `treeState` states whether the binary was built from a
+committed tree, so a build from an uncommitted tree is identifiable without
+corrupting `version`. `commit` is the complete hash, so it can be handed to git
+directly. `toolchain` is the version of the toolchain that produced the binary,
+without a platform suffix, because the platform is reported separately.
+
+A binary that was built without release metadata reports the absence honestly
+rather than inventing a value: `version` becomes `0.0.0-unpackaged`, and `commit`,
+`treeState`, `buildDate` and `toolchain` become `unknown`. `compiler`, `os` and
+`arch` are always known because the toolchain reports them.
+
+The version answer is a diagnostic, so it must be available before any
+configuration is read and must never fail: it exits zero, writes only to standard
+output, writes nothing to standard error, emits no colour, and ends with one
+newline. It must also be reachable when the binary would otherwise refuse to start,
+because an operator asking which build is installed is usually doing so precisely
+because it will not start.
+
+Acceptance criteria:
+
+- All five binaries report the same nine facts in the same order.
+- The human-readable form is six lines, and the first line is `{component} {version}`.
+- `--version --json` emits one JSON object with exactly those nine keys.
+- `version` never contains a packaging marker such as `~dirty`.
+- A build without release metadata reports `0.0.0-unpackaged` and `unknown` rather
+  than a fabricated value.
+- The answer exits zero with an empty standard error, before configuration
+  validation, and after a positional argument.
+- A `-v` that is another option's value is not a version request.
 
 ## Priority
 
