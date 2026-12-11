@@ -90,7 +90,11 @@ SBIN_DIR="/usr/local/sbin"
 ROLE=""
 DEST=""
 VERSION=""
-REVISION="1"
+# The revision is empty by default so the script decides it from the tree state:
+# a committed tree yields the release revision `1`, and an uncommitted tree yields
+# a development revision `0.dev<commit-time>.<short-commit>`. An explicit
+# `--revision` always wins, which is what keeps a test build deterministic.
+REVISION=""
 ARCH=""
 CONFIG=""
 # A config package is built per site, so the role it configures cannot be inferred
@@ -164,10 +168,9 @@ done
 # default produces a version nobody can explain, and the build still succeeds, so
 # the mistake surfaces only when an operator compares two artifacts.
 #
-# A dirty tree sorts BELOW the clean build of the same version: `~` is the Debian
-# "sorts before" marker. A local experiment build must never outrank the
-# committed release it was derived from, otherwise installing it silently pins
-# the host to an uncommitted tree that no later clean build can upgrade.
+# A development build does not consume a version number. The base version stays
+# put and the build stamp lives in the Debian revision, so a local build never
+# burns a release number and never outranks the release it came from.
 function default_version() {
     local version_file="${PROJECT_DIR}/VERSION" version
     if [ ! -f "${version_file}" ]; then
@@ -190,40 +193,98 @@ function default_version() {
             return 1
             ;;
     esac
-    # A snapshot produced by `git archive` carries no repository metadata, so the
-    # dirty probe cannot run there. Treating that failure as dirty would label
-    # every snapshot build `~dirty`, which sorts below the clean build of the same
-    # version and would make a real release uninstallable over its own snapshot.
-    #
+    echo "${version}"
+}
+
+# The Debian revision, which is where a development build's identity lives.
+#
+# A committed tree yields the release revision `1`. An uncommitted tree yields
+# `0.dev<commit-time>.<short-commit>`, and that form is chosen because it is the
+# intersection of two grammars that disagree: Debian accepts `~` and `+`, and
+# Docker rejects both as `invalid reference format`. The dot-and-hyphen form is
+# legal in both, so one string can serve the package and the image.
+#
+# The leading `0` is what carries the ordering. Debian compares the revision
+# lexically, so `0.dev...` sorts below `1`: a development build never outranks
+# its own release, and installing the release is an upgrade rather than a
+# downgrade. `~` would have expressed the same ordering and is unusable for the
+# image, which is why it is gone.
+#
+# The timestamp comes from the commit, not from the build. A build-time stamp
+# makes one commit produce different versions on two machines and inverts the
+# order when a clock steps backwards; the commit's own time is reproducible.
+#
+# A snapshot produced by `git archive` carries no repository metadata, so the
+# probe cannot run there. That is a committed tree by construction, so it takes
+# the release revision rather than being labelled a development build.
+function default_revision() {
+    local commit_time short_commit
+    if ! git -C "${PROJECT_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        echo "1"
+        return 0
+    fi
+    if git -C "${PROJECT_DIR}" diff --quiet HEAD 2>/dev/null; then
+        echo "1"
+        return 0
+    fi
     # The probe asks git whether it is inside a work tree rather than testing for
     # a `.git` directory, because this project is a subdirectory of the repository
     # and `.git` lives at the repository root. A `.git` test here is always false,
     # which silently disables dirty detection and labels a dirty build clean.
-    if git -C "${PROJECT_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1 &&
-        ! git -C "${PROJECT_DIR}" diff --quiet HEAD 2>/dev/null; then
-        version="${version}~dirty"
+    commit_time=$(TZ=UTC git -C "${PROJECT_DIR}" log -1 --date=format-local:%Y%m%d%H%M%S --format=%cd 2>/dev/null) || commit_time=""
+    short_commit=$(git -C "${PROJECT_DIR}" rev-parse --short HEAD 2>/dev/null) || short_commit=""
+    if [ -z "${commit_time}" ] || [ -z "${short_commit}" ]; then
+        echo "ERROR: cannot derive the development revision; the tree is dirty but git reports no commit" >&2
+        return 1
     fi
-    echo "${version}"
+    echo "0.dev${commit_time}.${short_commit}"
 }
 
 # The version a binary reports about itself, which is never the Debian package
 # version.
 #
-# The two differ by exactly one thing: the `~dirty` marker. That marker exists so
-# dpkg sorts a build from an uncommitted tree BELOW the clean build of the same
-# version, and it belongs to the package. It must never reach the binary's own
-# `version` field, because the binary states the dirty fact in a separate
-# `treeState` field and a `version` of `0.1.0~dirty` would be a version no release
-# ever had. An operator comparing a binary against a tag would then find no such
-# tag, and a script parsing the version would carry a Debian ordering marker into
-# a place that has no ordering.
+# The two differ by the revision: the package carries `0.1.0-1` or
+# `0.1.0-0.dev...`, while the binary reports the product version `0.1.0`. The
+# revision is packaging metadata, so injecting it would make the binary claim a
+# version no release ever had, and an operator comparing the binary against a tag
+# would find no such tag.
 #
-# Stripping here rather than at the source keeps one resolution path: `VERSION`
-# may arrive from the VERSION file, from `--version`, or from `--print-version`,
-# and only the last two can already carry the marker. Stripping at the injection
-# site covers all three without a second resolution rule.
+# The dirty fact does not travel here at all. It is reported in the binary's own
+# `treeState` field, which is why this helper has nothing to strip: the version
+# is pure by construction, and the helper exists so both injection sites route
+# through one seam that states that rule.
 function binary_version() {
-    echo "${VERSION%%~*}"
+    echo "${VERSION}"
+}
+
+# Resolves the package version once, so the printed value and the built value
+# cannot disagree. Two callers need it: `--print-version`, which the `deb` target
+# uses to pin one version for a whole run, and the build itself. A second copy of
+# this logic would let the pinned value and the built value drift, and the drift
+# would appear as a set of packages whose dependencies name a version that was
+# never produced.
+#
+# A caller may pass the full package version, which already carries the revision.
+# Splitting it keeps `--version 0.1.0-1` idempotent: the `deb` target pins the
+# printed version and passes it back to every role build, so without the split the
+# revision would be appended twice and produce `0.1.0-1-1`. The split runs only
+# when no revision was given, so an explicit `--revision` still wins.
+function resolve_version() {
+    if [ -z "${VERSION}" ]; then
+        VERSION=$(default_version) || return 1
+    fi
+    if [ -z "${REVISION}" ]; then
+        case "${VERSION}" in
+            *-*)
+                REVISION="${VERSION#*-}"
+                VERSION="${VERSION%%-*}"
+                ;;
+        esac
+    fi
+    if [ -z "${REVISION}" ]; then
+        REVISION=$(default_revision) || return 1
+    fi
+    FULL_VERSION="${VERSION}-${REVISION}"
 }
 
 # The compatibility window a role package declares for its sibling packages.
@@ -276,10 +337,8 @@ function version_range() {
 # git, and a commit landing between two builds yields a set whose role packages
 # depend on a controller version that was never produced.
 if [ "${PRINT_VERSION}" -eq 1 ]; then
-    if [ -z "${VERSION}" ]; then
-        VERSION=$(default_version) || die "cannot resolve the release version"
-    fi
-    echo "${VERSION}"
+    resolve_version || die "cannot resolve the package version"
+    echo "${FULL_VERSION}"
     exit 0
 fi
 
@@ -327,12 +386,9 @@ BUILD_DIR=$(readlink -m "${BUILD_DIR}") || die "cannot resolve --build-dir ${BUI
 # A version that cannot be resolved is a build failure, not an empty string. The
 # script runs without `set -e`, so a bare assignment would swallow the error and
 # produce a package whose version is blank.
-if [ -z "${VERSION}" ]; then
-    VERSION=$(default_version) || die "cannot resolve the release version"
-fi
+resolve_version || die "cannot resolve the package version"
 [ -n "${ARCH}" ] || ARCH=$(dpkg --print-architecture 2>/dev/null) ||
     die "cannot determine the target architecture; pass --arch"
-FULL_VERSION="${VERSION}-${REVISION}"
 BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 # The tree state is decided once per package build, at build time, and never by the
 # running process: a binary cannot observe the tree state of the machine it happens
@@ -539,10 +595,10 @@ function add_config_layout_dirs() {
 #
 # The version identity is injected so the installed binary can state which
 # release it came from. `binary_version` rather than `VERSION`: the Debian
-# revision and the `~dirty` ordering marker both belong to the package, not to
-# the binary's own identity, and the manifest already records them separately.
-# The dirty fact reaches the binary through `TreeState`, which is why the version
-# it reports stays a version a release actually had.
+# revision belongs to the package, not to the binary's own identity, and the
+# manifest already records it separately. The dirty fact reaches the binary
+# through `TreeState`, which is why the version it reports stays a version a
+# release actually had.
 #
 # The commit is read from the working tree once per build. A packaged binary that
 # cannot name its source revision is indistinguishable from one built from a

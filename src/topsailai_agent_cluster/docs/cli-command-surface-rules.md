@@ -1121,6 +1121,37 @@ The version value is injected at build time rather than compiled in, so a packag
 binary can state which release it came from while a binary that was never packaged
 cannot claim a release identity.
 
+### The binary reports the base version, and the package carries the revision
+
+One build has one version string, and it is split between two artifacts that need
+different things from it.
+
+| Artifact | Carries | Example |
+|---|---|---|
+| the package | base version plus the Debian revision | `0.1.0-1`, `0.1.0-0.dev20261211200255.aef8eee` |
+| the image tag | the same string as the package | `0.1.0-1`, `0.1.0-0.dev20261211200255.aef8eee` |
+| the binary's `version` field | the base version only | `0.1.0` |
+
+The revision is packaging metadata, so a binary that carried it would claim a
+version no release ever had, and an operator comparing the binary against a tag
+would find no such tag. The dirty fact does not travel in the version at all: it is
+reported in `treeState`, which is why `version` stays a version a release actually
+had.
+
+A development build's revision is `0.dev<commit-time>.<short-commit>`, and the
+leading `0` is what carries the ordering: Debian compares the revision lexically, so
+a development build sorts below the release revision `1` and installing the release
+is an upgrade rather than a downgrade. The form avoids `~` and `+` because Debian
+accepts both and Docker rejects both as an invalid reference, so a shared string
+carrying either could not tag an image. The timestamp comes from the commit rather
+than from the build, so one commit produces one version on every machine and a
+clock that steps backwards cannot invert the order.
+
+A development build publishes only its own tag. It does not move `latest` and does
+not take a release tag, because moving `latest` would point a run command at
+uncommitted code and taking the release tag would overwrite the bytes a published
+version already names.
+
 ### The version document has nine fields
 
 The contract is defined once in the `note--topsailai--binary-version-output-contract`

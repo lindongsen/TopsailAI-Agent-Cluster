@@ -2875,3 +2875,43 @@ a developer makes while working, and it presents as a version string that looks 
 release with a suffix rather than like a packaging mistake. A structural assertion on the
 script is the only check that covers the path a test build does not exercise, and the
 paired assertion on the package version is what stops the fix from over-reaching.
+
+## A probe that returns the same output for both cases proves nothing
+
+Trigger: while checking whether Docker accepts a `~dirty` tag, `docker image inspect` was run
+against `agent-cluster-server:0.1.0~dirty` and against the new `0.1.0-0.dev...` form. Both printed
+`[]` with exit 1, and the earlier reading of that output was reported to the human as "Docker rejects
+`~dirty` and accepts the dev form". The output was identical for both, so it distinguished nothing.
+`docker image inspect` on this daemon does not parse the reference format at all; it returns an empty
+array for any name it does not hold.
+
+Action: before treating a probe as evidence, run it against a case that must produce the opposite
+result and confirm the outputs differ. Here `docker tag <existing> <candidate>` parses the reference,
+and it produced `rc=0` for the dev form and `Error parsing reference: ... is not a valid repository`
+for both `~dirty` and `+meta`. That is a discriminator. A probe whose two cases print the same bytes
+is a probe that measured nothing, whatever the exit code says.
+
+Why this prevents recurrence: an empty result reads as a rejection, and a rejection is exactly the
+answer the hypothesis predicted, so the confirmation feels earned. The failure direction is the
+dangerous one: a real constraint gets reported on the strength of a command that never evaluated it,
+and the next person inherits a rule with no evidence behind it. The tell is that the control case and
+the test case are indistinguishable; a real discriminator must disagree with itself across the two.
+
+## A substring assertion cannot count the sites it is meant to guard
+
+Trigger: the guard for "the version is resolved once, through one function" asserted
+`strings.Contains(script, 'resolve_version || die ...')`. Deliberately bypassing the build site with
+`VERSION=$(default_version)` left the `--print-version` site intact, so the substring still matched and
+the test stayed green while the two call sites had begun deriving the version independently. That is
+precisely the drift the assertion existed to prevent.
+
+Action: when the property is "every site does X", assert the count, not the presence. Here
+`strings.Count(...) != 2` fails with `resolves the version at 1 sites, want 2`, which names the defect
+instead of hiding it. The same rule applies to any guard over a set of call sites: a presence check
+answers "at least one", and "at least one" is satisfied by the broken state.
+
+Why this prevents recurrence: a presence assertion is written by copying the string out of the source,
+so it looks like it names the rule. It actually names one occurrence, and the occurrence it happens to
+match is usually the one that was not broken. The deliberate-break step is what exposes this: the first
+three breaks failed loudly and the fourth passed silently, and only running all four separated a real
+guard from a decorative one.

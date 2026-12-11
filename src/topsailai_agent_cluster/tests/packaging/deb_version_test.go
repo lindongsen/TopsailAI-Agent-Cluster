@@ -226,19 +226,19 @@ func TestDebCLIVersionJSONIsMachineReadable(t *testing.T) {
 }
 
 // TestDebBuilderInjectsTheCleanVersionIntoBinaries proves the packaging script
-// never lets a Debian ordering marker reach a binary's own identity.
+// never lets packaging metadata reach a binary's own identity.
 //
 // The runtime assertions above cannot catch this defect, and that is why this
-// test exists. The packaging harness always passes `--version 0.0.0-test`, so
-// `default_version` never runs and the `~dirty` suffix is never produced during a
-// test build. The defect therefore appears only in a real build from a dirty
-// tree, which is exactly the build a developer makes while working, and it
-// appeared once as `agent-cluster-server 0.1.0~dirty` in a shipped package.
+// test exists. The packaging harness always passes `--version` and `--revision`,
+// so neither `default_version` nor `default_revision` runs during a test build.
+// The defect therefore appears only in a real build, which is exactly the build a
+// developer makes while working, and it appeared once as
+// `agent-cluster-server 0.1.0~dirty` in a shipped package.
 //
 // The check is structural because the property is structural: the script must
 // route every binary injection through `binary_version`, and that helper must
-// strip the marker. Asserting the shape of the script is the only way to prove
-// the rule holds for the paths a test build does not exercise.
+// report the base version. Asserting the shape of the script is the only way to
+// prove the rule holds for the paths a test build does not exercise.
 func TestDebBuilderInjectsTheCleanVersionIntoBinaries(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "make-deb.sh"))
 	if err != nil {
@@ -246,11 +246,11 @@ func TestDebBuilderInjectsTheCleanVersionIntoBinaries(t *testing.T) {
 	}
 	script := string(raw)
 
-	// The helper must strip everything from the first `~` onward. A helper that
-	// merely echoed VERSION would leave the marker in place while looking correct
-	// at every call site.
-	if !strings.Contains(script, `echo "${VERSION%%~*}"`) {
-		t.Fatal("binary_version does not strip the Debian ordering marker from the version it reports")
+	// The helper must report the base version and nothing else. It is the single
+	// seam both injection sites route through, so a helper that appended the
+	// revision would make every binary claim a version no release ever had.
+	if !strings.Contains(script, `echo "${VERSION}"`) {
+		t.Fatal("binary_version does not report the base version, so a binary can carry packaging metadata")
 	}
 
 	// Every binary injection must use the helper. A single site left on VERSION
@@ -266,10 +266,36 @@ func TestDebBuilderInjectsTheCleanVersionIntoBinaries(t *testing.T) {
 		}
 	}
 
-	// The package version must keep the marker, because dpkg needs it to sort a
-	// dirty build below the clean build of the same version. A fix that stripped
-	// it everywhere would satisfy the assertions above and break upgrade ordering.
-	if !strings.Contains(script, `version="${version}~dirty"`) {
-		t.Fatal("the package version no longer carries the dirty marker, so a dirty build can outrank its own release")
+	// The package version must carry the development revision, because dpkg needs
+	// it to sort a dirty build below the clean build of the same version. A fix
+	// that dropped it everywhere would satisfy the assertions above and break
+	// upgrade ordering.
+	if !strings.Contains(script, `echo "0.dev${commit_time}.${short_commit}"`) {
+		t.Fatal("the package version no longer carries a development revision, so a dirty build can outrank its own release")
+	}
+
+	// The development revision must not use `~` or `+`. Debian accepts both and
+	// Docker rejects both as `invalid reference format`, so a shared string
+	// carrying either cannot tag an image. The leading `0` is what carries the
+	// ordering instead, and it is the part a later edit is most likely to drop.
+	if strings.Contains(script, `~dirty`) {
+		t.Fatal("the packaging script still produces a `~dirty` version, which Docker rejects as an invalid reference")
+	}
+	if !strings.Contains(script, `echo "0.dev`) {
+		t.Fatal("the development revision does not start with `0.dev`, so it cannot sort below the release revision `1`")
+	}
+
+	// The revision must be resolved once, through one function, at both sites
+	// that need it: the printed value and the built value have to agree. Two
+	// derivations would let the pinned version and the built version drift, and
+	// the drift would appear as a set of packages whose dependencies name a
+	// version never produced.
+	//
+	// The count is asserted rather than a substring, because one surviving call
+	// site satisfies a substring check while the other silently derives its own
+	// version. That is the defect this assertion exists to catch, and a
+	// presence-only check was measured to pass with the build site bypassed.
+	if got := strings.Count(script, `resolve_version || die "cannot resolve the package version"`); got != 2 {
+		t.Fatalf("the packaging script resolves the version at %d sites, want 2 (the printed value and the built value), so the two can disagree", got)
 	}
 }

@@ -49,10 +49,46 @@ DEB_BUILDER := scripts/make-deb.sh
 IMAGE_REPO := agent-cluster-server
 RELEASE_VERSION := $(shell cat VERSION 2>/dev/null)
 COMMIT_SHORT := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
-IMAGE_TAG := $(if $(RELEASE_VERSION),$(RELEASE_VERSION),$(COMMIT_SHORT))
+# The image tag is the package version, not the bare VERSION file, so the image
+# and the package carry one string. A release therefore tags `0.1.0-1` and a
+# development build tags `0.1.0-0.dev<commit-time>.<sha>`.
+#
+# It is resolved through the same script the packages use, because a second
+# derivation would let the image and the package disagree about which build they
+# are, and the disagreement would be invisible until an operator compared the two
+# artifacts. The origin check keeps it a simple variable, so the script runs once
+# per make invocation instead of once per reference, and an override from the
+# environment or the command line still wins.
+ifeq ($(origin IMAGE_TAG),undefined)
+IMAGE_TAG := $(shell bash $(DEB_BUILDER) --print-version 2>/dev/null || echo unknown)
+endif
+# The revision is the part after the first hyphen, which is what distinguishes a
+# release from a development build. It is read from the resolved tag rather than
+# probed again, so an overridden IMAGE_TAG cannot disagree with the branch.
+IMAGE_REVISION := $(word 2,$(subst -, ,$(IMAGE_TAG)))
+IMAGE_IS_RELEASE := $(if $(filter 1,$(IMAGE_REVISION)),1,)
+# The base version, which is what a binary reports about itself. It is the tag
+# with the revision removed, so the image tag and the binary's own `version`
+# field come from one resolved string and cannot disagree. The revision is
+# packaging metadata: injecting it would make the binary claim a version no
+# release ever had.
+IMAGE_VERSION := $(firstword $(subst -, ,$(IMAGE_TAG)))
 IMAGE_DOCKERFILE := docker/Dockerfile
 IMAGE_NETWORK := host
 IMAGE_NAME := $(IMAGE_REPO):$(IMAGE_TAG)
+# A release publishes its own tag, the commit tag and `latest`. A development
+# build publishes only its own tag: moving `latest` would point a run command at
+# uncommitted code, and taking the release tag would overwrite the bytes a
+# published version already names. The commit is not lost, because the
+# development tag carries the short commit itself.
+#
+# This sits below IMAGE_NAME because `:=` expands immediately, so a block placed
+# above it would capture an empty name and tag nothing.
+ifeq ($(IMAGE_IS_RELEASE),1)
+IMAGE_TAGS := -t $(IMAGE_NAME) -t $(IMAGE_REPO):sha-$(COMMIT_SHORT) -t $(IMAGE_REPO):latest
+else
+IMAGE_TAGS := -t $(IMAGE_NAME)
+endif
 
 # Runtime wiring for `make image-run`. The container publishes both ports on the
 # host so endpoints reach it through a bridge gateway address instead of the
@@ -673,17 +709,20 @@ deb-clean:
 
 # Builds the server image. The context is the project directory and .dockerignore
 # keeps the 183 MB .tmp tree, the databases and the TLS private keys out of it.
-# Both the commit tag and `latest` point at the same build so a run command can
-# use either name without silently picking a different image.
+#
+# The tag set is decided by IMAGE_TAGS, so a release publishes its own tag, the
+# commit tag and `latest`, while a development build publishes only its own tag.
+# The build arg carries the same string the tag names, so the image's own
+# `version` field and its tag cannot disagree about which build it is.
 image: image-build
 
 image-build:
 	docker build --network $(IMAGE_NETWORK) -f $(IMAGE_DOCKERFILE) \
-		--build-arg VERSION=$(if $(RELEASE_VERSION),$(RELEASE_VERSION),$(VERSION)) \
+		--build-arg VERSION=$(IMAGE_VERSION) \
 		--build-arg COMMIT=$(COMMIT) \
 		--build-arg TREE_STATE=$(TREE_STATE) \
 		--build-arg BUILD_TIME=$(BUILD_TIME) \
-		-t $(IMAGE_NAME) -t $(IMAGE_REPO):sha-$(COMMIT_SHORT) -t $(IMAGE_REPO):latest .
+		$(IMAGE_TAGS) .
 
 # Runs the image with the ports published on the host. Publishing is what makes
 # the container address-independent: endpoints dial a bridge gateway address, so
