@@ -88,11 +88,25 @@ func TestMakefilePassesTheVersionBuildArguments(t *testing.T) {
 	}
 	makefile := string(content)
 
-	for _, name := range []string{"VERSION", "COMMIT", "BUILD_TIME"} {
-		want := "--build-arg " + name + "=$(" + name + ")"
+	// VERSION is passed from the release version when the VERSION file exists, so
+	// the assertion names the release variable rather than the raw one. COMMIT and
+	// BUILD_TIME are passed directly.
+	for _, want := range []string{
+		"--build-arg VERSION=$(if $(RELEASE_VERSION),$(RELEASE_VERSION),$(VERSION))",
+		"--build-arg COMMIT=$(COMMIT)",
+		"--build-arg BUILD_TIME=$(BUILD_TIME)",
+	} {
 		if !strings.Contains(makefile, want) {
 			t.Errorf("the image-build target does not pass %q; the Dockerfile would fall "+
 				"back to its defaults and the image would report no release identity", want)
 		}
+	}
+
+	// The image must carry a commit tag beside the release tag, because a version
+	// alone cannot say which source produced the image: two builds of 0.1.0 from
+	// different commits are indistinguishable by version.
+	if !strings.Contains(makefile, "-t $(IMAGE_REPO):sha-$(COMMIT_SHORT)") {
+		t.Errorf("the image-build target does not tag the image with sha-$(COMMIT_SHORT); " +
+			"a version tag alone cannot identify the source commit")
 	}
 }

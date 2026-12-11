@@ -35,13 +35,6 @@ const debTestSite = "test-site"
 // injection reached the binary.
 const debTestVersion = "0.0.0-test"
 
-// debMinEpoch is the lowest Debian epoch a package may carry. It is a floor
-// rather than an exact value because the epoch is a one-way ratchet: a future
-// scheme may raise it again, and this test must not have to change for that.
-// It must never be lowered, because a lower epoch sorts below what is already
-// installed and dpkg then reports a downgrade.
-const debMinEpoch = 2
-
 // debLayoutDirs is the real directory set that makes one directory show the
 // whole product, with the permission string dpkg-deb reports. A symlink here
 // would silently redirect a write to whatever filesystem the link names, which
@@ -349,8 +342,7 @@ func readDebPackage(dest, role, site string) (*debPackage, error) {
 	pkg.conffiles = readConffiles(control)
 
 	// The version, dependency and virtual-name fields are read separately
-	// because the epoch only exists in the control metadata, never in the file
-	// name.
+	// because they live in the control metadata, never in the file name.
 	fields, err := exec.Command("dpkg-deb", "-f", pkg.path, "Version", "Depends", "Provides").Output()
 	if err != nil {
 		return nil, err
@@ -720,80 +712,70 @@ func TestDebPackagedConfigUsesRelativePaths(t *testing.T) {
 	}
 }
 
-// TestDebPackagesCarryAMonotonicEpoch proves every package carries a Debian
-// epoch in its control Version field. Without an epoch, a tag-derived version
-// such as 1.0.0+2304+g8d653f5d sorts BELOW the hash-derived versions that were
-// installed before this convention (4e160caf-4), so dpkg reports a downgrade
-// and an operator cannot tell an upgrade from a rollback. The epoch is the only
-// component that outranks every earlier scheme, so it must be present and it
-// must be identical across every package that depends on another.
-func TestDebPackagesCarryAMonotonicEpoch(t *testing.T) {
+// TestDebPackagesCarryNoEpochAndAReleaseVersion proves every package states a
+// plain release version and no Debian epoch.
+//
+// The epoch existed to outrank versions installed under an older numbering
+// scheme. This project has no such history to preserve: the fleet is small, every
+// node is reinstalled from scratch, and an epoch adds a component that has to be
+// reasoned about forever. A version that starts at 0.1.0 and only ever rises sorts
+// correctly on its own, so the epoch is deliberately absent.
+//
+// The absence is asserted rather than merely not checked, because an epoch that
+// reappears by accident is invisible: dpkg accepts it, the package installs, and
+// the only symptom is that the version string no longer matches the release the
+// VERSION file declares.
+func TestDebPackagesCarryNoEpochAndAReleaseVersion(t *testing.T) {
 	packages := buildDebPackages(t)
 
-	var epoch string
 	for _, role := range []string{"node", "server", "endpoint", "config-server", "config-endpoint"} {
 		pkg := packages[role]
 		if pkg.version == "" {
 			t.Fatalf("the %s package reports no Version field", role)
 		}
-		index := strings.Index(pkg.version, ":")
-		if index <= 0 {
-			t.Fatalf("the %s package version %q carries no Debian epoch; a tag-derived "+
-				"version sorts below the hash-derived versions already installed, so dpkg "+
-				"reports a downgrade", role, pkg.version)
+		if strings.Contains(pkg.version, ":") {
+			t.Fatalf("the %s package version %q carries a Debian epoch; this project has no "+
+				"older numbering scheme to outrank, so the version is the plain release "+
+				"version and the epoch must stay absent", role, pkg.version)
 		}
-		current := pkg.version[:index]
-		if epoch == "" {
-			epoch = current
-			continue
+		// The upstream part is the release version, so it must be the version the
+		// builder was given rather than one it derived. debTestVersion carries a
+		// Debian revision suffix, and the upstream part is everything before it.
+		upstream := pkg.version
+		if index := strings.Index(upstream, "-"); index >= 0 {
+			upstream = upstream[:index]
 		}
-		if current != epoch {
-			t.Fatalf("the %s package epoch %q differs from %q; the role packages pin the "+
-				"node version exactly, so a differing epoch makes the dependency "+
-				"unsatisfiable", role, current, epoch)
+		wantUpstream := debTestVersion
+		if index := strings.Index(wantUpstream, "-"); index >= 0 {
+			wantUpstream = wantUpstream[:index]
+		}
+		if upstream != wantUpstream {
+			t.Fatalf("the %s package upstream version is %q, want %q; the builder must use "+
+				"the version it was given rather than deriving one", role, upstream, wantUpstream)
 		}
 	}
 
-	// The epoch is a one-way ratchet. It was raised to 2 because the fleet had
-	// been deployed at 1:2.0.0-1 and the next release was numbered 1.3.0, so
-	// every install printed a downgrade warning while succeeding. Lowering it
-	// again would reintroduce exactly that, and the warning would then hide a
-	// real downgrade instead of being noise. Asserting a floor rather than the
-	// exact value lets a future scheme raise it again without editing this test.
-	//
-	// Compared as integers, not as strings: "10" sorts below "2" lexically, so a
-	// string comparison would reject a legitimately raised epoch.
-	epochNumber, err := strconv.Atoi(epoch)
-	if err != nil {
-		t.Fatalf("the package epoch %q is not a number: %v", epoch, err)
-	}
-	if epochNumber < debMinEpoch {
-		t.Fatalf("the package epoch is %d, below the required floor %d; lowering the "+
-			"epoch makes every package sort below what is already installed, so dpkg "+
-			"reports a downgrade and an operator cannot tell an upgrade from a rollback",
-			epochNumber, debMinEpoch)
-	}
-
-	// The epoch must stay out of the file name: a colon in a path breaks scp and
-	// several artifact steps, even though dpkg reads the epoch from the package.
+	// A colon in a path breaks scp and several artifact steps. With no epoch the
+	// file name cannot carry one, and this assertion keeps that true if an epoch
+	// is ever reintroduced without updating the naming rule.
 	for _, role := range []string{"node", "server", "endpoint", "config-server", "config-endpoint"} {
 		if strings.Contains(filepath.Base(packages[role].path), ":") {
-			t.Fatalf("the %s package file name %q contains a colon; the epoch belongs in "+
-				"the control Version field only", role, filepath.Base(packages[role].path))
+			t.Fatalf("the %s package file name %q contains a colon; a version with an epoch "+
+				"belongs in the control field only, never in a path", role, filepath.Base(packages[role].path))
 		}
 	}
 
 	// Every package that depends on the node package must declare the same
-	// compatibility window, and the window must carry the epoch. A bound without
-	// the epoch never matches the installed node package and dpkg refuses the
-	// install. The config packages depend on it too, so they belong in this check
-	// rather than only the binary packages.
+	// compatibility window, and the window must be the plain version range. A
+	// bound carrying an epoch would never match a package that has none, and dpkg
+	// would refuse the install. The config packages depend on it too, so they
+	// belong in this check rather than only the binary packages.
 	//
 	// The dependency is a window rather than an exact pin so a patch release
 	// installs alone. Asserting the window here is what keeps that property from
 	// silently reverting to `=`: an exact pin still satisfies a "names the node
 	// package" check, so a weaker assertion would not notice.
-	floor, ceiling := debCompatWindow(t, epoch)
+	floor, ceiling := debCompatWindow(t)
 	for _, role := range []string{"server", "endpoint", "config-server", "config-endpoint"} {
 		for _, bound := range []string{
 			"agent-cluster-node (>= " + floor + ")",
@@ -814,8 +796,8 @@ func TestDebPackagesCarryAMonotonicEpoch(t *testing.T) {
 //
 // It is derived rather than hardcoded so a change to debTestVersion does not
 // require editing every assertion, and so the test states the rule instead of one
-// instance of it.
-func debCompatWindow(t *testing.T, epoch string) (floor, ceiling string) {
+// instance of it. The window carries no epoch, because the packages carry none.
+func debCompatWindow(t *testing.T) (floor, ceiling string) {
 	t.Helper()
 	base := debTestVersion
 	if index := strings.Index(base, "-"); index >= 0 {
@@ -833,8 +815,8 @@ func debCompatWindow(t *testing.T, epoch string) (floor, ceiling string) {
 	if err != nil {
 		t.Fatalf("the test version %q has a non-numeric minor: %v", debTestVersion, err)
 	}
-	return fmt.Sprintf("%s:%d.%d.0", epoch, major, minor),
-		fmt.Sprintf("%s:%d.%d.0", epoch, major, minor+1)
+	return fmt.Sprintf("%d.%d.0", major, minor),
+		fmt.Sprintf("%d.%d.0", major, minor+1)
 }
 
 // TestDebConfigPackageNamesCarryTheSite proves a config package name carries the
@@ -875,15 +857,10 @@ func TestDebConfigPackageNamesCarryTheSite(t *testing.T) {
 	// install without rebuilding the site config package, which carries the
 	// node's identity and TLS material and is therefore the most expensive
 	// artifact to rebuild.
-	//
-	// The epoch is read from the built node package rather than assumed, so this
-	// test keeps checking the real window if the epoch is ever raised again.
-	nodeVersion := packages["node"].version
-	epochIndex := strings.Index(nodeVersion, ":")
-	if epochIndex < 0 {
-		t.Fatalf("the node package version %q carries no epoch", nodeVersion)
-	}
-	floor, ceiling := debCompatWindow(t, nodeVersion[:epochIndex])
+	// The window is derived from the test version rather than read from the built
+	// package, because the packages carry no epoch to strip and the derivation is
+	// the same rule the builder applies.
+	floor, ceiling := debCompatWindow(t)
 	for role, name := range map[string]string{
 		"endpoint": "agent-cluster-config-endpoint",
 		"server":   "agent-cluster-config-server",

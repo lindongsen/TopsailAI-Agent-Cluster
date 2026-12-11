@@ -276,7 +276,7 @@ func TestDebProviderPackageShipsNoMock(t *testing.T) {
 			base, "agent-cluster-provider-"+debProviderType+"_")
 	}
 	if strings.Contains(base, ":") {
-		t.Fatalf("the Provider package file name %q contains a colon; the epoch belongs "+
-			"in the control Version field only", base)
+		t.Fatalf("the Provider package file name %q contains a colon; a version with an "+
+			"epoch belongs in the control field only, never in a path", base)
 	}
 }

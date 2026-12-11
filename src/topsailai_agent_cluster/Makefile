@@ -32,16 +32,24 @@ DEB_DIR ?= .tmp/deb
 DEB_BUILD_DIR ?= .tmp/deb/build
 LAUNCHER := scripts/start-local-cluster.sh
 DEB_BUILDER := scripts/make-deb.sh
-# Container image for the server. The tag defaults to the commit the image was
-# built from, so an image always identifies its source; `latest` is added as a
-# convenience alias for the same build.
+# Container image for the server. The release tag comes from the VERSION file, so
+# the image and the Debian package state the same product version instead of each
+# inventing one. A tree without a VERSION file falls back to the commit hash, which
+# keeps a scratch build identifiable without pretending it is a release.
+#
+# Every build also carries a `sha-<commit>` tag, because a version alone cannot say
+# which source produced the image: two builds of 0.1.0 from different commits are
+# indistinguishable by version, and the commit tag is what separates them. `latest`
+# is a moving alias for the newest release and is never a deployment reference.
 #
 # The build uses the host network because this host's containers have no outbound
 # route: the default bridge resolves nothing and even a direct IP connection
 # times out, so `go mod download` cannot reach a module proxy. The host network
 # borrows the host's resolver and route, which is the only path that works here.
 IMAGE_REPO := agent-cluster-server
-IMAGE_TAG := $(shell git rev-parse --short HEAD)
+RELEASE_VERSION := $(shell cat VERSION 2>/dev/null)
+COMMIT_SHORT := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+IMAGE_TAG := $(if $(RELEASE_VERSION),$(RELEASE_VERSION),$(COMMIT_SHORT))
 IMAGE_DOCKERFILE := docker/Dockerfile
 IMAGE_NETWORK := host
 IMAGE_NAME := $(IMAGE_REPO):$(IMAGE_TAG)
@@ -150,7 +158,7 @@ DEB_SITE_ARGS = $(call deb_arg,--site,$(DEB_SITE)) \
         test-clean \
         bdd integration \
         deb deb-node deb-server deb-endpoint deb-config-server deb-config-endpoint deb-provider \
-        deb-inspect deb-clean \
+        deb-inspect deb-clean release-check \
         image image-build image-run image-stop image-inspect image-clean \
         server-start server-stop server-restart server-status \
         endpoint-start endpoint-stop endpoint-restart endpoint-status \
@@ -555,6 +563,33 @@ deb-provider:
 	@mkdir -p $(DEB_DIR)
 	@bash $(DEB_BUILDER) --role provider --provider-type $(DEB_PROVIDER_TYPE) --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS)
 
+# Verifies that the release identity is internally consistent before an artifact
+# is built. It is a separate target rather than a prerequisite of `deb`, because a
+# daily build must not be blocked by a missing tag: the check exists for the moment
+# a release is declared, not for every compile.
+#
+# The tag comparison is the part that cannot be inferred. VERSION states what the
+# release is, and the tag states which commit carries it; when they disagree, one
+# of them is stale and the artifact would be published under a version that no
+# commit claims.
+release-check:
+	@version=$$(cat VERSION 2>/dev/null | tr -d '[:space:]'); \
+	if [ -z "$$version" ]; then \
+		echo "ERROR: VERSION is missing or empty" >&2; exit 1; \
+	fi; \
+	case "$$version" in \
+		0.[0-9]*.[0-9]*) ;; \
+		*) echo "ERROR: VERSION holds '$$version'; the scheme is 0.x.y and the major stays 0 until 1.0.0 is authorised" >&2; exit 1 ;; \
+	esac; \
+	if ! git diff --quiet HEAD 2>/dev/null; then \
+		echo "ERROR: the working tree is dirty; a release is built from a committed tree" >&2; exit 1; \
+	fi; \
+	tag=$$(git describe --tags --exact-match 2>/dev/null || true); \
+	if [ "$$tag" != "v$$version" ]; then \
+		echo "ERROR: HEAD is tagged '$$tag' but VERSION says $$version; tag the commit v$$version" >&2; exit 1; \
+	fi; \
+	echo "release $$version is consistent with tag v$$version"
+
 # Builds every package. Packages left by an earlier version are removed first: a
 # directory holding two versions of the same package is what `dpkg -i *.deb`
 # picks up, and it installs whichever file the shell happens to expand last. The
@@ -628,10 +663,10 @@ image: image-build
 
 image-build:
 	docker build --network $(IMAGE_NETWORK) -f $(IMAGE_DOCKERFILE) \
-		--build-arg VERSION=$(VERSION) \
+		--build-arg VERSION=$(if $(RELEASE_VERSION),$(RELEASE_VERSION),$(VERSION)) \
 		--build-arg COMMIT=$(COMMIT) \
 		--build-arg BUILD_TIME=$(BUILD_TIME) \
-		-t $(IMAGE_NAME) -t $(IMAGE_REPO):latest .
+		-t $(IMAGE_NAME) -t $(IMAGE_REPO):sha-$(COMMIT_SHORT) -t $(IMAGE_REPO):latest .
 
 # Runs the image with the ports published on the host. Publishing is what makes
 # the container address-independent: endpoints dial a bridge gateway address, so

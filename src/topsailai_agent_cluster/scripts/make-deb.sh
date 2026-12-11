@@ -86,20 +86,6 @@ LOCAL_CERTS="/opt/agent-cluster/certs"
 # directories inside OPT_DIR, so the whole product is one real tree.
 OPT_DIR="/opt/agent-cluster"
 SBIN_DIR="/usr/local/sbin"
-# Debian compares the epoch before every other component, so a change of version
-# scheme can never sort below an already-installed package. The hash-derived
-# versions installed before this convention (for example 4e160caf-4) sort above
-# any tag-derived 1.x version, so the epoch is what turns the tag scheme into an
-# upgrade instead of a downgrade. Bump it only when the scheme changes again.
-#
-# Raised to 2 on 2026-11-21. The fleet had been deployed at 1:2.0.0-1 and the
-# release after it was numbered 1.3.0, so every install printed
-# "downgrading ... from 1:2.0.0-1 to 1:1.3.0-1" while succeeding. The version
-# string cannot fix that, because 1.3.0 is genuinely lower than 2.0.0. The epoch
-# is the only component that outranks the whole version string, so raising it
-# once makes every later release sort above everything installed under epoch 1,
-# whatever number the release carries. It is a one-way ratchet: never lower it.
-DEB_EPOCH="2"
 
 ROLE=""
 DEST=""
@@ -168,31 +154,56 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# A Debian version must start with a digit and must not carry a hyphen in the
-# upstream part, so a tag-derived description is normalised before use. The
-# commit count keeps successive builds of the same tag ordered, and the short
-# hash keeps two builds of the same count distinguishable.
+# The release version has exactly one source: the VERSION file at the project
+# root. Deriving it from git instead made the number a function of the commit
+# count, so editing a document raised the version and no release could state a
+# semantic version at all. The file is what lets a human decide that a change is
+# a feature (raise x) or a fix (raise y), which is the whole point of the scheme.
 #
-# A dirty tree sorts BELOW the clean build of the same commit: `~` is the Debian
-# "sorts before" marker, while the `+` that a plain hyphen would become sorts
-# above. A local experiment build must never outrank the committed build it was
-# derived from, otherwise installing it silently pins the host to an uncommitted
-# tree that no later clean build can upgrade.
+# A missing or empty file is a hard failure rather than a fallback. A silent
+# default produces a version nobody can explain, and the build still succeeds, so
+# the mistake surfaces only when an operator compares two artifacts.
+#
+# A dirty tree sorts BELOW the clean build of the same version: `~` is the Debian
+# "sorts before" marker. A local experiment build must never outrank the
+# committed release it was derived from, otherwise installing it silently pins
+# the host to an uncommitted tree that no later clean build can upgrade.
 function default_version() {
-    local described
-    described=$(cd "${PROJECT_DIR}" && git describe --tags --always --dirty 2>/dev/null) || described=""
-    if [ -z "${described}" ]; then
-        echo "0.0.0"
-        return
+    local version_file="${PROJECT_DIR}/VERSION" version
+    if [ ! -f "${version_file}" ]; then
+        echo "ERROR: ${version_file} is missing; the release version has one source" >&2
+        return 1
     fi
-    described="${described#v}"
-    described="${described//-dirty/~dirty}"
-    described="${described//-/+}"
-    described="${described//_/+}"
-    case "${described}" in
-        [0-9]*) echo "${described}" ;;
-        *) echo "0.0.0+git${described}" ;;
+    version=$(tr -d '[:space:]' <"${version_file}")
+    if [ -z "${version}" ]; then
+        echo "ERROR: ${version_file} is empty" >&2
+        return 1
+    fi
+    # The scheme is 0.x.y and the major stays 0 until a human authorises 1.0.0.
+    # Rejecting anything else here keeps a typo from producing a version the
+    # release rules forbid, and it is the only place that can refuse it before an
+    # artifact exists.
+    case "${version}" in
+        0.[0-9]*.[0-9]*) ;;
+        *)
+            echo "ERROR: ${version_file} holds '${version}'; the scheme is 0.x.y and the major stays 0 until 1.0.0 is authorised" >&2
+            return 1
+            ;;
     esac
+    # A snapshot produced by `git archive` carries no repository metadata, so the
+    # dirty probe cannot run there. Treating that failure as dirty would label
+    # every snapshot build `~dirty`, which sorts below the clean build of the same
+    # version and would make a real release uninstallable over its own snapshot.
+    #
+    # The probe asks git whether it is inside a work tree rather than testing for
+    # a `.git` directory, because this project is a subdirectory of the repository
+    # and `.git` lives at the repository root. A `.git` test here is always false,
+    # which silently disables dirty detection and labels a dirty build clean.
+    if git -C "${PROJECT_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1 &&
+        ! git -C "${PROJECT_DIR}" diff --quiet HEAD 2>/dev/null; then
+        version="${version}~dirty"
+    fi
+    echo "${version}"
 }
 
 # The compatibility window a role package declares for its sibling packages.
@@ -227,7 +238,7 @@ function compat_window() {
             minor="0"
             ;;
     esac
-    echo "${DEB_EPOCH}:${major}.${minor}.0 ${DEB_EPOCH}:${major}.$((minor + 1)).0"
+    echo "${major}.${minor}.0 ${major}.$((minor + 1)).0"
 }
 
 # Renders one sibling dependency with the compatibility window, so the rule is
@@ -245,7 +256,9 @@ function version_range() {
 # git, and a commit landing between two builds yields a set whose role packages
 # depend on a controller version that was never produced.
 if [ "${PRINT_VERSION}" -eq 1 ]; then
-    [ -n "${VERSION}" ] || VERSION=$(default_version)
+    if [ -z "${VERSION}" ]; then
+        VERSION=$(default_version) || die "cannot resolve the release version"
+    fi
     echo "${VERSION}"
     exit 0
 fi
@@ -291,7 +304,12 @@ BUILD_DIR=$(readlink -m "${BUILD_DIR}") || die "cannot resolve --build-dir ${BUI
 [ "${DEST}" != "${BUILD_DIR}" ] ||
     die "--dest and --build-dir must differ; the staging tree must not sit in the output directory"
 
-[ -n "${VERSION}" ] || VERSION=$(default_version)
+# A version that cannot be resolved is a build failure, not an empty string. The
+# script runs without `set -e`, so a bare assignment would swallow the error and
+# produce a package whose version is blank.
+if [ -z "${VERSION}" ]; then
+    VERSION=$(default_version) || die "cannot resolve the release version"
+fi
 [ -n "${ARCH}" ] || ARCH=$(dpkg --print-architecture 2>/dev/null) ||
     die "cannot determine the target architecture; pass --arch"
 FULL_VERSION="${VERSION}-${REVISION}"
@@ -300,10 +318,13 @@ FULL_VERSION="${VERSION}-${REVISION}"
 # because a local offset would make two builds of the same commit look different
 # for a reason that has nothing to do with the code.
 BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-# The epoch belongs in the control Version field only. A colon in a file name
-# breaks scp and several artifact steps, so the file keeps the plain version and
-# dpkg still compares the epoch carried inside the package.
-CONTROL_VERSION="${DEB_EPOCH}:${FULL_VERSION}"
+# The control Version field carries the plain upstream version and the Debian
+# revision, with no epoch. The epoch existed to outrank versions installed under
+# an older numbering scheme, and this project has no such history to preserve:
+# the fleet is small, every node is reinstalled from scratch, and an epoch would
+# add a component that has to be reasoned about forever. A version that starts at
+# 0.1.0 and only ever rises needs no epoch to sort correctly.
+CONTROL_VERSION="${FULL_VERSION}"
 # A config package is named after the role it configures and the site it belongs
 # to. The role keeps the server and endpoint config packages distinct; the site
 # keeps two sites' packages distinct, because they carry identical names and

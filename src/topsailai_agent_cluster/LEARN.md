@@ -2745,3 +2745,53 @@ used" is indistinguishable from "the input form is unsupported". Implementing th
 have added a second way to do what already worked, while the silent discard stayed. Measuring first
 converts the request into a fact about the current behaviour, and the fact pointed at a different
 defect: the precedence between an explicit argument and a stream, which is correct but invisible.
+
+## A dirty probe that tests for `.git` in a subdirectory project is always false
+
+Trigger: while moving the release version from `git describe` to a `VERSION` file, the dirty
+probe was written as `[ -d "${PROJECT_DIR}/.git" ] && ! git diff --quiet HEAD`. The intent was
+to skip the probe in a `git archive` snapshot, which has no repository metadata. Measured, the
+guard was always false: this project is a subdirectory of the repository, so `.git` lives at the
+repository root and never at `PROJECT_DIR`. Dirty detection was therefore silently disabled, and
+a dirty build reported the clean version `0.1.0` instead of `0.1.0~dirty`. The first version of
+the same probe had the opposite defect: it ran `git diff --quiet HEAD` unconditionally, so every
+snapshot build failed the probe and was labelled `~dirty`, which sorts below the clean build of
+the same version and would have made a real release uninstallable over its own snapshot.
+
+Action: ask git whether it is inside a work tree instead of testing for a `.git` directory:
+`git -C "${PROJECT_DIR}" rev-parse --is-inside-work-tree`. Then prove all three states, because
+each one exercises a different branch: a snapshot with no repository metadata, a clean committed
+tree, and a dirty tree. Here the measured results are `0.1.0`, `0.1.0` and `0.1.0~dirty`. A
+two-state test cannot see the defect, because the snapshot and the clean tree are supposed to
+agree and the dirty tree is the only one that differs.
+
+Why this prevents recurrence: a `.git` existence test reads as the obvious way to detect "is this
+a repository", and it is correct at a repository root, which is where such code is usually
+written. In a subdirectory project it is silently false, and the failure direction is the
+dangerous one: dirty detection stops working while every build still succeeds, so the only
+symptom is a version string that omits a suffix nobody expects to see. The unconditional form
+fails the other way and is louder, but it corrupts the ordering between a snapshot and its
+release. Both defects live in one line, and only the three-state measurement separates them.
+
+## A snapshot build proves nothing about uncommitted changes
+
+Trigger: the new `VERSION` file was created but not committed, and a snapshot was built to verify
+that the version resolves without git metadata. The snapshot resolved `0.1.0` and the check
+passed. It passed for the wrong reason: `git archive HEAD` packs only tracked files, so the
+snapshot contained the *old* `make-deb.sh` from HEAD and no `VERSION` at all. The old script
+derived the version from `git describe`, found no repository, and returned its `0.0.0` fallback.
+The verification therefore certified the previous implementation, not the change under test.
+
+Action: before using a snapshot to verify a change, confirm the snapshot contains the change.
+Check for a marker the change introduced, such as `grep -c 'DEB_EPOCH'` returning zero or the new
+function body being present, and check that every new file the change depends on exists in the
+extracted tree. When a new file is required, copy it in explicitly or commit it first, and state
+which of the two was done. A snapshot is a copy of HEAD, so it is evidence about HEAD and never
+about the working tree.
+
+Why this prevents recurrence: a snapshot build is the most convincing verification available,
+because it exercises the real packaging path in a clean tree. That credibility is exactly what
+makes the mistake invisible: the command succeeds, the version prints, and nothing distinguishes
+"the new code ran" from "the old code ran and happened to produce a plausible answer". The
+`0.0.0` fallback made the old code produce a *different* answer, which is the only reason the
+mistake was caught at all; a change whose old and new behaviour agree would have passed silently.
