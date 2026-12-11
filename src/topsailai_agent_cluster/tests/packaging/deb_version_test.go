@@ -428,6 +428,53 @@ func TestMakefileRequiresAnExplicitReleaseTarget(t *testing.T) {
 	}
 }
 
+// TestPlainDebRefusesAReleaseRevision proves a release revision cannot be
+// reached through the plain build target.
+//
+// `make deb DEB_REVISION=1` produces a release package while a separate
+// `make image-build` produces a development image, so the two artifacts of one
+// build disagree about which release they belong to. The plumbing that forwards
+// DEB_REVISION must stay, because `release` legitimately uses it, so the guard
+// is a marker only `release` sets rather than removing the variable.
+func TestPlainDebRefusesAReleaseRevision(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
+	if err != nil {
+		t.Fatalf("cannot read the Makefile: %v", err)
+	}
+	makefile := string(raw)
+
+	// The marker is declared empty, so an ordinary build never carries it.
+	if !strings.Contains(makefile, "DEB_RELEASE_REQUESTED :=\n") {
+		t.Fatal("the release marker is not declared empty, so the guard has nothing to test against")
+	}
+
+	// The guard refuses a non-empty revision unless the marker is set. Both
+	// halves matter: dropping the first half lets any revision through, and
+	// dropping the second half blocks `release` itself.
+	if !strings.Contains(makefile, `[ -z "$(DEB_REVISION)" ] || [ "$(DEB_RELEASE_REQUESTED)" = "1" ]`) {
+		t.Fatal("the deb target does not refuse a release revision, so a release package can be built beside a development image")
+	}
+
+	// The refusal names the remedy, because a bare rejection sends the operator
+	// to look for a flag that does not exist.
+	if !strings.Contains(makefile, "DEB_REVISION decides a release, so it is not a site value") {
+		t.Fatal("the refusal does not name the remedy, so the operator cannot tell what to run instead")
+	}
+
+	// `release` sets the marker, which is what lets it through. Without this the
+	// guard would block the one target allowed to pass it.
+	if !strings.Contains(makefile, "deb DEB_REVISION=$(REVISION) DEB_RELEASE_REQUESTED=1") {
+		t.Fatal("the release target does not set the marker, so the guard blocks the only target allowed to supply a release revision")
+	}
+
+	// The revision is not advertised as a site value. A documented site value is
+	// an invitation to set it, and the whole point of the guard is that setting
+	// it on a plain build is a defect rather than a supported use.
+	if strings.Contains(makefile, "Site values: DEB_VERSION DEB_REVISION") {
+		t.Fatal("DEB_REVISION is still advertised as a site value, so the documented surface invites the release flag the guard refuses")
+	}
+}
+
 // TestReleaseCheckRefusesAnExistingTag proves the gate is a pre-tag check.
 //
 // The previous version required HEAD to be already tagged, which meant it could

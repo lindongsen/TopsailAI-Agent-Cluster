@@ -159,6 +159,10 @@ DEB_VERSION :=
 # is the only target that supplies a release revision, and it refuses unless the
 # mechanical release conditions hold.
 DEB_REVISION :=
+# Set only by `release`, which is the one target allowed to supply a release
+# revision. It is a marker rather than a value, so `make deb DEB_REVISION=1`
+# cannot produce a release package beside a development image.
+DEB_RELEASE_REQUESTED :=
 DEB_ARCH :=
 DEB_CONFIG :=
 DEB_CERT :=
@@ -264,7 +268,7 @@ help:
 	@echo "                    (REVISION, default $(REVISION)); running it is the"
 	@echo "                    human approval, so it does the whole chain"
 	@echo ""
-	@echo "  Site values: DEB_VERSION DEB_REVISION DEB_ARCH DEB_CONFIG DEB_CERT"
+	@echo "  Site values: DEB_VERSION DEB_ARCH DEB_CONFIG DEB_CERT"
 	@echo "               DEB_KEY DEB_CA DEB_ADAPTERS"
 	@echo "  Config package: DEB_SITE is required and suffixes the package name,"
 	@echo "                  so two sites produce distinguishable artifacts"
@@ -703,7 +707,7 @@ release:
 	release_version="$$version-$(REVISION)"; \
 	echo "releasing $$release_version"; \
 	$(MAKE) --no-print-directory deb-clean || exit 1; \
-	$(MAKE) --no-print-directory deb DEB_REVISION=$(REVISION) DEB_SITE=$(DEB_SITE) || exit 1; \
+	$(MAKE) --no-print-directory deb DEB_REVISION=$(REVISION) DEB_RELEASE_REQUESTED=1 DEB_SITE=$(DEB_SITE) || exit 1; \
 	$(MAKE) --no-print-directory image-build IMAGE_TAG=$$release_version IMAGE_IS_RELEASE=1 || exit 1; \
 	package=$$(ls $(DEB_DIR)/agent-cluster-server_$$release_version*_amd64.deb 2>/dev/null | head -1); \
 	if [ -z "$$package" ]; then \
@@ -751,6 +755,7 @@ deb:
 	@[ -n "$(DEB_DIR)" ] || { echo "DEB_DIR is empty; refusing to build" >&2; exit 1; }
 	@[ -n "$(DEB_BUILD_DIR)" ] || { echo "DEB_BUILD_DIR is empty; refusing to build" >&2; exit 1; }
 	@[ -n "$(DEB_SITE)" ] || { echo "DEB_SITE is empty; a config package name carries its site, so pass DEB_SITE=<site>" >&2; exit 1; }
+	@[ -z "$(DEB_REVISION)" ] || [ "$(DEB_RELEASE_REQUESTED)" = "1" ] || { echo "DEB_REVISION decides a release, so it is not a site value; run 'make release REVISION=$(DEB_REVISION)' instead" >&2; exit 1; }
 	@rm -f $(DEB_DIR)/agent-cluster-*.deb
 	@version=$$(bash $(DEB_BUILDER) --print-version $(call deb_arg,--version,$(DEB_VERSION))) || exit 1; \
 	echo "building version $$version"; \
