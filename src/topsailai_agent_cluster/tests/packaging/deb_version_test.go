@@ -383,19 +383,48 @@ func TestMakefileRequiresAnExplicitReleaseTarget(t *testing.T) {
 	if !strings.Contains(makefile, "\nrelease:\n") {
 		t.Fatal("the Makefile has no release target, so the release sequence has no single entry point")
 	}
-	if !strings.Contains(makefile, "RELEASE_REVISION ?= 1") {
+	// The variable is named REVISION because that is the name the release
+	// documentation spells. A second spelling would let a documented command
+	// silently fall back to the default, which is the worst failure direction:
+	// no error, no warning, and a release built at the wrong revision.
+	if !strings.Contains(makefile, "\nREVISION ?= 1\n") {
 		t.Fatal("the release target does not state its revision, so two people can pick different revisions for one version")
 	}
-
-	// The release target must not tag. Tagging requires explicit human
-	// permission, so a build target that tagged would let a routine build
-	// publish a version nobody approved. The commands are printed as
-	// instructions instead, and this assertion is what keeps them printed.
-	if strings.Contains(makefile, "\tgit tag -a") || strings.Contains(makefile, "\tgit push origin v") {
-		t.Fatal("the release target executes git tag or git push, so a build can publish a version without explicit permission")
+	if strings.Contains(makefile, "RELEASE_REVISION") {
+		t.Fatal("the Makefile still uses RELEASE_REVISION, so the documented `make release REVISION=n` is silently ignored")
 	}
-	if !strings.Contains(makefile, `echo "  git tag -a v$$version`) {
-		t.Fatal("the release target does not print the tag command, so the operator is not told the next step")
+
+	// The release target does the whole chain, because running it is the human
+	// approval. A release that needs the operator to remember a follow-up
+	// command is a release that will be half-done, so the tag is created here
+	// rather than printed as a next step.
+	if !strings.Contains(makefile, "\tgit tag -a \"v$$version\"") {
+		t.Fatal("the release target does not create the tag, so a release leaves the tag local and has published nothing")
+	}
+	if !strings.Contains(makefile, "\tgit push origin \"v$$version\"") {
+		t.Fatal("the release target does not push the tag, so the release is invisible to every other checkout and to CI")
+	}
+	// The push is verified rather than assumed, because a push can report
+	// success for a ref that never landed.
+	if !strings.Contains(makefile, "git ls-remote --tags origin") {
+		t.Fatal("the release target does not verify the tag reached the remote")
+	}
+
+	// Both artifacts are verified to carry the same string before the tag is
+	// created. A tag names a release, and a release whose package and image
+	// disagree about its version cannot be rolled back to one pair of artifacts.
+	if !strings.Contains(makefile, "dpkg-deb -f \"$$package\" Version") {
+		t.Fatal("the release target does not read the package version back, so a mismatched package is tagged as a release")
+	}
+	if !strings.Contains(makefile, "org.opencontainers.image.version") {
+		t.Fatal("the release target does not read the image version label back, so a mismatched image is tagged as a release")
+	}
+
+	// The output directory is cleared by the release itself. Relying on
+	// `make clean` leaves a stale package behind, and a "newest artifact"
+	// lookup then reads the old value.
+	if !strings.Contains(makefile, "$(MAKE) --no-print-directory deb-clean") {
+		t.Fatal("the release target does not clear the packaging output directory, so a stale package can be read as the release")
 	}
 }
 

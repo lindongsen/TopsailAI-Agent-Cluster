@@ -260,10 +260,9 @@ help:
 	@echo "  deb-clean         remove the package output and staging trees"
 	@echo "  release-check     verify the mechanical release conditions and refuse"
 	@echo "                    when any fails; the tag must not exist yet"
-	@echo "  release           build the artifacts of one authorised release"
-	@echo "                    (RELEASE_REVISION, default $(RELEASE_REVISION));"
-	@echo "                    it does not tag, because tagging needs explicit"
-	@echo "                    human permission and is printed as a next step"
+	@echo "  release           build, verify, tag and push one authorised release"
+	@echo "                    (REVISION, default $(REVISION)); running it is the"
+	@echo "                    human approval, so it does the whole chain"
 	@echo ""
 	@echo "  Site values: DEB_VERSION DEB_REVISION DEB_ARCH DEB_CONFIG DEB_CERT"
 	@echo "               DEB_KEY DEB_CA DEB_ADAPTERS"
@@ -638,13 +637,17 @@ deb-provider:
 # could only pass after the tag existed, so it could never stop a bad release.
 #
 # What it cannot check is the other half: that a human approved this release. A
-# RELEASE=1 variable would prove only that someone typed it, not who, so approval
-# stays a discipline recorded in MEMORY.md and is never presented as machine
+# REVISION variable would prove only that someone typed it, not who, so approval
+# is the act of running `make release` itself and is never presented as machine
 # guaranteed. This target therefore proves the tree is releasable, not that the
 # release is authorised.
 #
 # The version is printed before anything is built, so a wrong value is visible
 # while it is still cheap to correct.
+#
+# REVISION is validated here rather than at the point of use, because a
+# non-numeric revision would otherwise reach dpkg and fail after the package had
+# already been built, leaving a half-finished release.
 release-check:
 	@version=$$(tr -d '[:space:]' < VERSION 2>/dev/null); \
 	if [ -z "$$version" ]; then \
@@ -653,6 +656,10 @@ release-check:
 	case "$$version" in \
 		0.[0-9]*.[0-9]*) ;; \
 		*) echo "ERROR: VERSION holds '$$version'; the scheme is 0.x.y and the major stays 0 until 1.0.0 is authorised" >&2; exit 1 ;; \
+	esac; \
+	case "$(REVISION)" in \
+		''|*[!0-9]*) echo "ERROR: REVISION '$(REVISION)' is not a positive integer" >&2; exit 1 ;; \
+		0) echo "ERROR: REVISION must be 1 or greater; 0 is not a packaging revision" >&2; exit 1 ;; \
 	esac; \
 	if ! git diff --quiet HEAD -- VERSION 2>/dev/null; then \
 		echo "ERROR: VERSION is modified but not committed; a tag would point at a commit that does not contain $$version" >&2; exit 1; \
@@ -665,30 +672,62 @@ release-check:
 		echo "ERROR: HEAD contains VERSION '$$committed' but the file says $$version" >&2; exit 1; \
 	fi; \
 	if git rev-parse -q --verify "refs/tags/v$$version" >/dev/null 2>&1; then \
-		echo "ERROR: tag v$$version already exists; a release is never retagged, so ship a new version instead" >&2; exit 1; \
+		echo "ERROR: tag v$$version already exists; a release is never retagged, so a repackaging of this version needs REVISION=2 and a new upstream version needs a new VERSION" >&2; exit 1; \
 	fi; \
-	echo "release conditions hold for $$version; the tag v$$version does not exist yet"
+	echo "release conditions hold for $$version-$(REVISION); the tag v$$version does not exist yet"
 
-# Builds the artifacts of one authorised release, and deliberately does not create
-# the tag. Tagging is a separate act that requires explicit human permission, so a
-# build target must never perform it as a side effect: a target that tags would let
-# a routine build publish a version nobody approved.
+# Builds, tags and pushes one authorised release, and does the whole chain in one
+# command. Running this target is the human approval: the script cannot verify who
+# ran it, so it makes that one act sufficient instead of demanding a second
+# confirmation. A release that needs the operator to remember a follow-up command
+# is a release that will be half-done, so the tag is created here rather than
+# printed as a next step.
 #
-# The revision is stated here rather than inferred, because one version gets one
-# tag and two people must not pick different revisions for it. It is recorded in
-# the package version only, never in VERSION and never in the tag name.
-RELEASE_REVISION ?= 1
+# The revision is a Debian packaging revision, not a build number: 0.x.y-1 is the
+# first packaging of upstream 0.x.y, and -2 means the same upstream version was
+# repackaged because the packaging itself was wrong. It resets to 1 whenever the
+# upstream version changes, and it is recorded in the package version only, never
+# in VERSION and never in the tag name.
+#
+# The output directory is cleared here rather than relying on `make clean`,
+# because a stale package from an earlier version survives a clean and a
+# "newest artifact in the directory" lookup can then read the old value.
+#
+# Both artifacts are verified to carry the same string before the tag is created,
+# because a tag names a release and a release whose package and image disagree
+# about its version cannot be rolled back to a single pair of artifacts.
+REVISION ?= 1
 release:
 	@$(MAKE) --no-print-directory release-check
 	@version=$$(tr -d '[:space:]' < VERSION); \
-	echo "building release $$version-$(RELEASE_REVISION)"; \
-	$(MAKE) --no-print-directory deb DEB_REVISION=$(RELEASE_REVISION) DEB_SITE=$(DEB_SITE) || exit 1; \
-	$(MAKE) --no-print-directory image-build IMAGE_TAG=$$version-$(RELEASE_REVISION) || exit 1; \
-	echo ""; \
-	echo "release artifacts built for $$version-$(RELEASE_REVISION)"; \
-	echo "verify the package and the image carry that same string, then tag:"; \
-	echo "  git tag -a v$$version -m 'release $$version'"; \
-	echo "  git push origin v$$version"
+	release_version="$$version-$(REVISION)"; \
+	echo "releasing $$release_version"; \
+	$(MAKE) --no-print-directory deb-clean || exit 1; \
+	$(MAKE) --no-print-directory deb DEB_REVISION=$(REVISION) DEB_SITE=$(DEB_SITE) || exit 1; \
+	$(MAKE) --no-print-directory image-build IMAGE_TAG=$$release_version IMAGE_IS_RELEASE=1 || exit 1; \
+	package=$$(ls $(DEB_DIR)/agent-cluster-server_$$release_version*_amd64.deb 2>/dev/null | head -1); \
+	if [ -z "$$package" ]; then \
+		echo "ERROR: no server package named $$release_version was produced" >&2; exit 1; \
+	fi; \
+	package_version=$$(dpkg-deb -f "$$package" Version); \
+	if [ "$$package_version" != "$$release_version" ]; then \
+		echo "ERROR: package $$package reports Version $$package_version, expected $$release_version" >&2; exit 1; \
+	fi; \
+	image_version=$$(docker image inspect $(IMAGE_REPO):$$release_version --format '{{index .Config.Labels "org.opencontainers.image.version"}}' 2>/dev/null); \
+	if [ -z "$$image_version" ]; then \
+		echo "ERROR: image $(IMAGE_REPO):$$release_version carries no version label" >&2; exit 1; \
+	fi; \
+	if [ "$$image_version" != "$$release_version" ]; then \
+		echo "ERROR: image label reports $$image_version, expected $$release_version" >&2; exit 1; \
+	fi; \
+	echo "package and image both carry $$release_version"; \
+	git tag -a "v$$version" -m "release $$version" || exit 1; \
+	git push origin "v$$version" || exit 1; \
+	remote=$$(git ls-remote --tags origin "refs/tags/v$$version" 2>/dev/null | head -1); \
+	if [ -z "$$remote" ]; then \
+		echo "ERROR: tag v$$version was created locally but is not on the remote" >&2; exit 1; \
+	fi; \
+	echo "tag v$$version pushed and verified on the remote"
 
 # Builds every package. Packages left by an earlier version are removed first: a
 # directory holding two versions of the same package is what `dpkg -i *.deb`

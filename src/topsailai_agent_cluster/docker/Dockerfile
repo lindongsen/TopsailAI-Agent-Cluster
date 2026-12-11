@@ -52,7 +52,10 @@ ARG VERSION=0.0.0-unpackaged
 ARG COMMIT=unknown
 ARG TREE_STATE=unknown
 ARG BUILD_TIME=unknown
-
+# The version label is written in the runtime stage, not here. A label set in a
+# build stage does not survive to the final image, so `docker image inspect` would
+# report none of it and the release target's label check could never pass.
+#
 # -trimpath keeps host paths out of the binary and -s -w drops the symbol table,
 # which is safe because the image ships no debugger. The -X values are the same
 # four the Debian package injects, so a container and a package of one release
@@ -68,6 +71,27 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
           -X topsailai_agent_cluster/internal/version.BuildDate=${BUILD_TIME}" \
         -o /out/agent-cluster-server ./src/main/agent-cluster-server
 FROM alpine:3.20.2
+# The build-stage ARGs do not cross this FROM, so the same four values are
+# declared again here. Without this the label would render the defaults and every
+# image would claim to be `0.0.0-unpackaged`.
+ARG VERSION=0.0.0-unpackaged
+ARG COMMIT=unknown
+ARG TREE_STATE=unknown
+ARG BUILD_TIME=unknown
+
+# The label is what makes the image's identity inspectable without running it. A
+# tag can be retagged and a tag is not part of the bytes, so a tag alone cannot
+# answer "which build is this". The release target reads the version label back
+# and refuses to tag a release whose image disagrees with its package, so the
+# label is load-bearing rather than decorative.
+#
+# The keys follow the OpenContainers convention, which is what `docker inspect`
+# and registry tooling already surface, so no custom reader is needed.
+LABEL org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${COMMIT}" \
+      org.opencontainers.image.created="${BUILD_TIME}" \
+      org.opencontainers.image.title="agent-cluster-server" \
+      org.opencontainers.image.authors="DawsonLin"
 
 # The CA bundle is copied rather than installed so the runtime stage performs no
 # network access. It is only needed if the server ever dials an external TLS
