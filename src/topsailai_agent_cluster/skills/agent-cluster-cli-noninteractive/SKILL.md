@@ -549,6 +549,23 @@ given to them is never read and never reported. The dangerous shape is the gener
 `printf ... | send ep res <generation>` submits the generation as the message text and drops the whole
 piped message, then prints a plausible confirmation line.
 
+**A block plus a generation needs the `-` sentinel, and this is the only form that works.** `send` and
+`btw` take the text and the generation as two positionals, so omitting the text does not make the
+generation optional — it makes the generation the text. The sentinel fills the text slot and leaves
+the generation in its own:
+
+```bash
+printf 'the message\n' | agent-cluster-cli btw ac.node-1 res_0123456789abcdef0123456789abcdef - 123456789 --yes
+printf 'the message\n' | agent-cluster-cli send ac.node-1 res_0123456789abcdef0123456789abcdef - 123456789 --yes
+```
+
+Measured 2026-12-12: `btw ep res 123456789 --yes` reports `parameters={"text":"123456789"}` and then
+fails with `generation_required`, because the generation was consumed as the text. The `-` form with
+closed stdin exits `2` with `payload must not be empty`, which proves the sentinel was read as "take
+stdin" rather than as literal text. So a caller whose stdin is closed cannot use the sentinel and must
+pass the text as a positional; a caller with a real pipe should always use it, because a multi-kilobyte
+report quoted as one positional is a quoting hazard that the sentinel removes.
+
 **The bounds, and how each one reports.** A task is bounded in total, and the refusal names the limit
 rather than truncating:
 
