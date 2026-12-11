@@ -1112,15 +1112,59 @@ command.
   newly added option is covered without a second list to maintain.
 - The interactive REPL has no `-v`. It is a mode, not a command, and a version banner
   inside a session would be noise; the standalone invocation answers it.
-- The three binaries print the same shape. The Endpoint does not add its configured
-  Provider, because answering that would require starting a Provider subprocess, and a
-  version flag must not depend on a Provider being installed or healthy.
+- Every binary in the product answers the same shape: the three cluster binaries and
+  both Provider CLIs. The Endpoint does not add its configured Provider, because
+  answering that would require starting a Provider subprocess, and a version flag must
+  not depend on a Provider being installed or healthy.
 
 The version value is injected at build time rather than compiled in, so a packaged
 binary can state which release it came from while a binary that was never packaged
-cannot claim a release identity. The commit and build time are printed because they
-are the facts that distinguish two builds of the same release; a version number alone
-cannot tell a rebuilt binary from the one that was shipped.
+cannot claim a release identity.
+
+### The version document has nine fields
+
+The contract is defined once in the `note--topsailai--binary-version-output-contract`
+note and applies to every binary in the product line, not only to this project. Nine
+camelCase fields, in this order:
+
+| Field | Meaning | When absent |
+|---|---|---|
+| `component` | the binary name, no directory and no extension | always known |
+| `version` | the release version | `0.0.0-unpackaged` |
+| `commit` | the full 40-character hash, no suffix | `unknown` |
+| `treeState` | `clean` or `dirty` | `unknown` |
+| `buildDate` | RFC3339 UTC, keeping the `Z` | `unknown` |
+| `toolchain` | the toolchain's own version, without a platform | `unknown` |
+| `compiler` | `gc` or `gccgo` | always known |
+| `os` | the target operating system | always known |
+| `arch` | the target architecture | always known |
+
+The human-readable form is six lines, with the value column aligned:
+
+```text
+agent-cluster-cli 0.1.0
+  commit:    c8d14e294fc6ebf640338dfc42798c3956fb031b
+  treeState: clean
+  buildDate: 2026-12-11T04:46:00Z
+  toolchain: go1.25.14 linux/amd64
+  compiler:  gc
+```
+
+The first line is `{component} {version}` because the most common machine use is
+`head -1` and `awk 'NR==1{print $2}'`. The platform is merged into the human
+`toolchain` line only; the JSON keeps `os` and `arch` separate so one fact is never
+stated twice.
+
+`treeState` is a field rather than a `-dirty` suffix on `commit`, because a dirty tree
+means the binary contains code that is not in HEAD. Keeping `commit` a pure hash is
+what lets `git cat-file -t` accept it, and it matches the convention kubectl and helm
+already use. The value is decided at build time and never at run time, because a
+binary cannot observe the tree state of the machine it runs on.
+
+`toolchain` is not named `go`, because the product line also ships components written
+in other languages and the key must not pin itself to one of them.
+
+The JSON form is one line, selected by `--json`, and carries the same nine fields.
 
 ### Exception: interactive `send` and `btw` accept no options
 

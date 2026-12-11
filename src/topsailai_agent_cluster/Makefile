@@ -257,12 +257,28 @@ help:
 #
 # The commit is resolved once per make invocation rather than per binary, so the
 # three binaries of one build cannot disagree about their source revision.
-VERSION ?= 0.0.0-unpackaged
+#
+# TREE_STATE is decided here, at build time, and never by the running process: a
+# binary cannot observe the tree state of the machine it happens to run on, and a
+# runtime probe would answer a different question than the one the field exists for.
+# It is a separate field rather than a suffix on the commit, because a dirty tree
+# means the binary contains code that is not in HEAD and reporting the bare hash
+# would point an investigation at source that does not match the running bytes.
+#
+# The probe asks git whether it is inside a work tree rather than testing for a
+# `.git` directory, because this project is a subdirectory of the repository and
+# `.git` lives at the repository root. A `.git` test here is always false, which
+# silently labels a dirty build clean.
+VERSION ?= $(if $(RELEASE_VERSION),$(RELEASE_VERSION),0.0.0-unpackaged)
 COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+TREE_STATE ?= $(shell if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then \
+	if git diff --quiet HEAD 2>/dev/null; then echo clean; else echo dirty; fi; \
+	else echo unknown; fi)
 VERSION_LDFLAGS := -X topsailai_agent_cluster/internal/version.Version=$(VERSION) \
 	-X topsailai_agent_cluster/internal/version.Commit=$(COMMIT) \
-	-X topsailai_agent_cluster/internal/version.BuildTime=$(BUILD_TIME)
+	-X topsailai_agent_cluster/internal/version.TreeState=$(TREE_STATE) \
+	-X topsailai_agent_cluster/internal/version.BuildDate=$(BUILD_TIME)
 
 build:
 	@mkdir -p $(BIN_DIR)
@@ -665,6 +681,7 @@ image-build:
 	docker build --network $(IMAGE_NETWORK) -f $(IMAGE_DOCKERFILE) \
 		--build-arg VERSION=$(if $(RELEASE_VERSION),$(RELEASE_VERSION),$(VERSION)) \
 		--build-arg COMMIT=$(COMMIT) \
+		--build-arg TREE_STATE=$(TREE_STATE) \
 		--build-arg BUILD_TIME=$(BUILD_TIME) \
 		-t $(IMAGE_NAME) -t $(IMAGE_REPO):sha-$(COMMIT_SHORT) -t $(IMAGE_REPO):latest .
 

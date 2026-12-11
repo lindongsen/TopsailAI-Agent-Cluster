@@ -2795,3 +2795,83 @@ makes the mistake invisible: the command succeeds, the version prints, and nothi
 "the new code ran" from "the old code ran and happened to produce a plausible answer". The
 `0.0.0` fallback made the old code produce a *different* answer, which is the only reason the
 mistake was caught at all; a change whose old and new behaviour agree would have passed silently.
+
+## A guard that asserts a variable name stops guarding the property
+
+Trigger: `TestMockFaultSelectionIsLocalOnly` asserted the literal text
+`flag.StringVar(&options.fault, "fault"`. The refactor moved the flag declarations into
+`registerOptions(flags *flag.FlagSet, options *mockOptions)` so the value-option set could be
+derived from the same declaration, which renamed the receiver from `flag` to `flags`. The guard
+failed while the behaviour it exists to protect was unchanged: the fault was still an argv flag,
+still local-only, still unreachable from the request document.
+
+Action: when a guard asserts source text, assert the property rather than the spelling around it.
+Here the assertion now names `StringVar(&options.fault, "fault"`, which survives a receiver rename
+because the receiver is not part of the property, and a second assertion checks
+`registerOptions(flag.CommandLine` so the declaration is proven to reach the set that is actually
+parsed. A flag registered on an unparsed set is a knob nobody can turn, and the first assertion
+alone cannot see that.
+
+Why this prevents recurrence: a text guard is written against the code as it happens to look, so
+every mechanical refactor of that code looks like a regression. The failure is also misdirecting:
+it names the guard's own file and reads as "the fault channel is gone", which sends the
+investigation to the fault plumbing instead of to the assertion. Asserting the smallest text that
+still identifies the property keeps the guard meaningful across renames, and pairing it with a
+reachability assertion keeps it from passing on a declaration nobody parses.
+
+## Two build entry points that resolve the version differently disagree about one release
+
+Trigger: the cluster `Makefile` resolved `VERSION` from the project `VERSION` file, while
+`providers/topsailai/Makefile` and `providers/mock/Makefile` hardcoded
+`VERSION ?= 0.0.0-unpackaged`. Building from one checkout therefore produced cluster binaries
+reporting `0.1.0` and provider binaries reporting `0.0.0-unpackaged`. The deb path was correct
+because `scripts/make-deb.sh` injects `${VERSION}` itself, so only the standalone provider build
+was wrong, and that is the build a developer runs while working on the provider.
+
+Action: when several build entry points produce artifacts of one release, give them one source for
+every fact they share. Both provider Makefiles now read `../../VERSION` into `RELEASE_VERSION` and
+fall back to `0.0.0-unpackaged` only when the file is absent, matching the cluster Makefile's
+pattern. Keep `?=` so the packaging script and a hand build can still override the value, and prove
+the override separately: `make build VERSION=9.9.9` must report `9.9.9`.
+
+Why this prevents recurrence: each Makefile is correct in isolation, and the disagreement only
+appears when two artifacts from the same tree are compared. The wrong value is also plausible:
+`0.0.0-unpackaged` is the documented marker for a binary that was never packaged, so a provider
+reporting it looks like an honest unpackaged build rather than a build that ignored the release
+version. The failure is silent in the direction that matters: the provider works, its version
+output is well-formed, and only a side-by-side comparison reveals that one release claims two
+versions. Reading the version from one file makes the two entry points structurally identical, and
+the override check is what separates "the file is read" from "the file is read and can still be
+overridden".
+
+## One value serving two consumers with different requirements
+
+Trigger: a freshly built `agent-cluster-server` package reported
+`agent-cluster-server 0.1.0~dirty` from `--version`. The `~dirty` marker is a Debian
+package-version ordering device: `~` sorts before the empty string, so a build from an
+uncommitted tree ranks below the clean build of the same version. It has no meaning in a
+binary's own identity, and the contract gives the dirty fact its own `treeState` field
+precisely so `version` stays a version a release actually had. `default_version()` in
+`scripts/make-deb.sh` returned one string consumed by both the package version and the
+`-X ...version.Version` injection, so the marker reached both.
+
+Action: when one resolved value feeds consumers with different requirements, split it at
+the boundary where the requirements diverge, not at the source. Here `binary_version()`
+strips everything from the first `~`, and only the two `-X` injections call it, while
+`FULL_VERSION`, `CONTROL_VERSION` and `--print-version` keep the marker because dpkg needs
+it. Strip at the injection site rather than in `default_version`, because the value can
+arrive from the VERSION file, from `--version` or from `--print-version`, and only the last
+two can already carry the marker; one strip at the injection covers all three without a
+second resolution rule. Then assert both halves: the binary's version must contain no `~`,
+and the package version must still contain it, because a fix that stripped it everywhere
+would satisfy the first assertion and break upgrade ordering.
+
+Why this prevents recurrence: the two consumers are far apart in the script, so the shared
+value looks like a convenience rather than a coupling. The failure is also invisible to the
+test suite that exists: the packaging harness always passes `--version 0.0.0-test`, so
+`default_version` never runs and the marker is never produced during a test build. The
+defect therefore appears only in a real build from a dirty tree, which is exactly the build
+a developer makes while working, and it presents as a version string that looks like a
+release with a suffix rather than like a packaging mistake. A structural assertion on the
+script is the only check that covers the path a test build does not exercise, and the
+paired assertion on the package version is what stops the fix from over-reaching.

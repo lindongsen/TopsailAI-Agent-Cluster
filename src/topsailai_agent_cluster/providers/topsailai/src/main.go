@@ -10,7 +10,25 @@ import (
 const exitProtocolFailure = 2
 
 // main serves one Provider CLI request and exits.
+//
+// A version request is answered before any request is read, because it asks what
+// this binary is rather than what it should do. Reading stdin first would make the
+// answer depend on a caller supplying a request, and an operator diagnosing a
+// deployment has no request to supply.
 func main() {
+	if providerVersionRequested(os.Args[1:]) {
+		var err error
+		if providerVersionJSONRequested(os.Args[1:]) {
+			err = writeProviderVersionJSON(os.Stdout)
+		} else {
+			err = writeProviderVersion(os.Stdout)
+		}
+		if err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "%s: %v\n", providerComponent, err)
+			os.Exit(exitProtocolFailure)
+		}
+		return
+	}
 	if err := serve(os.Stdin, os.Stdout); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "agent-cluster-provider-topsailai: %v\n", err)
 		os.Exit(exitProtocolFailure)

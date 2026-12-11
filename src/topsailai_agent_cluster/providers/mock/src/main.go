@@ -83,35 +83,46 @@ type mockOptions struct {
 	projectPath string
 }
 
-// parseOptions reads the argv knobs. Unknown flags are rejected by flag.Parse,
-// so a harness that passes a stale flag fails loudly instead of silently
-// running with a default.
-func parseOptions() mockOptions {
-	var options mockOptions
-	flag.StringVar(&options.mode, "mode", "one", "discovery document mode: one, mixed, empty or fail")
-	flag.StringVar(&options.fault, "fault", "", "deterministic fault to inject, overriding the environment")
-	flag.StringVar(&options.recordFile, "record-file", "", "append one JSON record per provider invocation")
-	flag.StringVar(&options.mutationFile, "mutation-file", "", "append one line per applied mutation")
-	flag.StringVar(&options.discoveryCountFile, "discovery-count-file", "", "durable discovery invocation counter")
-	flag.IntVar(&options.delayMS, "delay-ms", 0, "delay execution for evidence tests")
+// registerOptions declares every argv knob on the given set.
+//
+// The declaration lives in one function so two callers can share it: parseOptions
+// builds the real parser from it, and mockValueOptionNames builds a throwaway set
+// from it to learn which options consume the following argument. A second copy of
+// the list would agree today and diverge the first time an option is added, and the
+// divergence would be invisible because both copies would still compile.
+func registerOptions(flags *flag.FlagSet, options *mockOptions) {
+	flags.StringVar(&options.mode, "mode", "one", "discovery document mode: one, mixed, empty or fail")
+	flags.StringVar(&options.fault, "fault", "", "deterministic fault to inject, overriding the environment")
+	flags.StringVar(&options.recordFile, "record-file", "", "append one JSON record per provider invocation")
+	flags.StringVar(&options.mutationFile, "mutation-file", "", "append one line per applied mutation")
+	flags.StringVar(&options.discoveryCountFile, "discovery-count-file", "", "durable discovery invocation counter")
+	flags.IntVar(&options.delayMS, "delay-ms", 0, "delay execution for evidence tests")
 	// recordBeforeDelay exists so a scenario can prove an invocation happened even
 	// when the Cluster cancelled the call mid-flight. The default records only
 	// after the work finishes, so a cancelled call leaves no trace and an
 	// "invoked exactly once" assertion would compare zero with zero.
-	flag.BoolVar(&options.recordBeforeDelay, "record-before-delay", false, "record the invocation before the delay instead of after it")
+	flags.BoolVar(&options.recordBeforeDelay, "record-before-delay", false, "record the invocation before the delay instead of after it")
 	// followHoldMS keeps a follow stream alive after its last record. A stream
 	// that ends on its own can never be mistaken for a stream the operator
 	// stopped, so a scenario that proves the stop path needs the process to
 	// outlive the records. The default stays zero because the conformance suite
 	// requires a terminal frame and must not wait for a hold.
-	flag.IntVar(&options.followHoldMS, "follow-hold-ms", 0, "keep a follow stream open this long after its last record")
-	flag.IntVar(&options.outputSize, "output-size", 0, "pad the output snapshot to this many bytes")
-	flag.IntVar(&options.failAfterN, "fail-after-n", -1, "fail discovery after N successful calls; zero fails immediately")
-	flag.BoolVar(&options.alwaysFail, "always-fail", false, "fail every discovery call")
-	flag.StringVar(&options.sessionDir, "session-dir", "", "working directory reported for every published session")
-	flag.StringVar(&options.messagesBody, "messages-body", "", "first message body reported by a session messages read")
-	flag.IntVar(&options.messagesCount, "messages-count", 2, "number of messages reported by a session messages read")
-	flag.StringVar(&options.projectPath, "project-path", "", "folder reported for the project published in the catalog")
+	flags.IntVar(&options.followHoldMS, "follow-hold-ms", 0, "keep a follow stream open this long after its last record")
+	flags.IntVar(&options.outputSize, "output-size", 0, "pad the output snapshot to this many bytes")
+	flags.IntVar(&options.failAfterN, "fail-after-n", -1, "fail discovery after N successful calls; zero fails immediately")
+	flags.BoolVar(&options.alwaysFail, "always-fail", false, "fail every discovery call")
+	flags.StringVar(&options.sessionDir, "session-dir", "", "working directory reported for every published session")
+	flags.StringVar(&options.messagesBody, "messages-body", "", "first message body reported by a session messages read")
+	flags.IntVar(&options.messagesCount, "messages-count", 2, "number of messages reported by a session messages read")
+	flags.StringVar(&options.projectPath, "project-path", "", "folder reported for the project published in the catalog")
+}
+
+// parseOptions reads the argv knobs. Unknown flags are rejected by flag.Parse,
+// so a harness that passes a stale flag fails loudly instead of silently
+// running with a default.
+func parseOptions() mockOptions {
+	var options mockOptions
+	registerOptions(flag.CommandLine, &options)
 	flag.Parse()
 	// The conformance runner configures no argv, so the marker path has to be
 	// readable from the environment as well. argv still wins when both are set.
@@ -122,7 +133,25 @@ func parseOptions() mockOptions {
 }
 
 // main reads one request and emits one deterministic fixture response.
+//
+// A version request is answered before any request is read, because it asks what
+// this binary is rather than what it should do. Reading stdin first would make the
+// answer depend on a caller supplying a request, and an operator diagnosing a
+// deployment has no request to supply.
 func main() {
+	if mockVersionRequested(os.Args[1:]) {
+		var err error
+		if mockVersionJSONRequested(os.Args[1:]) {
+			err = writeMockVersionJSON(os.Stdout)
+		} else {
+			err = writeMockVersion(os.Stdout)
+		}
+		if err != nil {
+			writeDiagnostic("write version: %v", err)
+			os.Exit(2)
+		}
+		return
+	}
 	if os.Getenv(helperEnvironment) == "1" {
 		time.Sleep(30 * time.Second)
 		return

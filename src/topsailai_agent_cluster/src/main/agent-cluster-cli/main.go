@@ -585,23 +585,14 @@ func writeUsage(out io.Writer, flags *flag.FlagSet) {
 // spelling for one setting: an operator who writes "--json -v" and one who
 // writes "-v --json" receive the same document, and neither has to remember an
 // ordering rule that the flag parser would otherwise impose.
+//
+// It delegates to the version package rather than keeping its own copy, because
+// that package scans the same raw arguments for the same reason. Two copies would
+// agree today and diverge the first time an option spelling changed, and the
+// divergence would be invisible because both would still compile. The option set
+// is passed so a value that happens to spell "--json" stays a value.
 func rawJSONRequested(args []string) bool {
-	for _, arg := range args {
-		if arg == "--" {
-			return false
-		}
-		name, hasValue := splitOptionName(arg)
-		if name != "json" {
-			continue
-		}
-		if !hasValue {
-			return true
-		}
-		// An explicit "--json=false" states the opposite, so it must not be read
-		// as a request for structured output.
-		return strings.TrimPrefix(arg, "--json=") != "false"
-	}
-	return false
+	return version.JSONRequested(args, versionValueOptions)
 }
 
 // metaScanArgs returns the part of the raw arguments in which a meta-option is a

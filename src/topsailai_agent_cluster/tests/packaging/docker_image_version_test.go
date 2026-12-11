@@ -55,7 +55,11 @@ func TestDockerfileInjectsTheVersionIdentity(t *testing.T) {
 	}
 	dockerfile := string(content)
 
-	for _, symbol := range []string{"Version", "Commit", "BuildTime"} {
+	// The four injected symbols are the ones the contract requires a build to
+	// decide: the release, the source commit, whether the tree was clean, and
+	// when the build happened. Compiler, OS and architecture are read from the
+	// runtime and need no injection.
+	for _, symbol := range []string{"Version", "Commit", "TreeState", "BuildDate"} {
 		want := "-X topsailai_agent_cluster/internal/version." + symbol + "="
 		if !strings.Contains(dockerfile, want) {
 			t.Errorf("docker/Dockerfile does not inject %q; a container built from it "+
@@ -89,11 +93,12 @@ func TestMakefilePassesTheVersionBuildArguments(t *testing.T) {
 	makefile := string(content)
 
 	// VERSION is passed from the release version when the VERSION file exists, so
-	// the assertion names the release variable rather than the raw one. COMMIT and
-	// BUILD_TIME are passed directly.
+	// the assertion names the release variable rather than the raw one. COMMIT,
+	// TREE_STATE and BUILD_TIME are passed directly.
 	for _, want := range []string{
 		"--build-arg VERSION=$(if $(RELEASE_VERSION),$(RELEASE_VERSION),$(VERSION))",
 		"--build-arg COMMIT=$(COMMIT)",
+		"--build-arg TREE_STATE=$(TREE_STATE)",
 		"--build-arg BUILD_TIME=$(BUILD_TIME)",
 	} {
 		if !strings.Contains(makefile, want) {

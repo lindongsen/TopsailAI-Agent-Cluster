@@ -44,13 +44,18 @@ COPY . .
 # the binary reports 0.0.0-unpackaged, which is correct for a local build and
 # wrong for a released image: an operator asking a container what it runs would
 # be told nothing. The defaults keep a plain `docker build` honest.
+#
+# TREE_STATE is passed in rather than probed here, because the build context has no
+# repository metadata to probe. It is a separate field rather than a suffix on the
+# commit, because a dirty tree means the binary contains code that is not in HEAD.
 ARG VERSION=0.0.0-unpackaged
 ARG COMMIT=unknown
+ARG TREE_STATE=unknown
 ARG BUILD_TIME=unknown
 
 # -trimpath keeps host paths out of the binary and -s -w drops the symbol table,
 # which is safe because the image ships no debugger. The -X values are the same
-# three the Debian package injects, so a container and a package of one release
+# four the Debian package injects, so a container and a package of one release
 # report one identity. The symbol must be named by its full module path: -X
 # silently ignores a path it cannot resolve, so a short form would leave the
 # defaults in place and still exit zero.
@@ -59,7 +64,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
         -ldflags="-s -w \
           -X topsailai_agent_cluster/internal/version.Version=${VERSION} \
           -X topsailai_agent_cluster/internal/version.Commit=${COMMIT} \
-          -X topsailai_agent_cluster/internal/version.BuildTime=${BUILD_TIME}" \
+          -X topsailai_agent_cluster/internal/version.TreeState=${TREE_STATE} \
+          -X topsailai_agent_cluster/internal/version.BuildDate=${BUILD_TIME}" \
         -o /out/agent-cluster-server ./src/main/agent-cluster-server
 FROM alpine:3.20.2
 

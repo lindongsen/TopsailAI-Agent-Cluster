@@ -206,6 +206,26 @@ function default_version() {
     echo "${version}"
 }
 
+# The version a binary reports about itself, which is never the Debian package
+# version.
+#
+# The two differ by exactly one thing: the `~dirty` marker. That marker exists so
+# dpkg sorts a build from an uncommitted tree BELOW the clean build of the same
+# version, and it belongs to the package. It must never reach the binary's own
+# `version` field, because the binary states the dirty fact in a separate
+# `treeState` field and a `version` of `0.1.0~dirty` would be a version no release
+# ever had. An operator comparing a binary against a tag would then find no such
+# tag, and a script parsing the version would carry a Debian ordering marker into
+# a place that has no ordering.
+#
+# Stripping here rather than at the source keeps one resolution path: `VERSION`
+# may arrive from the VERSION file, from `--version`, or from `--print-version`,
+# and only the last two can already carry the marker. Stripping at the injection
+# site covers all three without a second resolution rule.
+function binary_version() {
+    echo "${VERSION%%~*}"
+}
+
 # The compatibility window a role package declares for its sibling packages.
 #
 # A patch release within one major.minor is interchangeable: the launcher, the
@@ -313,11 +333,27 @@ fi
 [ -n "${ARCH}" ] || ARCH=$(dpkg --print-architecture 2>/dev/null) ||
     die "cannot determine the target architecture; pass --arch"
 FULL_VERSION="${VERSION}-${REVISION}"
-# The build time is resolved once per package build, so the three binaries of one
-# role package cannot disagree about when they were built. It is recorded in UTC
-# because a local offset would make two builds of the same commit look different
-# for a reason that has nothing to do with the code.
 BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# The tree state is decided once per package build, at build time, and never by the
+# running process: a binary cannot observe the tree state of the machine it happens
+# to run on. It is a separate field rather than a suffix on the commit, because a
+# dirty tree means the binary contains code that is not in HEAD and reporting the
+# bare hash would point an investigation at source that does not match the running
+# bytes.
+#
+# The probe asks git whether it is inside a work tree rather than testing for a
+# `.git` directory, because this project is a subdirectory of the repository and
+# `.git` lives at the repository root. A `.git` test here is always false, which
+# silently labels a dirty build clean.
+if git -C "${PROJECT_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    if git -C "${PROJECT_DIR}" diff --quiet HEAD 2>/dev/null; then
+        TREE_STATE="clean"
+    else
+        TREE_STATE="dirty"
+    fi
+else
+    TREE_STATE="unknown"
+fi
 # The control Version field carries the plain upstream version and the Debian
 # revision, with no epoch. The epoch existed to outrank versions installed under
 # an older numbering scheme, and this project has no such history to preserve:
@@ -502,9 +538,11 @@ function add_config_layout_dirs() {
 # Builds one static binary into the package tree.
 #
 # The version identity is injected so the installed binary can state which
-# release it came from. VERSION rather than FULL_VERSION: the Debian revision
-# belongs to the package, not to the binary's own identity, and the manifest
-# already records the two separately.
+# release it came from. `binary_version` rather than `VERSION`: the Debian
+# revision and the `~dirty` ordering marker both belong to the package, not to
+# the binary's own identity, and the manifest already records them separately.
+# The dirty fact reaches the binary through `TreeState`, which is why the version
+# it reports stays a version a release actually had.
 #
 # The commit is read from the working tree once per build. A packaged binary that
 # cannot name its source revision is indistinguishable from one built from a
@@ -516,7 +554,7 @@ function build_binary() {
     local commit
     commit=$(cd "${PROJECT_DIR}" && git rev-parse HEAD 2>/dev/null) || commit="unknown"
     ( cd "${PROJECT_DIR}" && CGO_ENABLED=0 go build -trimpath \
-        -ldflags "-s -w -X topsailai_agent_cluster/internal/version.Version=${VERSION} -X topsailai_agent_cluster/internal/version.Commit=${commit} -X topsailai_agent_cluster/internal/version.BuildTime=${BUILD_TIME}" \
+        -ldflags "-s -w -X topsailai_agent_cluster/internal/version.Version=$(binary_version) -X topsailai_agent_cluster/internal/version.Commit=${commit} -X topsailai_agent_cluster/internal/version.TreeState=${TREE_STATE} -X topsailai_agent_cluster/internal/version.BuildDate=${BUILD_TIME}" \
         -o "${PKG_ROOT}${target}" "${pkg}" ) ||
         die "static build failed for ${pkg}"
     chmod 0755 "${PKG_ROOT}${target}" || die "cannot set mode on ${target}"
@@ -871,8 +909,16 @@ function build_provider_package() {
     # VERSION rather than FULL_VERSION: the Debian revision belongs to the
     # package, not to the Provider's own identity, and the manifest already
     # records the two separately.
+    #
+    # The commit, tree state and build date are injected too, because the Provider
+    # answers -v with the same nine-field contract every other binary in the product
+    # uses. A Provider that reported only its version would be the one component an
+    # inspection script could not read, and the operator diagnosing a deployment is
+    # exactly the person who needs the commit.
+    local provider_commit
+    provider_commit=$(cd "${PROJECT_DIR}" && git rev-parse HEAD 2>/dev/null) || provider_commit="unknown"
     ( cd "${module_dir}" && CGO_ENABLED=0 GOCACHE="${go_cache}" GOTMPDIR="${go_tmp}" \
-        go build -trimpath -ldflags "-s -w -X main.providerVersion=${VERSION}" \
+        go build -trimpath -ldflags "-s -w -X main.providerVersion=$(binary_version) -X main.providerCommit=${provider_commit} -X main.providerTreeState=${TREE_STATE} -X main.providerBuildDate=${BUILD_TIME}" \
         -o "${PKG_ROOT}${binary}" ./src ) ||
         die "static build failed for the ${PROVIDER_TYPE} Provider"
     chmod 0755 "${PKG_ROOT}${binary}" || die "cannot set mode on ${binary}"

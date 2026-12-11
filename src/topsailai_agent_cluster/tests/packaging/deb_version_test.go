@@ -171,7 +171,12 @@ func TestDebCLIVersionJSONIsMachineReadable(t *testing.T) {
 		Component string `json:"component"`
 		Version   string `json:"version"`
 		Commit    string `json:"commit"`
-		Built     string `json:"built"`
+		TreeState string `json:"treeState"`
+		BuildDate string `json:"buildDate"`
+		Toolchain string `json:"toolchain"`
+		Compiler  string `json:"compiler"`
+		OS        string `json:"os"`
+		Arch      string `json:"arch"`
 	}
 	if err := json.Unmarshal([]byte(trimmed), &document); err != nil {
 		t.Fatalf("the structured form is not valid JSON: %v; output: %s", err, output)
@@ -182,13 +187,89 @@ func TestDebCLIVersionJSONIsMachineReadable(t *testing.T) {
 	if document.Version != debTestVersion {
 		t.Fatalf("version is %q, want %q", document.Version, debTestVersion)
 	}
-	// The commit and the build time are the facts that distinguish two builds of
+	// The version a binary reports is never the Debian package version. The
+	// `~dirty` marker exists so dpkg sorts a build from an uncommitted tree below
+	// the clean build of the same version, and it belongs to the package. A binary
+	// that carried it would report a version no release ever had, so an operator
+	// comparing the binary against a tag would find no such tag. The dirty fact
+	// travels in treeState instead, which is why this assertion and the treeState
+	// assertion below must both hold at once.
+	if strings.Contains(document.Version, "~") {
+		t.Fatalf("version is %q, so a Debian ordering marker reached the binary's own identity", document.Version)
+	}
+	// The commit and the build date are the facts that distinguish two builds of
 	// one release, so an empty value would make the document unable to answer the
 	// question it exists for.
 	if document.Commit == "" || document.Commit == "unknown" {
 		t.Fatalf("commit is %q, so the build did not record its source revision", document.Commit)
 	}
-	if document.Built == "" || document.Built == "unknown" {
-		t.Fatalf("built is %q, so the build did not record its build time", document.Built)
+	if document.BuildDate == "" || document.BuildDate == "unknown" {
+		t.Fatalf("buildDate is %q, so the build did not record its build time", document.BuildDate)
+	}
+	// The tree state is a separate field rather than a suffix on the commit, so a
+	// build that never injected it would report "unknown" and leave an operator
+	// unable to tell whether the binary matches HEAD.
+	if document.TreeState != "clean" && document.TreeState != "dirty" {
+		t.Fatalf("treeState is %q, want clean or dirty", document.TreeState)
+	}
+	// The toolchain and the compiler are the facts that explain a behaviour
+	// difference between two builds of one commit, so they must be present.
+	if document.Toolchain == "" || document.Toolchain == "unknown" {
+		t.Fatalf("toolchain is %q, so the build did not record its compiler version", document.Toolchain)
+	}
+	if document.Compiler == "" {
+		t.Fatalf("compiler is empty, so the document omits a contract field")
+	}
+	if document.OS == "" || document.Arch == "" {
+		t.Fatalf("os/arch are %q/%q, so the document omits a contract field", document.OS, document.Arch)
+	}
+}
+
+// TestDebBuilderInjectsTheCleanVersionIntoBinaries proves the packaging script
+// never lets a Debian ordering marker reach a binary's own identity.
+//
+// The runtime assertions above cannot catch this defect, and that is why this
+// test exists. The packaging harness always passes `--version 0.0.0-test`, so
+// `default_version` never runs and the `~dirty` suffix is never produced during a
+// test build. The defect therefore appears only in a real build from a dirty
+// tree, which is exactly the build a developer makes while working, and it
+// appeared once as `agent-cluster-server 0.1.0~dirty` in a shipped package.
+//
+// The check is structural because the property is structural: the script must
+// route every binary injection through `binary_version`, and that helper must
+// strip the marker. Asserting the shape of the script is the only way to prove
+// the rule holds for the paths a test build does not exercise.
+func TestDebBuilderInjectsTheCleanVersionIntoBinaries(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "make-deb.sh"))
+	if err != nil {
+		t.Fatalf("cannot read the packaging script: %v", err)
+	}
+	script := string(raw)
+
+	// The helper must strip everything from the first `~` onward. A helper that
+	// merely echoed VERSION would leave the marker in place while looking correct
+	// at every call site.
+	if !strings.Contains(script, `echo "${VERSION%%~*}"`) {
+		t.Fatal("binary_version does not strip the Debian ordering marker from the version it reports")
+	}
+
+	// Every binary injection must use the helper. A single site left on VERSION
+	// would ship one component reporting a version no release ever had, and the
+	// other components would look correct, so the defect would read as a
+	// component-specific bug rather than a packaging rule that was missed.
+	for _, symbol := range []string{
+		"topsailai_agent_cluster/internal/version.Version=$(binary_version)",
+		"main.providerVersion=$(binary_version)",
+	} {
+		if !strings.Contains(script, symbol) {
+			t.Fatalf("the packaging script does not inject %q, so that binary can report the package version", symbol)
+		}
+	}
+
+	// The package version must keep the marker, because dpkg needs it to sort a
+	// dirty build below the clean build of the same version. A fix that stripped
+	// it everywhere would satisfy the assertions above and break upgrade ordering.
+	if !strings.Contains(script, `version="${version}~dirty"`) {
+		t.Fatal("the package version no longer carries the dirty marker, so a dirty build can outrank its own release")
 	}
 }

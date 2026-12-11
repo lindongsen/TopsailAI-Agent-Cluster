@@ -33,6 +33,26 @@ func versionRequested(args []string) bool {
 	return version.Requested(args, config.ValueOptionNames("agent-cluster-endpoint"))
 }
 
+// versionJSONRequested reports whether these arguments ask for the structured form.
+//
+// It is a named function for the same reason versionRequested is: the defect it
+// guards against is what this daemon passes to the scanner, and a test of the
+// scanner alone passes with an empty set.
+func versionJSONRequested(args []string) bool {
+	return version.JSONRequested(args, config.ValueOptionNames("agent-cluster-endpoint"))
+}
+
+// writeVersion answers a version request in the form the caller asked for.
+//
+// The structured form replaces the human-readable one rather than appending to it,
+// because a caller that asked for a document must not have to strip a banner first.
+func writeVersion(args []string) error {
+	if versionJSONRequested(args) {
+		return version.WriteJSON(os.Stdout, "agent-cluster-endpoint")
+	}
+	return version.Write(os.Stdout, "agent-cluster-endpoint")
+}
+
 func main() {
 	// A version request is answered before configuration is loaded, because it
 	// asks what this binary is rather than how it should run. Loading first would
@@ -45,7 +65,7 @@ func main() {
 	// subprocess to answer a question about this executable, and a version flag
 	// must not depend on a Provider being installed or healthy.
 	if versionRequested(os.Args[1:]) {
-		if err := version.Write(os.Stdout, "agent-cluster-endpoint"); err != nil {
+		if err := writeVersion(os.Args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
