@@ -41,7 +41,7 @@
 #
 # Multiple roles may share one product root. Role-specific configuration,
 # certificates, state, logs and pid files live below role directories so the
-# Server and Endpoint packages can coexist on gd-dev.
+# Server and Endpoint packages can coexist on one host.
 #
 # Binaries are built statically (CGO disabled) so the package does not depend on
 # the node libc; the SQLite driver is pure Go, so nothing is lost.
