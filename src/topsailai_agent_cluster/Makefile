@@ -65,6 +65,10 @@ endif
 # The revision is the part after the first hyphen, which is what distinguishes a
 # release from a development build. It is read from the resolved tag rather than
 # probed again, so an overridden IMAGE_TAG cannot disagree with the branch.
+#
+# The builder now yields a development revision unless a release revision was
+# requested explicitly, so this branch is a release only when someone asked for
+# one. A clean tree no longer reaches it, because cleanliness is not approval.
 IMAGE_REVISION := $(word 2,$(subst -, ,$(IMAGE_TAG)))
 IMAGE_IS_RELEASE := $(if $(filter 1,$(IMAGE_REVISION)),1,)
 # The base version, which is what a binary reports about itself. It is the tag
@@ -148,7 +152,13 @@ CLI_TEST_PKGS := ./internal/client ./internal/tui ./src/main/agent-cluster-cli
 # locally. DEB_SITE has no default because a config package name must name its
 # site; the builder refuses a config build without it.
 DEB_VERSION :=
-DEB_REVISION := 1
+# The revision is deliberately empty: the builder then derives a development
+# revision from the commit, so `make deb` produces a development build by default.
+# A release revision is never inferred from a clean tree, because cleanliness says
+# the work is committed, not that a human approved shipping it. `make release`
+# is the only target that supplies a release revision, and it refuses unless the
+# mechanical release conditions hold.
+DEB_REVISION :=
 DEB_ARCH :=
 DEB_CONFIG :=
 DEB_CERT :=
@@ -194,7 +204,7 @@ DEB_SITE_ARGS = $(call deb_arg,--site,$(DEB_SITE)) \
         test-clean \
         bdd integration \
         deb deb-node deb-server deb-endpoint deb-config-server deb-config-endpoint deb-provider \
-        deb-inspect deb-clean release-check \
+        deb-inspect deb-clean release-check release \
         image image-build image-run image-stop image-inspect image-clean \
         server-start server-stop server-restart server-status \
         endpoint-start endpoint-stop endpoint-restart endpoint-status \
@@ -248,6 +258,12 @@ help:
 	@echo "                    (DEB_PROVIDER_TYPE, default $(DEB_PROVIDER_TYPE))"
 	@echo "  deb-inspect       list the packages and their control fields"
 	@echo "  deb-clean         remove the package output and staging trees"
+	@echo "  release-check     verify the mechanical release conditions and refuse"
+	@echo "                    when any fails; the tag must not exist yet"
+	@echo "  release           build the artifacts of one authorised release"
+	@echo "                    (RELEASE_REVISION, default $(RELEASE_REVISION));"
+	@echo "                    it does not tag, because tagging needs explicit"
+	@echo "                    human permission and is printed as a next step"
 	@echo ""
 	@echo "  Site values: DEB_VERSION DEB_REVISION DEB_ARCH DEB_CONFIG DEB_CERT"
 	@echo "               DEB_KEY DEB_CA DEB_ADAPTERS"
@@ -615,17 +631,22 @@ deb-provider:
 	@mkdir -p $(DEB_DIR)
 	@bash $(DEB_BUILDER) --role provider --provider-type $(DEB_PROVIDER_TYPE) --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS)
 
-# Verifies that the release identity is internally consistent before an artifact
-# is built. It is a separate target rather than a prerequisite of `deb`, because a
-# daily build must not be blocked by a missing tag: the check exists for the moment
-# a release is declared, not for every compile.
+# Verifies the mechanical half of the release conditions, and refuses when any of
+# them fails. It is a pre-tag gate: the tag must NOT exist yet, because the release
+# sequence tags the commit only after the artifacts are built and verified. An
+# earlier version of this target required HEAD to be already tagged, which meant it
+# could only pass after the tag existed, so it could never stop a bad release.
 #
-# The tag comparison is the part that cannot be inferred. VERSION states what the
-# release is, and the tag states which commit carries it; when they disagree, one
-# of them is stale and the artifact would be published under a version that no
-# commit claims.
+# What it cannot check is the other half: that a human approved this release. A
+# RELEASE=1 variable would prove only that someone typed it, not who, so approval
+# stays a discipline recorded in MEMORY.md and is never presented as machine
+# guaranteed. This target therefore proves the tree is releasable, not that the
+# release is authorised.
+#
+# The version is printed before anything is built, so a wrong value is visible
+# while it is still cheap to correct.
 release-check:
-	@version=$$(cat VERSION 2>/dev/null | tr -d '[:space:]'); \
+	@version=$$(tr -d '[:space:]' < VERSION 2>/dev/null); \
 	if [ -z "$$version" ]; then \
 		echo "ERROR: VERSION is missing or empty" >&2; exit 1; \
 	fi; \
@@ -633,14 +654,41 @@ release-check:
 		0.[0-9]*.[0-9]*) ;; \
 		*) echo "ERROR: VERSION holds '$$version'; the scheme is 0.x.y and the major stays 0 until 1.0.0 is authorised" >&2; exit 1 ;; \
 	esac; \
-	if ! git diff --quiet HEAD 2>/dev/null; then \
+	if ! git diff --quiet HEAD -- VERSION 2>/dev/null; then \
+		echo "ERROR: VERSION is modified but not committed; a tag would point at a commit that does not contain $$version" >&2; exit 1; \
+	fi; \
+	if [ -n "$$(git status --porcelain 2>/dev/null)" ]; then \
 		echo "ERROR: the working tree is dirty; a release is built from a committed tree" >&2; exit 1; \
 	fi; \
-	tag=$$(git describe --tags --exact-match 2>/dev/null || true); \
-	if [ "$$tag" != "v$$version" ]; then \
-		echo "ERROR: HEAD is tagged '$$tag' but VERSION says $$version; tag the commit v$$version" >&2; exit 1; \
+	committed=$$(git show HEAD:./VERSION 2>/dev/null | tr -d '[:space:]'); \
+	if [ "$$committed" != "$$version" ]; then \
+		echo "ERROR: HEAD contains VERSION '$$committed' but the file says $$version" >&2; exit 1; \
 	fi; \
-	echo "release $$version is consistent with tag v$$version"
+	if git rev-parse -q --verify "refs/tags/v$$version" >/dev/null 2>&1; then \
+		echo "ERROR: tag v$$version already exists; a release is never retagged, so ship a new version instead" >&2; exit 1; \
+	fi; \
+	echo "release conditions hold for $$version; the tag v$$version does not exist yet"
+
+# Builds the artifacts of one authorised release, and deliberately does not create
+# the tag. Tagging is a separate act that requires explicit human permission, so a
+# build target must never perform it as a side effect: a target that tags would let
+# a routine build publish a version nobody approved.
+#
+# The revision is stated here rather than inferred, because one version gets one
+# tag and two people must not pick different revisions for it. It is recorded in
+# the package version only, never in VERSION and never in the tag name.
+RELEASE_REVISION ?= 1
+release:
+	@$(MAKE) --no-print-directory release-check
+	@version=$$(tr -d '[:space:]' < VERSION); \
+	echo "building release $$version-$(RELEASE_REVISION)"; \
+	$(MAKE) --no-print-directory deb DEB_REVISION=$(RELEASE_REVISION) DEB_SITE=$(DEB_SITE) || exit 1; \
+	$(MAKE) --no-print-directory image-build IMAGE_TAG=$$version-$(RELEASE_REVISION) || exit 1; \
+	echo ""; \
+	echo "release artifacts built for $$version-$(RELEASE_REVISION)"; \
+	echo "verify the package and the image carry that same string, then tag:"; \
+	echo "  git tag -a v$$version -m 'release $$version'"; \
+	echo "  git push origin v$$version"
 
 # Builds every package. Packages left by an earlier version are removed first: a
 # directory holding two versions of the same package is what `dpkg -i *.deb`

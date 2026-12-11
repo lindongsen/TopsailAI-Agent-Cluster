@@ -299,3 +299,174 @@ func TestDebBuilderInjectsTheCleanVersionIntoBinaries(t *testing.T) {
 		t.Fatalf("the packaging script resolves the version at %d sites, want 2 (the printed value and the built value), so the two can disagree", got)
 	}
 }
+
+// TestDebBuilderNeverInfersAReleaseFromACleanTree proves the packaging script
+// cannot produce a release revision as a side effect of the working tree.
+//
+// The defect this guards against was measured, not imagined: the script used to
+// run `git diff --quiet HEAD` and echo `1` when the tree was clean, so a clean
+// tree with a committed VERSION produced a release package even though no human
+// had approved shipping it. The skill's release rule states the opposite: the
+// default state is development, and a release needs a committed VERSION *and*
+// explicit human approval, both at once. Cleanliness proves the work is
+// committed; it proves nothing about authorisation.
+//
+// The assertion is structural because the property is structural. A test build
+// always passes `--revision`, so `default_revision` never runs there and no
+// runtime check can observe this branch. Reading the script is the only way to
+// prove the branch is gone.
+func TestDebBuilderNeverInfersAReleaseFromACleanTree(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "make-deb.sh"))
+	if err != nil {
+		t.Fatalf("cannot read the packaging script: %v", err)
+	}
+	script := string(raw)
+
+	// The cleanliness probe must not appear inside `default_revision`. A
+	// surviving `git diff --quiet HEAD` there is the exact expression that turned
+	// a clean tree into a release, and it is short enough to survive a review that
+	// reads the surrounding comments as correct.
+	//
+	// The assertion is scoped to the function body rather than the whole script,
+	// because the same expression legitimately appears in the `treeState` probe.
+	// A whole-file search was measured to fail on that unrelated site, which is
+	// the recorded lesson that a substring match is not an identity match: the
+	// token is present, but not where the rule applies.
+	body := functionBody(t, script, "default_revision")
+	if strings.Contains(body, "diff --quiet HEAD") {
+		t.Fatal("default_revision still infers a release revision from a clean tree, so an unapproved release can be built")
+	}
+
+	// The release revision must be reachable only through the explicit flag.
+	// Without this, removing the cleanliness probe could be replaced by another
+	// inference and the test above would still pass.
+	if !strings.Contains(script, "REVISION=\"${2}\"") && !strings.Contains(script, "--revision)") {
+		t.Fatal("the packaging script no longer accepts an explicit --revision, so a release cannot be requested deliberately")
+	}
+
+	// A snapshot has no git metadata, so the revision cannot be derived. It must
+	// refuse rather than fall back to the release revision, because a snapshot is
+	// not evidence that anyone approved a release. The failure direction matters:
+	// a silent `1` here would ship a release from an archive.
+	if !strings.Contains(script, "cannot derive a development revision without git metadata") {
+		t.Fatal("the packaging script does not refuse a snapshot without git metadata, so it can silently produce a release revision")
+	}
+}
+
+// TestMakefileRequiresAnExplicitReleaseTarget proves the release path is a
+// deliberate act rather than a property of the tree.
+//
+// Two independent facts are asserted, because either one alone leaves the defect
+// reachable. `DEB_REVISION` must default to empty, so `make deb` cannot produce a
+// release revision. And a `release` target must exist, so the deliberate path is
+// available and the release sequence has one entry point.
+func TestMakefileRequiresAnExplicitReleaseTarget(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
+	if err != nil {
+		t.Fatalf("cannot read the Makefile: %v", err)
+	}
+	makefile := string(raw)
+
+	// A default of `1` is what made every clean-tree build a release. The
+	// assignment must be present and empty; a missing assignment would let the
+	// builder derive its own value, which is the behaviour under test.
+	if !strings.Contains(makefile, "DEB_REVISION :=\n") {
+		t.Fatal("DEB_REVISION does not default to empty, so `make deb` can produce a release revision without approval")
+	}
+	if strings.Contains(makefile, "DEB_REVISION := 1") {
+		t.Fatal("DEB_REVISION still defaults to the release revision, so a clean tree ships a release nobody authorised")
+	}
+
+	// The release target is the only place a release revision is stated. Without
+	// it, the deliberate path would be a hand-written variable on every build,
+	// which is the kind of step that gets skipped.
+	if !strings.Contains(makefile, "\nrelease:\n") {
+		t.Fatal("the Makefile has no release target, so the release sequence has no single entry point")
+	}
+	if !strings.Contains(makefile, "RELEASE_REVISION ?= 1") {
+		t.Fatal("the release target does not state its revision, so two people can pick different revisions for one version")
+	}
+
+	// The release target must not tag. Tagging requires explicit human
+	// permission, so a build target that tagged would let a routine build
+	// publish a version nobody approved. The commands are printed as
+	// instructions instead, and this assertion is what keeps them printed.
+	if strings.Contains(makefile, "\tgit tag -a") || strings.Contains(makefile, "\tgit push origin v") {
+		t.Fatal("the release target executes git tag or git push, so a build can publish a version without explicit permission")
+	}
+	if !strings.Contains(makefile, `echo "  git tag -a v$$version`) {
+		t.Fatal("the release target does not print the tag command, so the operator is not told the next step")
+	}
+}
+
+// TestReleaseCheckRefusesAnExistingTag proves the gate is a pre-tag check.
+//
+// The previous version required HEAD to be already tagged, which meant it could
+// only pass after the tag existed, so it could never stop a bad release. The
+// release sequence tags after the artifacts are built and verified, so the gate
+// must refuse when the tag is already there and proceed when it is not.
+func TestReleaseCheckRefusesAnExistingTag(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
+	if err != nil {
+		t.Fatalf("cannot read the Makefile: %v", err)
+	}
+	makefile := string(raw)
+
+	// The old shape asked git for an exact-match tag and compared it. That
+	// expression is the defect: it reads the tag that already exists.
+	if strings.Contains(makefile, "git describe --tags --exact-match") {
+		t.Fatal("release-check still requires HEAD to be tagged, so it can only pass after the release it was meant to guard")
+	}
+
+	// The new shape asks whether the tag exists and refuses when it does.
+	if !strings.Contains(makefile, `git rev-parse -q --verify "refs/tags/v$$version"`) {
+		t.Fatal("release-check does not test whether the tag already exists, so a retag can pass the gate")
+	}
+	if !strings.Contains(makefile, "a release is never retagged") {
+		t.Fatal("release-check does not explain why an existing tag is refused, so the refusal reads as a bug")
+	}
+
+	// The VERSION change must be committed, and that is a different question
+	// from the tree being clean. Checking only cleanliness would pass when
+	// VERSION itself is the uncommitted file.
+	if !strings.Contains(makefile, "git diff --quiet HEAD -- VERSION") {
+		t.Fatal("release-check does not verify that VERSION is committed, so a tag can point at a commit that lacks the version")
+	}
+
+	// The gate must state what it cannot prove. Approval is not machine
+	// checkable, and a gate that implied otherwise would be read as authority.
+	if !strings.Contains(makefile, "cannot check") {
+		t.Fatal("release-check does not state that human approval is outside its reach, so its pass reads as authorisation")
+	}
+}
+
+// functionBody returns the body of one shell function, from its declaration line
+// through the closing brace at column zero.
+//
+// A guard that searches a whole script for a token answers "does this text appear
+// anywhere", which is not the question. The same expression can be correct in one
+// function and a defect in another: `git diff --quiet HEAD` legitimately computes
+// `treeState` and must never decide a release revision. A whole-file search was
+// measured to fail on exactly that unrelated site, so the assertion is scoped to
+// the function whose behaviour the rule governs.
+func functionBody(t *testing.T, script, name string) string {
+	t.Helper()
+	lines := strings.Split(script, "\n")
+	start := -1
+	for i, line := range lines {
+		if strings.HasPrefix(line, "function "+name+"()") {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		t.Fatalf("cannot find the shell function %s in the packaging script", name)
+	}
+	for i := start + 1; i < len(lines); i++ {
+		if lines[i] == "}" {
+			return strings.Join(lines[start:i+1], "\n")
+		}
+	}
+	t.Fatalf("the shell function %s has no closing brace at column zero", name)
+	return ""
+}

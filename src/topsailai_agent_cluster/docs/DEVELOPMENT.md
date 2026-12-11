@@ -48,6 +48,49 @@ make fmt-check
 `vet` runs `go vet ./...`. `fmt-check` fails when any file is not `gofmt`-clean. `make fmt` rewrites
 the files instead.
 
+## Release
+
+The default state of this project is development. A release is an exception that needs two
+conditions, both met at once: `VERSION` holds the intended `0.x.y` and that change is committed, and
+a human explicitly approved shipping it. Neither alone is enough. A committed `VERSION` without
+approval is a prepared release nobody authorised; approval without a committed `VERSION` has nothing
+to tag.
+
+```text
+make deb DEB_SITE=<site>
+make image-build
+```
+
+Both produce a development build by default, whatever the tree state. A development build carries
+`0.x.y-0.dev<commit-time>.<short-commit>`, takes no `v0.x.y` tag, and does not move `latest`. A clean
+tree means only that the work is committed; it is not evidence that anyone approved a release, so
+cleanliness never selects the release revision.
+
+```text
+make release-check
+```
+
+Verifies the mechanical half of the release conditions and refuses when any fails: `VERSION` is
+present and matches `0.x.y`, `VERSION` is committed, the tree is clean, the committed `VERSION`
+equals the file, and the tag does not exist yet. The tag must not exist, because the release sequence
+tags the commit only after the artifacts are built and verified.
+
+What it cannot check is the other half: that a human approved this release. Approval is a discipline,
+not a machine-checkable fact, and the target says so rather than implying its pass is authorisation.
+
+```text
+make release DEB_SITE=<site>
+```
+
+Builds the artifacts of one authorised release: `release-check` first, then the packages and the
+image under one shared string `0.x.y-<RELEASE_REVISION>`. It deliberately does not create the tag.
+Tagging requires explicit human permission, so a build target must never perform it as a side effect;
+the two commands are printed as the next step instead.
+
+The revision is stated by the target rather than inferred, because one version gets one tag and two
+people must not pick different revisions for it. It appears in the package version only, never in
+`VERSION` and never in the tag name.
+
 ## Test
 
 The `Makefile` is the single entry point for tests, and it exposes two independent axes. A component

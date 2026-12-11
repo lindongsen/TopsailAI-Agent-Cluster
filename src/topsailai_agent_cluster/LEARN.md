@@ -2915,3 +2915,45 @@ so it looks like it names the rule. It actually names one occurrence, and the oc
 match is usually the one that was not broken. The deliberate-break step is what exposes this: the first
 three breaks failed loudly and the fourth passed silently, and only running all four separated a real
 guard from a decorative one.
+
+## A clean tree is not an approval
+
+Trigger: the packaging script decided the release revision by asking whether the tree was clean:
+`if git diff --quiet HEAD; then echo "1"; return 0; fi`. The Makefile pinned the same value with
+`DEB_REVISION := 1`. Together they meant a clean tree with a committed `VERSION` produced a release
+package and an image tagged `latest`, even though no human had approved shipping it. The skill's
+release rule states the opposite: the default state is development, and a release needs a committed
+`VERSION` **and** explicit human approval, both at once.
+
+Action: never derive an authorisation decision from a repository state. A clean tree proves the work
+is committed; it proves nothing about who approved releasing it. Make the release path an explicit
+act — an empty default plus one target that states the revision — and let the default be the
+development build whatever the tree looks like. Then check the gate is a **pre**-tag check: the
+release sequence tags after the artifacts are built, so a gate that requires the tag to exist can
+only pass after the release it was meant to guard.
+
+Why this prevents recurrence: cleanliness is the most natural proxy for readiness, so the inference
+looks like diligence rather than a policy decision. The failure is silent in the direction that
+matters: the artifacts build, the version is plausible, and the only defect is an authorisation
+nobody gave. The same trap applies to any gate that infers permission from state — a merged branch, a
+passing pipeline, a signed-off review — because each of those records that something happened, never
+that someone with authority decided it should.
+
+## A guard scoped to the whole file matches a legitimate use of the same expression
+
+Trigger: the new guard asserted that `default_revision` no longer infers a release from a clean tree,
+by searching the whole script for `git -C "${PROJECT_DIR}" diff --quiet HEAD`. It failed on correct
+code: the same expression legitimately computes `treeState` a few hundred lines later, where a clean
+tree really does mean `clean`. The token was present, but not where the rule applies.
+
+Action: when a guard asserts that an expression is absent, scope the search to the function or block
+whose behaviour the rule governs. Extract the body by its declaration and its closing brace at column
+zero, and search that. A whole-file search answers "does this text appear anywhere", which is a
+different question from "does this function still do the forbidden thing".
+
+Why this prevents recurrence: the expression is short and idiomatic, so a legitimate second use is
+likely, and the guard fails in the direction that looks like a real defect — it reports the forbidden
+behaviour on code that is correct. The tempting repair is to weaken the assertion to a substring that
+happens to be unique today, which restores the same defect one edit later. This is the recorded
+lesson about a substring match not being an identity match, applied to the scope of the search rather
+than to the token: matching the right text in the wrong place is still a wrong match.

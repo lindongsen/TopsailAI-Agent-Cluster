@@ -53,7 +53,8 @@
 #   --role      node, server, endpoint, config or provider (required)
 #   --dest      directory that receives the .deb (required)
 #   --version   package version (default: derived from git)
-#   --revision  package revision (default: 1)
+#   --revision  package revision (default: a development revision derived from
+#               the commit; pass 1 only for an authorised release)
 #   --arch      target architecture (default: dpkg --print-architecture)
 #   --config    role configuration template (default: conf/node.<role>.conf.example)
 #   --config-role  role a config package configures: server or endpoint (required
@@ -90,10 +91,11 @@ SBIN_DIR="/usr/local/sbin"
 ROLE=""
 DEST=""
 VERSION=""
-# The revision is empty by default so the script decides it from the tree state:
-# a committed tree yields the release revision `1`, and an uncommitted tree yields
-# a development revision `0.dev<commit-time>.<short-commit>`. An explicit
-# `--revision` always wins, which is what keeps a test build deterministic.
+# The revision is empty by default so the script decides it, and the default is a
+# development build: `0.dev<commit-time>.<short-commit>`. A release revision is
+# never inferred, because a clean tree means only that the work is committed, not
+# that a human approved shipping it. An explicit `--revision` is therefore the
+# only way to produce a release, and it also keeps a test build deterministic.
 REVISION=""
 ARCH=""
 CONFIG=""
@@ -198,11 +200,17 @@ function default_version() {
 
 # The Debian revision, which is where a development build's identity lives.
 #
-# A committed tree yields the release revision `1`. An uncommitted tree yields
-# `0.dev<commit-time>.<short-commit>`, and that form is chosen because it is the
-# intersection of two grammars that disagree: Debian accepts `~` and `+`, and
-# Docker rejects both as `invalid reference format`. The dot-and-hyphen form is
-# legal in both, so one string can serve the package and the image.
+# The default is always a development revision, `0.dev<commit-time>.<short-commit>`,
+# whatever the tree state. A clean tree means only that the work is committed; it
+# does not mean a human approved shipping it, so inferring the release revision
+# from cleanliness would produce a release nobody authorised. A release revision
+# is therefore reachable only through an explicit `--revision`, which is a
+# deliberate act rather than an accident of the working tree.
+#
+# That form is chosen because it is the intersection of two grammars that
+# disagree: Debian accepts `~` and `+`, and Docker rejects both as
+# `invalid reference format`. The dot-and-hyphen form is legal in both, so one
+# string can serve the package and the image.
 #
 # The leading `0` is what carries the ordering. Debian compares the revision
 # lexically, so `0.dev...` sorts below `1`: a development build never outranks
@@ -215,26 +223,24 @@ function default_version() {
 # order when a clock steps backwards; the commit's own time is reproducible.
 #
 # A snapshot produced by `git archive` carries no repository metadata, so the
-# probe cannot run there. That is a committed tree by construction, so it takes
-# the release revision rather than being labelled a development build.
+# revision cannot be derived there. It refuses rather than guessing, because the
+# only guess available is the release revision, and a snapshot is not evidence
+# that anyone approved a release. A caller building from a snapshot states the
+# revision explicitly.
 function default_revision() {
     local commit_time short_commit
     if ! git -C "${PROJECT_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        echo "1"
-        return 0
-    fi
-    if git -C "${PROJECT_DIR}" diff --quiet HEAD 2>/dev/null; then
-        echo "1"
-        return 0
+        echo "ERROR: cannot derive a development revision without git metadata; pass --revision explicitly" >&2
+        return 1
     fi
     # The probe asks git whether it is inside a work tree rather than testing for
     # a `.git` directory, because this project is a subdirectory of the repository
     # and `.git` lives at the repository root. A `.git` test here is always false,
-    # which silently disables dirty detection and labels a dirty build clean.
+    # which silently disables the probe and makes every build look like a snapshot.
     commit_time=$(TZ=UTC git -C "${PROJECT_DIR}" log -1 --date=format-local:%Y%m%d%H%M%S --format=%cd 2>/dev/null) || commit_time=""
     short_commit=$(git -C "${PROJECT_DIR}" rev-parse --short HEAD 2>/dev/null) || short_commit=""
     if [ -z "${commit_time}" ] || [ -z "${short_commit}" ]; then
-        echo "ERROR: cannot derive the development revision; the tree is dirty but git reports no commit" >&2
+        echo "ERROR: cannot derive the development revision; git reports no commit" >&2
         return 1
     fi
     echo "0.dev${commit_time}.${short_commit}"
