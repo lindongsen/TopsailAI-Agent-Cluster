@@ -22,4 +22,7 @@ __pycache__/
 *.lock
 docker/deb-output/
 docker/.env.local
-build/output/
+# Deb build output. `**/` is required for the same reason as `**/bin/` above:
+# a root-anchored rule matches only the repository root, so a plugin that
+# packages itself below it would commit its own .deb and staging tree.
+**/build/output/

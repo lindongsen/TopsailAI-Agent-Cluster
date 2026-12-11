@@ -1,0 +1,65 @@
+# ac_tool deb build configuration
+#
+# This file is read by the host-level `dev-tools deb-build-cython-py3` builder,
+# which takes `-p <project_home>` and loads `<project_home>/build/build.yaml`.
+# The builder is not owned by any repository, so this packaging path needs
+# nothing from another project: `make build-deb` here is self-contained.
+#
+# Install target: /root/.topsailai/plugins/ac_tool/
+#
+# That path is TOPSAILAI_HOME resolved for this node, not a literal default.
+# folder_constants.py:31-41 resolves TOPSAILAI_HOME as: an explicit
+# TOPSAILAI_HOME, else $HOME/.topsailai, else /topsailai. With HOME=/root the
+# result is /root/.topsailai, which is a symlink to /work/hosts/.topsailai.
+# On this node that directory is a bind mount, so a container that mounts /work
+# shares it with the host and keeps the plugin across a rebuild. A container
+# without a /work mount has a plain /root/.topsailai in its writable layer, so
+# there a rebuild discards the plugin and the package must be reinstalled.
+# /topsailai is only the fallback root and, inside a container, always lives in
+# the writable layer that a rebuild discards.
+#
+# The path is written out in full because build.yaml is a static file: the
+# builder does not expand $TOPSAILAI_HOME. A node whose HOME differs needs this
+# value changed, which is the accepted cost of a node-local package.
+#
+# `src.project` names the package folder, not this project folder. The builder
+# compiles the named folder and then deletes every *.so left under it, so the
+# source folder must never contain the build output. Naming `plugin_ac_tool`
+# keeps `build/output/` outside the compiled tree; naming `.` would make the
+# builder delete the extension module it had just staged and ship a package
+# with no importable code.
+#
+# The installed package path is therefore
+# /root/.topsailai/plugins/ac_tool/plugin_ac_tool, which is exactly what the
+# loader is pointed at: TOPSAILAI_PLUGIN_TOOLS names the package folder itself.
+#
+# The package version is not declared here: the builder derives it from the
+# build timestamp plus the short commit of this repository, so an installed
+# artifact always names the commit that produced it.
+
+topsailai-plugin-ac-tool:
+  python_version: '3.13'
+  compile_mode: 'binary'
+  full_src: 1
+  src:
+    project: 'plugin_ac_tool'
+    include: []
+    exclude: []
+    lib_home: '/root/.topsailai/plugins/ac_tool/plugin_ac_tool'
+  # The README documents the CLI surface a caller needs, so it ships beside the
+  # package. The Makefile does not: it drives a build tool that no target node
+  # runs.
+  #
+  # The package ships no shell startup file. Installing it only puts the plugin
+  # on disk; activation is the caller's job through TOPSAILAI_PLUGIN_TOOLS and
+  # TOPSAILAI_ENABLED_TOOLS.
+  non-src:
+    'README.md': '/root/.topsailai/plugins/ac_tool/README.md'
+  control:
+    template: 'build/data/template/control'
+    params:
+      depends: ''
+  prerm:
+    template: 'build/data/template/prerm'
+    params:
+      lib_home: '/root/.topsailai/plugins/ac_tool'

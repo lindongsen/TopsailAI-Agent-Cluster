@@ -1,0 +1,21 @@
+#!/bin/sh
+# ac_tool pre-removal script.
+#
+# The plugin is compiled to extension modules, so an upgrade replaces the .so
+# files while a stale .pyc from an earlier source install can survive beside
+# them and be imported instead. Clearing the cache on remove and upgrade keeps
+# the installed tree matching the package that owns it.
+#
+# The package ships no shell startup file, so there is nothing to clean outside
+# the install tree.
+
+case "$1" in
+    remove|upgrade|0)
+        echo "clearing pyc files: lib_home is '${lib_home}', pwd is '${PWD}'"
+        if [ -d "${lib_home}" ]; then
+            find "${lib_home}" -name "*.pyc" -exec rm -f {} +
+        fi
+    ;;
+esac
+
+exit 0
