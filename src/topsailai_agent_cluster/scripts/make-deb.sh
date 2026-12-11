@@ -695,6 +695,32 @@ function build_role_package() {
     add_layout_dirs
     add_copyright
 
+    # The init-system unit ships with the binary package, not with the config
+    # package, because the unit describes how to run the binary and the config
+    # package describes what the binary reads. A node that installs the binary
+    # without a config package therefore still has a unit, and the unit fails on a
+    # missing EnvironmentFile rather than the node silently having no supervision at
+    # all.
+    #
+    # The template is specialised here rather than at build time for the whole
+    # script, because @ROLE@ differs per package and one shared substitution would
+    # make the last package built decide the content of every unit.
+    add_file "${SCRIPT_DIR}/deb/agent-cluster-role.service" \
+        "/lib/systemd/system/agent-cluster-${ROLE}.service" 0644
+    sed -i "s|@ROLE@|${ROLE}|g; s|@OPT_DIR@|${OPT_DIR}|g" \
+        "${PKG_ROOT}/lib/systemd/system/agent-cluster-${ROLE}.service" ||
+        die "cannot specialise the ${ROLE} unit"
+
+    # The maintainer scripts are what make the unit take effect at install time
+    # instead of waiting for an operator to enable it by hand. Both are specialised
+    # with the same role substitution as the unit.
+    add_file "${SCRIPT_DIR}/deb/postinst.role" "/DEBIAN/postinst" 0755
+    sed -i "s|@ROLE@|${ROLE}|g" "${PKG_ROOT}/DEBIAN/postinst" ||
+        die "cannot specialise the ${ROLE} postinst"
+    add_file "${SCRIPT_DIR}/deb/prerm.role" "/DEBIAN/prerm" 0755
+    sed -i "s|@ROLE@|${ROLE}|g" "${PKG_ROOT}/DEBIAN/prerm" ||
+        die "cannot specialise the ${ROLE} prerm"
+
     # The config package is a hard dependency rather than a recommendation: the
     # daemon cannot start without node.conf and its TLS material, so installing
     # the binary alone would leave a service that fails on every start.

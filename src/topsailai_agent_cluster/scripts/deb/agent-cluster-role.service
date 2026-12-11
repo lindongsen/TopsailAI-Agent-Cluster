@@ -1,0 +1,126 @@
+# Author: DawsonLin
+# Purpose: systemd unit template for an Agent Cluster role daemon.
+#
+# The packaging script substitutes @ROLE@ and @OPT_DIR@ before installing this file
+# as /lib/systemd/system/agent-cluster-<role>.service. It is a template rather than
+# two near-identical files because the two roles differ only in the name and the
+# configuration path, and two copies would drift the moment one of them gained a
+# directive the other needed.
+#
+# ExecStart reaches `exec`, not `start`. The controller's `start` action forks and
+# returns, so an init system supervising it would hold the forking wrapper as its
+# main process and leave the daemon outside its custody: a stop would signal the
+# wrapper while the daemon kept serving, and the unit would report the service as
+# stopped while it was still listening. `exec` replaces the controller with the
+# daemon, so the supervised process and the serving process are the same one.
+#
+# The configuration file is deliberately not declared as EnvironmentFile.
+#
+# node.conf is a shell assignment file, and the controller reads it with `set -a`
+# followed by `. node.conf`, which is what makes a multi-line single-quoted value
+# work: ADAPTERS is a JSON document spanning dozens of lines, and the shell keeps it
+# as one value. systemd's EnvironmentFile parser has no such rule. Measured on this
+# host, it read ROLE and ENDPOINT_ID correctly and produced an empty ADAPTERS, so a
+# unit that relied on it would start an Endpoint with zero adapters while the file on
+# disk declared a full capability set. That failure is silent: the Endpoint connects,
+# reports healthy, and advertises nothing.
+#
+# The controller therefore remains the only reader of node.conf, and the unit only
+# names the file through `-c`. One reader means the unit and the controller cannot
+# disagree about what the node is configured to do.
+
+[Unit]
+Description=Agent Cluster @ROLE@
+# The daemon dials or listens on the network, so it must not start before the
+# network is usable. `network-online.target` rather than `network.target` because
+# the latter is reached before addresses are assigned, and an Endpoint that starts
+# too early spends its first reconnect cycle failing.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=@OPT_DIR@/agent-clusterctl -c @OPT_DIR@/conf/@ROLE@/node.conf exec
+
+# HOME is set explicitly because a system service does not inherit one, and the
+# Provider CLI derives its task directory from it.
+#
+# Measured on this host: with HOME unset, `topsailai workspace list --json --local`
+# resolved its home to the hardcoded fallback /topsailai, looked for
+# /topsailai/workspace/task, found nothing, and returned `{"items": [], "total": 0}`.
+# The same command with HOME=/root returned four live sessions. The Endpoint therefore
+# connected, reported healthy, published a fresh observation time, and advertised an
+# empty inventory: every signal said the node was working while the table said the
+# machine had no agents. That is the worst shape of failure, because nothing is
+# logged as an error and the operator has no reason to suspect the environment.
+#
+# `%h` is the home directory of the user the unit runs as, so the value follows a
+# future `User=` directive instead of pinning one account's path. It is deliberately
+# HOME rather than the Provider's own TOPSAILAI_HOME: the Cluster must not name a
+# Provider's configuration variable in its unit, and HOME is the generic variable the
+# Provider already falls back to. A node that needs a different location sets
+# TOPSAILAI_HOME in node.conf, which the controller sources and passes through.
+Environment=HOME=%h
+
+# PATH is deliberately not overridden here.
+#
+# A service does not inherit a login shell's PATH, and that difference is real: the
+# Provider CLI resolves its business CLI from AGENT_CLUSTER_TOPSAILAI_EXECUTABLE and
+# falls back to the bare name `topsailai`, which is then looked up on PATH. A node
+# whose operator installed that CLI under a project or version-manager directory has
+# it on their interactive PATH and nowhere else, so the same configuration that works
+# when the daemon is started from a shell fails under systemd with
+# `exec: "topsailai": executable file not found in $PATH`.
+#
+# The remedy is the documented one: node.conf sets AGENT_CLUSTER_TOPSAILAI_EXECUTABLE
+# to an absolute path, and the shipped template already does. Adding directories to
+# PATH here would only guess where an operator put the CLI, and a guess that happens
+# to work on one node is worse than a rule that works on every node. The failure is
+# also visible rather than silent: the adapter reports `collection degraded` with the
+# missing executable named, so an operator sees the cause instead of an empty table.
+
+# A crash is restarted, an operator stop is not. `on-failure` is the distinction:
+# `always` would resurrect a service the operator deliberately stopped, and `no`
+# would leave a crashed daemon down until someone noticed.
+Restart=on-failure
+RestartSec=5
+
+# KillMode=process is load-bearing and must not be relaxed to the default.
+#
+# The Endpoint starts a Provider CLI as a child process, and the Provider starts the
+# Agents. Those Agents therefore inherit this unit's cgroup. The default
+# `control-group` sends SIGTERM to every process in the cgroup, so restarting the
+# Endpoint would kill every Agent it ever launched, which the architecture forbids:
+# the Endpoint is a controller, not an Agent supervisor, and an Endpoint restart must
+# not be an Agent outage. `process` signals only the main process, so the daemon
+# stops and the Agents keep running.
+KillMode=process
+
+# The daemon drains its channel and closes its journal on SIGTERM. Thirty seconds is
+# the same budget the controller's own stop path uses, so a stop through systemd and
+# a stop through the controller wait the same length before escalating.
+TimeoutStopSec=30
+
+# The pid file is removed after the service stops, because systemd signals the main
+# process directly and therefore never runs the controller's own stop path, which is
+# what removes the file. Leaving it behind is not a correctness failure, since the
+# controller validates the recorded pid with `kill -0` before trusting it, but it does
+# make `status` print a pid that no longer exists and makes a stale file look like a
+# running service to anyone reading the directory.
+#
+# The command runs through `sh -c` because systemd executes ExecStopPost without a
+# shell, so a `*.pid` glob would be passed to `rm` literally and match nothing. That
+# failure is silent: `rm -f` exits zero on a pattern that matches no file, so the
+# directive would look correct and leave every pid file in place. The leading `-`
+# ignores a non-zero exit, so the directive is safe on a node whose pid directory was
+# never created.
+ExecStopPost=-/bin/sh -c 'rm -f @OPT_DIR@/run/@ROLE@/*.pid'
+
+# The daemon writes its own structured log through --log-path, so the journal only
+# needs to carry what happens before logging is configured. `journal` keeps that
+# output addressable with `journalctl -u` without duplicating the rotated file.
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

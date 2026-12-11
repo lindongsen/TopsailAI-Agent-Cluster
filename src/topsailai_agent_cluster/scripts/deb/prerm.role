@@ -1,0 +1,40 @@
+#!/bin/bash
+# Author: DawsonLin
+# Purpose: Debian prerm for an Agent Cluster role package (server or endpoint).
+#
+# The packaging script substitutes @ROLE@ before installing this file.
+#
+# The service is stopped before the package is removed, because removing the binary
+# under a running process leaves it executing a deleted inode: it keeps serving with
+# code that no longer exists on disk, and the next restart fails on a missing file.
+# Stopping first makes the removal and the process state agree.
+#
+# `remove` is the only argument that stops the service. An `upgrade` must not stop it,
+# because the new package's postinst does not start it again: the running process is
+# expected to keep serving across an upgrade, and the operator restarts it when they
+# choose. Stopping on upgrade would turn every package upgrade into a service outage.
+#
+# `deb-systemd-invoke stop` is used rather than `systemctl stop` for the same reason
+# the postinst uses it: it honours policy-rc.d, so a package removal inside a build
+# environment does not try to signal a service that environment never started.
+
+set -uo pipefail
+
+ROLE="@ROLE@"
+UNIT="agent-cluster-${ROLE}.service"
+
+function warn() {
+    echo "agent-cluster-${ROLE}: WARNING: $*" >&2
+}
+
+case "${1:-remove}" in
+    remove)
+        if [ -d /run/systemd/system ] && command -v deb-systemd-invoke >/dev/null 2>&1; then
+            deb-systemd-invoke stop "${UNIT}" >/dev/null || warn "could not stop ${UNIT}"
+        fi
+        ;;
+    upgrade | failed-upgrade | deconfigure) ;;
+    *) ;;
+esac
+
+exit 0

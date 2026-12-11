@@ -334,23 +334,25 @@ function ensure_dir() {
     mkdir -p "${resolved}" || die "cannot create ${resolved}"
 }
 
-# Starts the configured role in the background and records its pid.
-function start_node() {
-    if pid=$(pid_of); then
-        echo "${ROLE} already running with pid ${pid}"
-        return 0
-    fi
-
-    local binary
-    binary=$(role_binary)
-    [ -x "${binary}" ] || die "missing executable ${binary}; run doctor"
-
+# Creates every directory the role writes into. Shared by both launch paths, so a
+# foreground launch under an init system cannot fail on a directory the background
+# launch would have created.
+function ensure_role_dirs() {
     ensure_dir "$(dirname "${DATABASE_PATH}")"
     ensure_dir "$(dirname "${LOG_PATH}")"
     ensure_dir "$(dirname "${PID_FILE}")"
     ensure_dir "$(dirname "${STDOUT_LOG}")"
+}
 
-    local -a args=(
+# Builds the argument vector and exports the environment the role reads.
+#
+# Both launch paths call this. A flag added here therefore reaches the background
+# launch and the foreground launch under an init system alike, and the same node
+# cannot behave differently depending on how it was started. Building the vector
+# in one place is also what keeps the two paths from drifting: a second copy would
+# be correct until the first flag was added to only one of them.
+function build_role_args() {
+    ROLE_ARGS=(
         --database-path "${DATABASE_PATH}"
         --tls-ca-file "${TLS_CA_FILE}"
         --tls-certificate-file "${TLS_CERTIFICATE_FILE}"
@@ -359,11 +361,11 @@ function start_node() {
     )
 
     if [ "${ROLE}" = "server" ]; then
-        args+=(--api-listen-addr "${API_LISTEN_ADDR:-:8080}")
-        args+=(--channel-listen-addr "${CHANNEL_LISTEN_ADDR:-:8443}")
+        ROLE_ARGS+=(--api-listen-addr "${API_LISTEN_ADDR:-:8080}")
+        ROLE_ARGS+=(--channel-listen-addr "${CHANNEL_LISTEN_ADDR:-:8443}")
         # The bearer token the API handler validates; without it the server falls
         # back to the built-in development token and every client call returns 401.
-        [ -n "${AUTH_TOKEN:-}" ] && args+=(--auth-token "${AUTH_TOKEN}")
+        [ -n "${AUTH_TOKEN:-}" ] && ROLE_ARGS+=(--auth-token "${AUTH_TOKEN}")
         # The Server owns how it verifies the operator credential, and it reads
         # that decision from the environment rather than from a flag. node.conf
         # spells the setting AUTH_MODE, which is exported by the sourcing above
@@ -379,37 +381,37 @@ function start_node() {
         [ -n "${SIGNATURE_WINDOW:-}" ] && export AGENT_CLUSTER_SERVER_SIGNATURE_WINDOW="${SIGNATURE_WINDOW}"
         # Offline Endpoint inventory is retained only for this window. The
         # Server owns expiry because it owns the persisted fleet projection.
-        [ -n "${ENDPOINT_EXPIRY:-}" ] && args+=(--endpoint-expiry "${ENDPOINT_EXPIRY}")
+        [ -n "${ENDPOINT_EXPIRY:-}" ] && ROLE_ARGS+=(--endpoint-expiry "${ENDPOINT_EXPIRY}")
     else
-        args+=(--endpoint-id "${ENDPOINT_ID}")
-        args+=(--instance-id "${INSTANCE_ID}")
-        [ -n "${CHANNEL_ADDRESS:-}" ] && args+=(--channel-address "${CHANNEL_ADDRESS}")
+        ROLE_ARGS+=(--endpoint-id "${ENDPOINT_ID}")
+        ROLE_ARGS+=(--instance-id "${INSTANCE_ID}")
+        [ -n "${CHANNEL_ADDRESS:-}" ] && ROLE_ARGS+=(--channel-address "${CHANNEL_ADDRESS}")
         # The list is forwarded only when set, so a single-address deployment
         # keeps exactly the argument vector it had before.
-        [ -n "${CHANNEL_ADDRESSES:-}" ] && args+=(--channel-addresses "${CHANNEL_ADDRESSES}")
+        [ -n "${CHANNEL_ADDRESSES:-}" ] && ROLE_ARGS+=(--channel-addresses "${CHANNEL_ADDRESSES}")
         # The allowlist is optional. Without it the endpoint refuses command.exec
         # rather than falling back to an unrestricted shell.
-        [ -n "${COMMAND_ALLOWLIST_FILE:-}" ] && args+=(--command-allowlist-file "${COMMAND_ALLOWLIST_FILE}")
+        [ -n "${COMMAND_ALLOWLIST_FILE:-}" ] && ROLE_ARGS+=(--command-allowlist-file "${COMMAND_ALLOWLIST_FILE}")
         # The endpoint-scope command directory is optional. Without it the endpoint
         # refuses a command.exec request that carries no session target instead of
         # running in its own process working directory.
-        [ -n "${COMMAND_DIR:-}" ] && args+=(--command-dir "${COMMAND_DIR}")
+        [ -n "${COMMAND_DIR:-}" ] && ROLE_ARGS+=(--command-dir "${COMMAND_DIR}")
         # The project root is optional and fail-closed in the same way: without it
         # the endpoint refuses project.add instead of confining a remote
         # registration to a location no operator chose.
-        [ -n "${PROJECT_ROOT:-}" ] && args+=(--project-root "${PROJECT_ROOT}")
+        [ -n "${PROJECT_ROOT:-}" ] && ROLE_ARGS+=(--project-root "${PROJECT_ROOT}")
         # The access policy directory is optional, and its absence is the one
         # optional value that widens authority instead of narrowing it: an
         # Endpoint with no policy directory permits every caller. Forwarding it
         # is therefore what keeps a packaged node's authorization boundary in
         # force, and a node that names it in node.conf but never passes it here
         # silently serves every caller.
-        [ -n "${ENDPOINT_ACCESS_POLICY_DIR:-}" ] && args+=(--endpoint-access-policy-dir "${ENDPOINT_ACCESS_POLICY_DIR}")
+        [ -n "${ENDPOINT_ACCESS_POLICY_DIR:-}" ] && ROLE_ARGS+=(--endpoint-access-policy-dir "${ENDPOINT_ACCESS_POLICY_DIR}")
         # The replace request file is optional and fail-closed. Forwarding it is
         # what makes activation reachable at all: a node that names the file in
         # node.conf but never passes it here would accept every SIGHUP and ignore
         # every request, while the controller reported the request was sent.
-        [ -n "${REPLACE_REQUEST_FILE:-}" ] && args+=(--replace-request-file "${REPLACE_REQUEST_FILE}")
+        [ -n "${REPLACE_REQUEST_FILE:-}" ] && ROLE_ARGS+=(--replace-request-file "${REPLACE_REQUEST_FILE}")
         # The Endpoint verifies the endpoint-token, so it owns its own mode and
         # window. It reads both from the environment, and node.conf spells them
         # AUTH_MODE and SIGNATURE_WINDOW, so the role-specific names have to be
@@ -447,10 +449,127 @@ function start_node() {
         [ -n "${PROJECT_ROOT:-}" ] && export AGENT_CLUSTER_ENDPOINT_PROJECT_ROOT="${PROJECT_ROOT}"
     fi
 
-    [ -n "${LOG_MAX_SIZE_MB:-}" ] && args+=(--log-max-size-mb "${LOG_MAX_SIZE_MB}")
-    [ -n "${LOG_BACKUPS:-}" ] && args+=(--log-max-backups "${LOG_BACKUPS}")
-    [ -n "${LOG_MAX_AGE_DAYS:-}" ] && args+=(--log-max-age-days "${LOG_MAX_AGE_DAYS}")
-    [ -n "${LOG_OUTPUT:-}" ] && args+=(--log-output "${LOG_OUTPUT}")
+    [ -n "${LOG_MAX_SIZE_MB:-}" ] && ROLE_ARGS+=(--log-max-size-mb "${LOG_MAX_SIZE_MB}")
+    [ -n "${LOG_BACKUPS:-}" ] && ROLE_ARGS+=(--log-max-backups "${LOG_BACKUPS}")
+    [ -n "${LOG_MAX_AGE_DAYS:-}" ] && ROLE_ARGS+=(--log-max-age-days "${LOG_MAX_AGE_DAYS}")
+    [ -n "${LOG_OUTPUT:-}" ] && ROLE_ARGS+=(--log-output "${LOG_OUTPUT}")
+}
+
+# Prints the packaged init-system unit for this role, or fails when the node has
+# none.
+#
+# Three conditions are checked, and each one rejects a different false positive.
+# The unit file must exist, because a copied bundle and a container image carry no
+# unit and must keep the background launch path. The init system must actually be
+# running, because a container can carry the file while PID 1 is not systemd, and
+# calling systemctl there fails with a message about the bus that reads like a
+# broken deployment rather than an absent init system. The client must be present,
+# because a minimal image can have the runtime without the client.
+#
+# The check is deliberately about the unit rather than about a configuration flag.
+# A flag would let one node claim to be supervised while nothing supervises it, and
+# the operator would read a successful start as a supervised service.
+function systemd_unit_path() {
+    local unit="/lib/systemd/system/agent-cluster-${ROLE}.service"
+    [ -f "${unit}" ] || return 1
+    [ -d /run/systemd/system ] || return 1
+    command -v systemctl >/dev/null 2>&1 || return 1
+
+    # The unit must name this controller, not merely exist.
+    #
+    # A unit file is a host-wide fact while a controller is a bundle-local one, so
+    # the two can disagree: a node with the packaged unit installed also runs this
+    # script from a copied bundle, a test fixture, or a second installation root.
+    # Delegating in that case hands the start to a unit that launches a different
+    # controller with a different configuration, and the caller reads a successful
+    # start for a process it never asked for.
+    #
+    # Measured: the packaging tests build a throwaway bundle and run `start`. Once
+    # the real unit was installed on this host, `start` delegated to it, the
+    # fixture's probe never ran, and three environment-forwarding tests failed with
+    # a missing output file while the controller reported success. The unit was
+    # correct and the delegation was wrong, because the unit supervises
+    # /opt/agent-cluster/agent-clusterctl and the caller was a temp bundle.
+    #
+    # A mismatch falls back to the background launch rather than failing, and that
+    # direction is safe: the background path checks the pid file first, so a node
+    # whose service is already running reports "already running" instead of
+    # starting a second copy.
+    local exec_start
+    exec_start=$(grep -m1 '^ExecStart=' "${unit}" 2>/dev/null || true)
+    case "${exec_start}" in
+        *"${CTL_DIR}/agent-clusterctl"*) ;;
+        *) return 1 ;;
+    esac
+
+    printf '%s' "${unit}"
+}
+
+# Reports whether this node is supervised by an init system.
+function systemd_supervised() {
+    systemd_unit_path >/dev/null
+}
+# Starts the role through its packaged init-system unit.
+#
+# The unit is the authority for the process, so this function never forks and never
+# writes the pid file: the unit's ExecStart reaches `exec`, which records its own pid
+# before replacing itself with the daemon. Writing a pid here would name the
+# transient systemctl client instead of the daemon.
+#
+# `systemctl start` returns as soon as the job is queued, so a unit that fails
+# immediately still exits zero. The state is therefore read back and a failed unit is
+# reported with its own journal excerpt, because the alternative is an operator who
+# reads a successful start and then finds nothing listening.
+function start_supervised() {
+    local unit
+    unit=$(systemd_unit_path) || die "no init-system unit for ${ROLE}"
+
+    systemctl start "$(basename "${unit}")" || die "cannot start $(basename "${unit}")"
+
+    # The unit is Type=simple, so the service is considered started as soon as the
+    # process is forked. A process that dies on a bind failure or an unreadable
+    # database is therefore already gone by the time the job completes, and only the
+    # active state distinguishes the two outcomes.
+    local state
+    state=$(systemctl is-active "$(basename "${unit}")" 2>/dev/null || true)
+    if [ "${state}" != "active" ]; then
+        echo "ERROR: ${ROLE} unit is ${state:-unknown} after start" >&2
+        journalctl -u "$(basename "${unit}")" -n 5 --no-pager 2>/dev/null >&2 || true
+        return 1
+    fi
+
+    local pid
+    pid=$(systemctl show -p MainPID --value "$(basename "${unit}")" 2>/dev/null || true)
+    echo "started ${ROLE} with pid ${pid:-<unknown>} under $(basename "${unit}")"
+}
+
+
+# Starts the configured role in the background and records its pid.
+#
+# When the node carries a packaged init-system unit, the start is delegated to it
+# instead of forking. The reason is custody, not preference: a process started
+# outside the unit is not supervised, so it does not survive a reboot, is not
+# restarted after a crash, and is invisible to `systemctl status`. Delegating keeps
+# one owner for the process, and the unit's own ExecStart reaches the same argument
+# vector through the same builder, so the two paths cannot disagree about how the
+# role is launched.
+function start_node() {
+    if systemd_supervised; then
+        start_supervised
+        return
+    fi
+
+    if pid=$(pid_of); then
+        echo "${ROLE} already running with pid ${pid}"
+        return 0
+    fi
+
+    local binary
+    binary=$(role_binary)
+    [ -x "${binary}" ] || die "missing executable ${binary}; run doctor"
+
+    ensure_role_dirs
+    build_role_args
 
     # Both logs are appended across runs, so their sizes are recorded before the
     # launch: a failure message must quote what this launch wrote, otherwise a
@@ -466,7 +585,7 @@ function start_node() {
         role_log_offset=$(wc -c <"${LOG_PATH}")
     fi
 
-    nohup "${binary}" "${args[@]}" >>"${STDOUT_LOG}" 2>&1 &
+    nohup "${binary}" "${ROLE_ARGS[@]}" >>"${STDOUT_LOG}" 2>&1 &
     local pid=$!
     echo "${pid}" >"${PID_FILE}"
 
@@ -504,8 +623,60 @@ function start_node() {
     echo "started ${ROLE} with pid ${pid}"
 }
 
+# Runs the configured role in the foreground so an init system owns it directly.
+#
+# This is the ExecStart target of the packaged systemd unit, not an operator
+# action. It exists because the background launcher forks: an init system that
+# supervised the forking wrapper would hold the wrapper as its main process and
+# leave the daemon outside its custody, so a stop would signal the wrapper while
+# the daemon kept running. Replacing the controller with the daemon makes the
+# supervised process and the serving process the same one.
+function exec_node() {
+    local binary
+    binary=$(role_binary)
+    [ -x "${binary}" ] || die "missing executable ${binary}; run doctor"
+
+    ensure_role_dirs
+    build_role_args
+
+    # The pid is recorded before the exec because exec keeps the same pid: the
+    # file therefore names the process the init system supervises. `status` and
+    # `replace` read this file, and neither can ask systemd for the pid without
+    # depending on systemd, which a copied bundle does not have.
+    echo "$$" >"${PID_FILE}"
+
+    # No redirection to STDOUT_LOG: an init system captures the process output
+    # itself, and a second copy in a file would be a log nobody rotates. The
+    # role's own --log-path still receives the structured log.
+    exec "${binary}" "${ROLE_ARGS[@]}"
+}
+# Stops the role through its packaged init-system unit.
+#
+# The unit is stopped rather than the process, so the init system records the
+# intended state and does not restart what the operator asked to stop. The pid file
+# is removed afterwards because it names a process that no longer exists; leaving it
+# would make `status` report a stale pid and `start` refuse to launch.
+function stop_supervised() {
+    local unit
+    unit=$(systemd_unit_path) || die "no init-system unit for ${ROLE}"
+
+    systemctl stop "$(basename "${unit}")" || die "cannot stop $(basename "${unit}")"
+    rm -f "${PID_FILE}"
+    echo "stopped ${ROLE} under $(basename "${unit}")"
+}
+
+
 # Stops the role, escalating to SIGKILL only when graceful termination stalls.
 function stop_node() {
+    # A supervised node is stopped through its unit, because the unit owns the
+    # process. Signalling the pid directly would work once and then leave the unit
+    # believing the service should still be running, so the init system would restart
+    # it on the next failure and the operator's stop would be undone silently.
+    if systemd_supervised; then
+        stop_supervised
+        return
+    fi
+
     local pid
     if ! pid=$(pid_of); then
         echo "${ROLE} is not running"
@@ -652,5 +823,10 @@ case "${ACTION}" in
     status) status_node ;;
     doctor) doctor ;;
     replace) replace_provider ;;
+    # `exec` is the init-system entry point, not an operator action. It is listed in
+    # the dispatch so a packaged unit can name it, and it is deliberately absent from
+    # the usage text: an operator who runs it in a terminal replaces their shell with
+    # the daemon, which is never what they meant.
+    exec) exec_node ;;
     *) usage ;;
 esac
