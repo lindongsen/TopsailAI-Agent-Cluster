@@ -583,8 +583,19 @@ func TestReleaseCheckRefusesAnExistingTag(t *testing.T) {
 	// The VERSION change must be committed, and that is a different question
 	// from the tree being clean. Checking only cleanliness would pass when
 	// VERSION itself is the uncommitted file.
-	if !strings.Contains(makefile, "git diff --quiet HEAD -- VERSION") {
+	//
+	// The pathspec is spelled from the repository root because the module
+	// VERSION is a symlink to the root file. A bare `VERSION` pathspec matches
+	// the symlink entry, whose content is the link target, so the check would
+	// report clean while the root file changed.
+	if !strings.Contains(makefile, "git diff --quiet HEAD -- :/VERSION") {
 		t.Fatal("release-check does not verify that VERSION is committed, so a tag can point at a commit that lacks the version")
+	}
+	if strings.Contains(makefile, "git diff --quiet HEAD -- VERSION") {
+		t.Fatal("release-check uses a module-relative VERSION pathspec, which matches the symlink entry rather than the root file, so a change to the root VERSION is reported as clean")
+	}
+	if strings.Contains(makefile, "git show HEAD:./VERSION") {
+		t.Fatal("release-check reads HEAD:./VERSION, which returns the symlink target string rather than the version, so the committed comparison always fails")
 	}
 
 	// The gate must state what it cannot prove. Approval is not machine

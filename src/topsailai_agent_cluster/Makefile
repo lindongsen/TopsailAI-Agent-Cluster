@@ -677,6 +677,14 @@ deb-provider: deb-version-guard
 # REVISION is validated here rather than at the point of use, because a
 # non-numeric revision would otherwise reach dpkg and fail after the package had
 # already been built, leaving a half-finished release.
+#
+# The VERSION path is spelled from the repository root (`:/VERSION` and
+# `HEAD:VERSION`) rather than relative to this directory, because the module
+# VERSION is a symlink to the root file. A pathspec of `VERSION` matches the
+# symlink entry, whose content is the link target, so the diff check would report
+# clean while the root file changed, and the committed-value read would return
+# the link target instead of the version. Both checks would then be blind to the
+# file they claim to guard.
 release-check:
 	@version=$$(tr -d '[:space:]' < VERSION 2>/dev/null); \
 	if [ -z "$$version" ]; then \
@@ -690,13 +698,13 @@ release-check:
 		''|*[!0-9]*) echo "ERROR: REVISION '$(REVISION)' is not a positive integer" >&2; exit 1 ;; \
 		0) echo "ERROR: REVISION must be 1 or greater; 0 is not a packaging revision" >&2; exit 1 ;; \
 	esac; \
-	if ! git diff --quiet HEAD -- VERSION 2>/dev/null; then \
+	if ! git diff --quiet HEAD -- :/VERSION 2>/dev/null; then \
 		echo "ERROR: VERSION is modified but not committed; a tag would point at a commit that does not contain $$version" >&2; exit 1; \
 	fi; \
 	if [ -n "$$(git status --porcelain 2>/dev/null)" ]; then \
 		echo "ERROR: the working tree is dirty; a release is built from a committed tree" >&2; exit 1; \
 	fi; \
-	committed=$$(git show HEAD:./VERSION 2>/dev/null | tr -d '[:space:]'); \
+	committed=$$(git show HEAD:VERSION 2>/dev/null | tr -d '[:space:]'); \
 	if [ "$$committed" != "$$version" ]; then \
 		echo "ERROR: HEAD contains VERSION '$$committed' but the file says $$version" >&2; exit 1; \
 	fi; \
