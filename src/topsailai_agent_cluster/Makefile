@@ -151,7 +151,14 @@ CLI_TEST_PKGS := ./internal/client ./internal/tui ./src/main/agent-cluster-cli
 # development certificates, which is enough to exercise the packaging path
 # locally. DEB_SITE has no default because a config package name must name its
 # site; the builder refuses a config build without it.
+# The product version comes from the VERSION file and nowhere else, so this is
+# not a site value. It exists only so a user-supplied value can be recognised and
+# refused with a message that names the real source, rather than being silently
+# ignored by a variable nothing reads.
 DEB_VERSION :=
+# Set only by `deb`, which derives the version once and pins it for every package
+# in one run, so the packages cannot disagree about which version they are.
+DEB_VERSION_PINNED :=
 # The revision is deliberately empty: the builder then derives a development
 # revision from the commit, so `make deb` produces a development build by default.
 # A release revision is never inferred from a clean tree, because cleanliness says
@@ -187,7 +194,7 @@ deb_arg = $(if $(strip $(2)),$(1) $(2))
 # Argument groups shared by the package targets. Keeping them in variables makes
 # each recipe a single line, so the echoed command never shows dangling
 # continuations for arguments that were not supplied.
-DEB_COMMON_ARGS = $(call deb_arg,--version,$(DEB_VERSION)) \
+DEB_COMMON_ARGS = $(call deb_arg,--version,$(DEB_VERSION_PINNED)) \
                   $(call deb_arg,--revision,$(DEB_REVISION)) \
                   $(call deb_arg,--arch,$(DEB_ARCH))
 DEB_SITE_ARGS = $(call deb_arg,--site,$(DEB_SITE)) \
@@ -207,7 +214,7 @@ DEB_SITE_ARGS = $(call deb_arg,--site,$(DEB_SITE)) \
         test-live-smoke-modes \
         test-clean \
         bdd integration \
-        deb deb-node deb-server deb-endpoint deb-config-server deb-config-endpoint deb-provider \
+        deb deb-version-guard deb-node deb-server deb-endpoint deb-config-server deb-config-endpoint deb-provider \
         deb-inspect deb-clean release-check release \
         image image-build image-run image-stop image-inspect image-clean \
         server-start server-stop server-restart server-status \
@@ -268,7 +275,7 @@ help:
 	@echo "                    (REVISION, default $(REVISION)); running it is the"
 	@echo "                    human approval, so it does the whole chain"
 	@echo ""
-	@echo "  Site values: DEB_VERSION DEB_ARCH DEB_CONFIG DEB_CERT"
+	@echo "  Site values: DEB_ARCH DEB_CONFIG DEB_CERT"
 	@echo "               DEB_KEY DEB_CA DEB_ADAPTERS"
 	@echo "  Config package: DEB_SITE is required and suffixes the package name,"
 	@echo "                  so two sites produce distinguishable artifacts"
@@ -597,17 +604,28 @@ fmt-check:
 	fi; \
 	echo "gofmt: all tracked Go files are clean"
 
-# Builds one package. The builder derives the version from git when DEB_VERSION is
-# empty, so a package always identifies the commit it was built from.
-deb-node:
+# Refuses a user-supplied product version before any package is built. The
+# version comes from the VERSION file, so a value passed on the command line has
+# no legitimate use: it would either be ignored by a variable nothing reads, or
+# it would produce a package whose version disagrees with the committed file.
+# Refusing names the real source instead of failing silently.
+#
+# Every package target depends on this, because each one is a public entry point
+# and a guard on `deb` alone would leave the six single-package targets open.
+deb-version-guard:
+	@[ -z "$(DEB_VERSION)" ] || { echo "DEB_VERSION is not a site value; the product version comes from the VERSION file, so change that file and commit it" >&2; exit 1; }
+
+# Builds one package. The builder derives the version from the VERSION file and
+# the commit, so a package always identifies the commit it was built from.
+deb-node: deb-version-guard
 	@mkdir -p $(DEB_DIR)
 	@bash $(DEB_BUILDER) --role node --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS)
 
-deb-server:
+deb-server: deb-version-guard
 	@mkdir -p $(DEB_DIR)
 	@bash $(DEB_BUILDER) --role server --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS)
 
-deb-endpoint:
+deb-endpoint: deb-version-guard
 	@mkdir -p $(DEB_DIR)
 	@bash $(DEB_BUILDER) --role endpoint --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS)
 
@@ -615,11 +633,11 @@ deb-endpoint:
 # TLS identity, so it is built per site and is not interchangeable between
 # machines. The binary packages stay generic, which is what keeps a private key out
 # of an artifact that is copied to every node.
-deb-config-server:
+deb-config-server: deb-version-guard
 	@mkdir -p $(DEB_DIR)
 	@bash $(DEB_BUILDER) --role config --config-role server --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS) $(DEB_SITE_ARGS)
 
-deb-config-endpoint:
+deb-config-endpoint: deb-version-guard
 	@mkdir -p $(DEB_DIR)
 	@bash $(DEB_BUILDER) --role config --config-role endpoint --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS) $(DEB_SITE_ARGS) \
 		$(call deb_arg,--adapters,$(DEB_ADAPTERS))
@@ -630,7 +648,7 @@ deb-config-endpoint:
 # installs to one fixed path per Provider type, so a site configuration never has
 # to name a version and installing a new package replaces the executable an
 # Adapter runs. A rollback is a reinstall of the previous package.
-deb-provider:
+deb-provider: deb-version-guard
 	@mkdir -p $(DEB_DIR)
 	@bash $(DEB_BUILDER) --role provider --provider-type $(DEB_PROVIDER_TYPE) --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS)
 
@@ -755,12 +773,13 @@ deb:
 	@[ -n "$(DEB_DIR)" ] || { echo "DEB_DIR is empty; refusing to build" >&2; exit 1; }
 	@[ -n "$(DEB_BUILD_DIR)" ] || { echo "DEB_BUILD_DIR is empty; refusing to build" >&2; exit 1; }
 	@[ -n "$(DEB_SITE)" ] || { echo "DEB_SITE is empty; a config package name carries its site, so pass DEB_SITE=<site>" >&2; exit 1; }
+	@[ -z "$(DEB_VERSION)" ] || { echo "DEB_VERSION is not a site value; the product version comes from the VERSION file, so change that file and commit it" >&2; exit 1; }
 	@[ -z "$(DEB_REVISION)" ] || [ "$(DEB_RELEASE_REQUESTED)" = "1" ] || { echo "DEB_REVISION decides a release, so it is not a site value; run 'make release REVISION=$(DEB_REVISION)' instead" >&2; exit 1; }
 	@rm -f $(DEB_DIR)/agent-cluster-*.deb
-	@version=$$(bash $(DEB_BUILDER) --print-version $(call deb_arg,--version,$(DEB_VERSION))) || exit 1; \
+	@version=$$(bash $(DEB_BUILDER) --print-version) || exit 1; \
 	echo "building version $$version"; \
 	$(MAKE) --no-print-directory deb-node deb-server deb-endpoint \
-		deb-config-server deb-config-endpoint DEB_VERSION="$$version"
+		deb-config-server deb-config-endpoint DEB_VERSION_PINNED="$$version"
 	@echo ""
 	@echo "packages in $(DEB_DIR):"
 	@ls -1 $(DEB_DIR)/*.deb

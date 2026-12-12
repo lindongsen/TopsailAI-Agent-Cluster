@@ -475,6 +475,81 @@ func TestPlainDebRefusesAReleaseRevision(t *testing.T) {
 	}
 }
 
+// TestPlainDebRefusesASuppliedProductVersion proves the product version cannot be
+// supplied on the command line.
+//
+// The version comes from the VERSION file, so a value passed to `make deb` has no
+// legitimate use. Removing it from the argument list alone would be worse than
+// leaving it: the value would then be silently ignored, which is indistinguishable
+// from a build that honoured it. The guard refuses it and names the real source.
+//
+// The guard is a shared prerequisite rather than six copies of one line, because a
+// duplicated guard drifts: the next target added would simply not have it.
+func TestPlainDebRefusesASuppliedProductVersion(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
+	if err != nil {
+		t.Fatalf("cannot read the Makefile: %v", err)
+	}
+	makefile := string(raw)
+
+	// Both variables are declared empty. DEB_VERSION exists only so a supplied
+	// value can be recognised and refused; DEB_VERSION_PINNED is the internal
+	// channel `deb` uses to pin one derived version across every package.
+	if !strings.Contains(makefile, "DEB_VERSION :=\n") {
+		t.Fatal("DEB_VERSION is not declared empty, so a supplied value has nothing to be tested against")
+	}
+	if !strings.Contains(makefile, "DEB_VERSION_PINNED :=\n") {
+		t.Fatal("the pinned-version variable is not declared empty, so an ordinary build carries a version")
+	}
+
+	// The argument list reads the pinned variable, never the user-facing one.
+	// Reading DEB_VERSION here would let a supplied value reach the builder.
+	if strings.Contains(makefile, "deb_arg,--version,$(DEB_VERSION)") {
+		t.Fatal("the argument list still reads DEB_VERSION, so a supplied version reaches the builder")
+	}
+	if !strings.Contains(makefile, "deb_arg,--version,$(DEB_VERSION_PINNED)") {
+		t.Fatal("the argument list does not read the pinned version, so packages cannot agree on one version")
+	}
+
+	// The guard target exists and refuses with a message naming the real source.
+	if !strings.Contains(makefile, "deb-version-guard:\n") {
+		t.Fatal("the shared version guard target does not exist")
+	}
+	if !strings.Contains(makefile, "DEB_VERSION is not a site value; the product version comes from the VERSION file") {
+		t.Fatal("the guard does not name the VERSION file as the real source, so the operator cannot tell what to change")
+	}
+
+	// Every package target depends on the guard. `deb` alone is not enough,
+	// because each single-package target is a public entry point.
+	for _, target := range []string{
+		"deb-node", "deb-server", "deb-endpoint",
+		"deb-config-server", "deb-config-endpoint", "deb-provider",
+	} {
+		if !strings.Contains(makefile, target+": deb-version-guard\n") {
+			t.Fatalf("%s does not depend on the version guard, so it accepts a supplied product version", target)
+		}
+	}
+
+	// `deb` carries the guard inline as well, because it derives the version
+	// itself before delegating and must refuse before doing that work.
+	if !strings.Contains(makefile, `[ -z "$(DEB_VERSION)" ] || { echo "DEB_VERSION is not a site value`) {
+		t.Fatal("the deb target does not refuse a supplied product version before deriving one")
+	}
+
+	// `release` pins the derived version through the internal variable, which is
+	// the one legitimate way a version reaches the builder.
+	if !strings.Contains(makefile, "DEB_VERSION_PINNED=") {
+		t.Fatal("the release target does not pin a derived version, so packages cannot agree on one version")
+	}
+
+	// The version is not advertised as a site value. A documented site value is
+	// an invitation to set it, and the guard exists precisely because setting it
+	// is a defect rather than a supported use.
+	if strings.Contains(makefile, "Site values: DEB_VERSION") {
+		t.Fatal("DEB_VERSION is still advertised as a site value, so the documented surface invites the flag the guard refuses")
+	}
+}
+
 // TestReleaseCheckRefusesAnExistingTag proves the gate is a pre-tag check.
 //
 // The previous version required HEAD to be already tagged, which meant it could
