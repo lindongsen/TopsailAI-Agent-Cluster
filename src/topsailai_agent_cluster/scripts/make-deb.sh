@@ -917,11 +917,11 @@ function build_config_package() {
     # every site without naming any of them.
     if [ "${EFFECTIVE_ROLE}" = "endpoint" ]; then
         write_control "$(version_range agent-cluster-node), bash (>= 4.0), coreutils" \
-            "" \
+            "${CONFIG_PACKAGE_BASE}" \
             "Agent Cluster endpoint configuration and TLS identity for site ${SITE}"
     else
         write_control "$(version_range agent-cluster-node), bash (>= 4.0), coreutils" \
-            "" \
+            "${CONFIG_PACKAGE_BASE}" \
             "Agent Cluster server configuration and TLS identity for site ${SITE}"
     fi
 }

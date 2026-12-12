@@ -73,6 +73,7 @@ type debPackage struct {
 	version   string
 	depends   string
 	provides  string
+	conflicts string
 	entries   map[string]debEntry
 	conffiles []string
 }
@@ -341,9 +342,12 @@ func readDebPackage(dest, role, site string) (*debPackage, error) {
 	}
 	pkg.conffiles = readConffiles(control)
 
-	// The version, dependency and virtual-name fields are read separately
-	// because they live in the control metadata, never in the file name.
-	fields, err := exec.Command("dpkg-deb", "-f", pkg.path, "Version", "Depends", "Provides").Output()
+	// The version, dependency, virtual-name and conflict fields are read
+	// separately because they live in the control metadata, never in the file
+	// name. Conflicts is read here rather than through a separate call so a
+	// package that omits it is reported as an empty field instead of a failure:
+	// dpkg-deb -f simply prints no line for a field the package does not carry.
+	fields, err := exec.Command("dpkg-deb", "-f", pkg.path, "Version", "Depends", "Provides", "Conflicts").Output()
 	if err != nil {
 		return nil, err
 	}
@@ -355,6 +359,8 @@ func readDebPackage(dest, role, site string) (*debPackage, error) {
 			pkg.depends = strings.TrimSpace(strings.TrimPrefix(line, "Depends:"))
 		case strings.HasPrefix(line, "Provides:"):
 			pkg.provides = strings.TrimSpace(strings.TrimPrefix(line, "Provides:"))
+		case strings.HasPrefix(line, "Conflicts:"):
+			pkg.conflicts = strings.TrimSpace(strings.TrimPrefix(line, "Conflicts:"))
 		}
 	}
 	return pkg, nil
