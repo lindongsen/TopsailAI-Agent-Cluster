@@ -390,7 +390,8 @@ description accurate.
 
 ```text
 ac_tool/
-├── Makefile                # build-deb / test / clean / help
+├── Makefile                # build-deb / version / verify-* / test / clean / help
+├── VERSION                 # symlink to the Agent Cluster VERSION file
 ├── build/
 │   ├── build.yaml          # one package block, read by dev-tools
 │   └── data/template/      # control, postinst and prerm templates
@@ -398,12 +399,47 @@ ac_tool/
 │   ├── __init__.py
 │   └── ac_tool.py          # execute_ac_command, TOOLS, TOOLS_INFO
 └── tests/unit/
-    └── test_ac_tool_argv.py
+    ├── test_ac_tool_argv.py
+    └── test_ac_tool_version.py
 ```
 
 The Python source directory is named `plugin_ac_tool`, never `src`. Two plugins
 both named `src` would resolve to the same importable package path, and only one
 of them could be imported.
+
+## Version
+
+This plugin has no version number of its own. It is part of the Agent Cluster
+repository and ships inside the Agent Cluster product, so the product version is
+the one at `src/topsailai_agent_cluster/VERSION`. `VERSION` beside this Makefile
+is a symlink to that file, never a copy: one fact, one file. A copy would be a
+second answer to a question the Agent Cluster file already answers, and the two
+would disagree the first time only one of them was edited.
+
+A separate version number is also impossible to publish. The Agent Cluster
+release already owns the tag `v0.1.0`, so a plugin tag of the same name cannot
+exist, and a prefixed tag such as `v0.1.0-ac-tool` would name a release that no
+repository ever made. This plugin therefore never tags and never releases:
+`make release` here refuses and names the command that does release it.
+
+The version forms are the Agent Cluster contract, unchanged:
+
+| Build | Version |
+|---|---|
+| development | `<VERSION>-0.dev<UTC commit time>.<short commit>` |
+| release | `<VERSION>-<REVISION>` |
+
+The Debian revision is packaging metadata. It is never injected into the
+plugin's own code, so an installed module cannot claim a version that was never
+released.
+
+`make version` prints all three values, derived from the version source and the
+commit. `make verify-version` checks the source and refuses when it is wrong:
+a regular file, a link that resolves elsewhere, a missing file, or a value that
+is not `0.x.y` all fail. `make verify-deb-version` checks one built artifact
+against the derived value, and `make build-deb` runs that same check after the
+build, so a packager that silently falls back to its legacy timestamp scheme
+becomes a build failure instead of a wrong artifact.
 
 ## Packaging
 
@@ -415,9 +451,10 @@ repository has to be checked out or kept in step:
 make build-deb
 ```
 
-The result is `build/output/topsailai-plugin-ac-tool-<timestamp>+<commit>.deb`.
-The version carries the short commit of this repository, so an installed
-artifact always names the commit that produced it.
+The result is
+`build/output/topsailai-plugin-ac-tool-<VERSION>-0.dev<commit-time>.<commit>.deb`.
+The version names the product version and the commit that produced it, so an
+installed artifact can be matched to the source it came from.
 
 The payload installs to a fixed system path, `/topsailai/plugins/ac_tool`:
 
