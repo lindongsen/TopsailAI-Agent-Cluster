@@ -1,5 +1,5 @@
 ---
-name: agent-cluster-watch-trigger
+name: agent-cluster-cli-watch-trigger
 description: Use when a user wants a local script to run automatically when a watched Agent Cluster session becomes blocked on input, when they want an audible bell in their own terminal on any state change while watching (including over ssh), or when they ask what environment variables such a script receives, why it did not run, how to make `watch --trigger` fire, or how to add a reaction of their own. Covers the `watch --trigger` and `watch --bell` command surfaces, the default script path, the thirteen `AGENT_CLUSTER_*` payload variables, the whitelisted child environment, the five second timeout, the foreground-only limits of the mechanism, and the shipped generic executor that dispatches on the state transition and runs one independent behaviour script per reaction (a system bell sound on the CLI host and a desktop notification popup on `running -> waiting_input`).
 version: 1.4.0
 author: DawsonLin
@@ -9,7 +9,7 @@ metadata:
   related_skills: [topsailai-agent-worker]
 ---
 
-# Agent Cluster Watch Trigger
+# Agent Cluster CLI Watch Trigger
 
 ## Overview
 
@@ -460,10 +460,14 @@ command:
 mkdir -p "$HOME/.topsailai"
 cat > "$HOME/.topsailai/topsailai-agent-cluster.on-state-change.trigger" <<'SCRIPT'
 #!/bin/bash
-exec /usr/bin/python3 /absolute/path/to/scripts/watch-trigger-exec.py
+exec /usr/bin/python3 /opt/agent-cluster/skills/agent-cluster-cli-watch-trigger/scripts/watch-trigger-exec.py
 SCRIPT
 chmod +x "$HOME/.topsailai/topsailai-agent-cluster.on-state-change.trigger"
 ```
+
+The path above is the one the endpoint package installs, so a node installed from the package needs
+no edit. A build from source has no such path, so substitute the absolute path of the executor in
+your checkout.
 
 Both paths in the wrapper must be absolute, because the runner starts the script in the
 directory the CLI was launched from, not in the skill folder. `exec` replaces the shell with
@@ -686,3 +690,11 @@ Check these in order. Each one has a distinct symptom.
   WeChat behaviour described above is one such file, so it is not part of this skill's tree.
 - **references/**: None. The payload table and the execution contract above are complete.
 - **assets/**: None.
+
+## Installed location
+
+The endpoint package installs this skill tree under `/opt/agent-cluster/skills/`, beside the
+`agent-cluster-cli` binary that reads it, so a node installed from the package has the executor at
+`/opt/agent-cluster/skills/agent-cluster-cli-watch-trigger/scripts/watch-trigger-exec.py`. The
+package copies only tracked files, so a `__pycache__` directory left by a local run is never
+shipped, and the executable bits are preserved because the wrapper points at the executor directly.

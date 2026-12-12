@@ -38,9 +38,40 @@ help:
 	@echo "  check   vet, then test"
 	@echo "  clean   remove $(BIN_DIR) and the Go cache under .tmp/"
 
+# The version identity is injected rather than compiled in, so the binary can state
+# which release it came from. The defaults describe a local build honestly instead
+# of claiming a release that was never made.
+#
+# The tree state is decided here, at build time, and never by the running process: a
+# binary cannot observe the tree state of the machine it happens to run on. The probe
+# asks git whether it is inside a work tree rather than testing for a `.git`
+# directory, because this workspace is a subdirectory of the repository and `.git`
+# lives at the repository root.
+#
+# The release version has one source: the project `VERSION` file two levels up. A
+# provider built from this workspace must report the same version as the cluster
+# binaries built from the same tree, because they ship as one release. Hardcoding a
+# default here made the two disagree: the cluster reported 0.1.0 while the provider
+# reported 0.0.0-unpackaged from the identical checkout, and the provider's own
+# version output then looked like a build that had never been packaged.
+#
+# `?=` keeps the value overridable, so the packaging script can still inject the
+# version it resolved, and a caller can build a labelled artifact by hand.
+RELEASE_VERSION := $(shell cat ../../VERSION 2>/dev/null)
+VERSION ?= $(if $(RELEASE_VERSION),$(RELEASE_VERSION),0.0.0-unpackaged)
+COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
+BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+TREE_STATE ?= $(shell if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then \
+	if git diff --quiet HEAD 2>/dev/null; then echo clean; else echo dirty; fi; \
+	else echo unknown; fi)
+VERSION_LDFLAGS := -X main.providerVersion=$(VERSION) \
+	-X main.providerCommit=$(COMMIT) \
+	-X main.providerTreeState=$(TREE_STATE) \
+	-X main.providerBuildDate=$(BUILD_TIME)
+
 build:
 	@mkdir -p $(BIN_DIR) $(TMP_ROOT)/go-cache $(TMP_ROOT)/go-tmp
-	$(GO_ENV) go build -o $(BIN) $(SRC)
+	$(GO_ENV) go build -ldflags "$(VERSION_LDFLAGS)" -o $(BIN) $(SRC)
 
 vet:
 	@mkdir -p $(TMP_ROOT)/go-cache $(TMP_ROOT)/go-tmp

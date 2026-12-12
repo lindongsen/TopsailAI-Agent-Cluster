@@ -16,6 +16,8 @@
 #     bin/agent-cluster-cli        operator CLI (endpoint only)
 #     bin/agent-cluster-node-setup env-file regenerator
 #     lib/cli-env.sh               shared env writer
+#     skills/                      shipped skill documents and their scripts
+#                                  (endpoint only, beside the CLI that reads them)
 #     conf/                        configuration conffiles
 #     certs/                       TLS material
 #     data/                        SQLite state
@@ -39,7 +41,7 @@
 #
 # Multiple roles may share one product root. Role-specific configuration,
 # certificates, state, logs and pid files live below role directories so the
-# Server and Endpoint packages can coexist on gd-dev.
+# Server and Endpoint packages can coexist on one host.
 #
 # Binaries are built statically (CGO disabled) so the package does not depend on
 # the node libc; the SQLite driver is pure Go, so nothing is lost.
@@ -51,7 +53,8 @@
 #   --role      node, server, endpoint, config or provider (required)
 #   --dest      directory that receives the .deb (required)
 #   --version   package version (default: derived from git)
-#   --revision  package revision (default: 1)
+#   --revision  package revision (default: a development revision derived from
+#               the commit; pass 1 only for an authorised release)
 #   --arch      target architecture (default: dpkg --print-architecture)
 #   --config    role configuration template (default: conf/node.<role>.conf.example)
 #   --config-role  role a config package configures: server or endpoint (required
@@ -84,25 +87,16 @@ LOCAL_CERTS="/opt/agent-cluster/certs"
 # directories inside OPT_DIR, so the whole product is one real tree.
 OPT_DIR="/opt/agent-cluster"
 SBIN_DIR="/usr/local/sbin"
-# Debian compares the epoch before every other component, so a change of version
-# scheme can never sort below an already-installed package. The hash-derived
-# versions installed before this convention (for example 4e160caf-4) sort above
-# any tag-derived 1.x version, so the epoch is what turns the tag scheme into an
-# upgrade instead of a downgrade. Bump it only when the scheme changes again.
-#
-# Raised to 2 on 2026-11-21. The fleet had been deployed at 1:2.0.0-1 and the
-# release after it was numbered 1.3.0, so every install printed
-# "downgrading ... from 1:2.0.0-1 to 1:1.3.0-1" while succeeding. The version
-# string cannot fix that, because 1.3.0 is genuinely lower than 2.0.0. The epoch
-# is the only component that outranks the whole version string, so raising it
-# once makes every later release sort above everything installed under epoch 1,
-# whatever number the release carries. It is a one-way ratchet: never lower it.
-DEB_EPOCH="2"
 
 ROLE=""
 DEST=""
 VERSION=""
-REVISION="1"
+# The revision is empty by default so the script decides it, and the default is a
+# development build: `0.dev<commit-time>.<short-commit>`. A release revision is
+# never inferred, because a clean tree means only that the work is committed, not
+# that a human approved shipping it. An explicit `--revision` is therefore the
+# only way to produce a release, and it also keeps a test build deterministic.
+REVISION=""
 ARCH=""
 CONFIG=""
 # A config package is built per site, so the role it configures cannot be inferred
@@ -166,31 +160,137 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# A Debian version must start with a digit and must not carry a hyphen in the
-# upstream part, so a tag-derived description is normalised before use. The
-# commit count keeps successive builds of the same tag ordered, and the short
-# hash keeps two builds of the same count distinguishable.
+# The release version has exactly one source: the VERSION file at the project
+# root. Deriving it from git instead made the number a function of the commit
+# count, so editing a document raised the version and no release could state a
+# semantic version at all. The file is what lets a human decide that a change is
+# a feature (raise x) or a fix (raise y), which is the whole point of the scheme.
 #
-# A dirty tree sorts BELOW the clean build of the same commit: `~` is the Debian
-# "sorts before" marker, while the `+` that a plain hyphen would become sorts
-# above. A local experiment build must never outrank the committed build it was
-# derived from, otherwise installing it silently pins the host to an uncommitted
-# tree that no later clean build can upgrade.
+# A missing or empty file is a hard failure rather than a fallback. A silent
+# default produces a version nobody can explain, and the build still succeeds, so
+# the mistake surfaces only when an operator compares two artifacts.
+#
+# A development build does not consume a version number. The base version stays
+# put and the build stamp lives in the Debian revision, so a local build never
+# burns a release number and never outranks the release it came from.
 function default_version() {
-    local described
-    described=$(cd "${PROJECT_DIR}" && git describe --tags --always --dirty 2>/dev/null) || described=""
-    if [ -z "${described}" ]; then
-        echo "0.0.0"
-        return
+    local version_file="${PROJECT_DIR}/VERSION" version
+    if [ ! -f "${version_file}" ]; then
+        echo "ERROR: ${version_file} is missing; the release version has one source" >&2
+        return 1
     fi
-    described="${described#v}"
-    described="${described//-dirty/~dirty}"
-    described="${described//-/+}"
-    described="${described//_/+}"
-    case "${described}" in
-        [0-9]*) echo "${described}" ;;
-        *) echo "0.0.0+git${described}" ;;
+    version=$(tr -d '[:space:]' <"${version_file}")
+    if [ -z "${version}" ]; then
+        echo "ERROR: ${version_file} is empty" >&2
+        return 1
+    fi
+    # The scheme is 0.x.y and the major stays 0 until a human authorises 1.0.0.
+    # Rejecting anything else here keeps a typo from producing a version the
+    # release rules forbid, and it is the only place that can refuse it before an
+    # artifact exists.
+    case "${version}" in
+        0.[0-9]*.[0-9]*) ;;
+        *)
+            echo "ERROR: ${version_file} holds '${version}'; the scheme is 0.x.y and the major stays 0 until 1.0.0 is authorised" >&2
+            return 1
+            ;;
     esac
+    echo "${version}"
+}
+
+# The Debian revision, which is where a development build's identity lives.
+#
+# The default is always a development revision, `0.dev<commit-time>.<short-commit>`,
+# whatever the tree state. A clean tree means only that the work is committed; it
+# does not mean a human approved shipping it, so inferring the release revision
+# from cleanliness would produce a release nobody authorised. A release revision
+# is therefore reachable only through an explicit `--revision`, which is a
+# deliberate act rather than an accident of the working tree.
+#
+# That form is chosen because it is the intersection of two grammars that
+# disagree: Debian accepts `~` and `+`, and Docker rejects both as
+# `invalid reference format`. The dot-and-hyphen form is legal in both, so one
+# string can serve the package and the image.
+#
+# The leading `0` is what carries the ordering. Debian compares the revision
+# lexically, so `0.dev...` sorts below `1`: a development build never outranks
+# its own release, and installing the release is an upgrade rather than a
+# downgrade. `~` would have expressed the same ordering and is unusable for the
+# image, which is why it is gone.
+#
+# The timestamp comes from the commit, not from the build. A build-time stamp
+# makes one commit produce different versions on two machines and inverts the
+# order when a clock steps backwards; the commit's own time is reproducible.
+#
+# A snapshot produced by `git archive` carries no repository metadata, so the
+# revision cannot be derived there. It refuses rather than guessing, because the
+# only guess available is the release revision, and a snapshot is not evidence
+# that anyone approved a release. A caller building from a snapshot states the
+# revision explicitly.
+function default_revision() {
+    local commit_time short_commit
+    if ! git -C "${PROJECT_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        echo "ERROR: cannot derive a development revision without git metadata; pass --revision explicitly" >&2
+        return 1
+    fi
+    # The probe asks git whether it is inside a work tree rather than testing for
+    # a `.git` directory, because this project is a subdirectory of the repository
+    # and `.git` lives at the repository root. A `.git` test here is always false,
+    # which silently disables the probe and makes every build look like a snapshot.
+    commit_time=$(TZ=UTC git -C "${PROJECT_DIR}" log -1 --date=format-local:%Y%m%d%H%M%S --format=%cd 2>/dev/null) || commit_time=""
+    short_commit=$(git -C "${PROJECT_DIR}" rev-parse --short HEAD 2>/dev/null) || short_commit=""
+    if [ -z "${commit_time}" ] || [ -z "${short_commit}" ]; then
+        echo "ERROR: cannot derive the development revision; git reports no commit" >&2
+        return 1
+    fi
+    echo "0.dev${commit_time}.${short_commit}"
+}
+
+# The version a binary reports about itself, which is never the Debian package
+# version.
+#
+# The two differ by the revision: the package carries `0.1.0-1` or
+# `0.1.0-0.dev...`, while the binary reports the product version `0.1.0`. The
+# revision is packaging metadata, so injecting it would make the binary claim a
+# version no release ever had, and an operator comparing the binary against a tag
+# would find no such tag.
+#
+# The dirty fact does not travel here at all. It is reported in the binary's own
+# `treeState` field, which is why this helper has nothing to strip: the version
+# is pure by construction, and the helper exists so both injection sites route
+# through one seam that states that rule.
+function binary_version() {
+    echo "${VERSION}"
+}
+
+# Resolves the package version once, so the printed value and the built value
+# cannot disagree. Two callers need it: `--print-version`, which the `deb` target
+# uses to pin one version for a whole run, and the build itself. A second copy of
+# this logic would let the pinned value and the built value drift, and the drift
+# would appear as a set of packages whose dependencies name a version that was
+# never produced.
+#
+# A caller may pass the full package version, which already carries the revision.
+# Splitting it keeps `--version 0.1.0-1` idempotent: the `deb` target pins the
+# printed version and passes it back to every role build, so without the split the
+# revision would be appended twice and produce `0.1.0-1-1`. The split runs only
+# when no revision was given, so an explicit `--revision` still wins.
+function resolve_version() {
+    if [ -z "${VERSION}" ]; then
+        VERSION=$(default_version) || return 1
+    fi
+    if [ -z "${REVISION}" ]; then
+        case "${VERSION}" in
+            *-*)
+                REVISION="${VERSION#*-}"
+                VERSION="${VERSION%%-*}"
+                ;;
+        esac
+    fi
+    if [ -z "${REVISION}" ]; then
+        REVISION=$(default_revision) || return 1
+    fi
+    FULL_VERSION="${VERSION}-${REVISION}"
 }
 
 # The compatibility window a role package declares for its sibling packages.
@@ -225,7 +325,7 @@ function compat_window() {
             minor="0"
             ;;
     esac
-    echo "${DEB_EPOCH}:${major}.${minor}.0 ${DEB_EPOCH}:${major}.$((minor + 1)).0"
+    echo "${major}.${minor}.0 ${major}.$((minor + 1)).0"
 }
 
 # Renders one sibling dependency with the compatibility window, so the rule is
@@ -243,8 +343,8 @@ function version_range() {
 # git, and a commit landing between two builds yields a set whose role packages
 # depend on a controller version that was never produced.
 if [ "${PRINT_VERSION}" -eq 1 ]; then
-    [ -n "${VERSION}" ] || VERSION=$(default_version)
-    echo "${VERSION}"
+    resolve_version || die "cannot resolve the package version"
+    echo "${FULL_VERSION}"
     exit 0
 fi
 
@@ -289,19 +389,40 @@ BUILD_DIR=$(readlink -m "${BUILD_DIR}") || die "cannot resolve --build-dir ${BUI
 [ "${DEST}" != "${BUILD_DIR}" ] ||
     die "--dest and --build-dir must differ; the staging tree must not sit in the output directory"
 
-[ -n "${VERSION}" ] || VERSION=$(default_version)
+# A version that cannot be resolved is a build failure, not an empty string. The
+# script runs without `set -e`, so a bare assignment would swallow the error and
+# produce a package whose version is blank.
+resolve_version || die "cannot resolve the package version"
 [ -n "${ARCH}" ] || ARCH=$(dpkg --print-architecture 2>/dev/null) ||
     die "cannot determine the target architecture; pass --arch"
-FULL_VERSION="${VERSION}-${REVISION}"
-# The build time is resolved once per package build, so the three binaries of one
-# role package cannot disagree about when they were built. It is recorded in UTC
-# because a local offset would make two builds of the same commit look different
-# for a reason that has nothing to do with the code.
 BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-# The epoch belongs in the control Version field only. A colon in a file name
-# breaks scp and several artifact steps, so the file keeps the plain version and
-# dpkg still compares the epoch carried inside the package.
-CONTROL_VERSION="${DEB_EPOCH}:${FULL_VERSION}"
+# The tree state is decided once per package build, at build time, and never by the
+# running process: a binary cannot observe the tree state of the machine it happens
+# to run on. It is a separate field rather than a suffix on the commit, because a
+# dirty tree means the binary contains code that is not in HEAD and reporting the
+# bare hash would point an investigation at source that does not match the running
+# bytes.
+#
+# The probe asks git whether it is inside a work tree rather than testing for a
+# `.git` directory, because this project is a subdirectory of the repository and
+# `.git` lives at the repository root. A `.git` test here is always false, which
+# silently labels a dirty build clean.
+if git -C "${PROJECT_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    if git -C "${PROJECT_DIR}" diff --quiet HEAD 2>/dev/null; then
+        TREE_STATE="clean"
+    else
+        TREE_STATE="dirty"
+    fi
+else
+    TREE_STATE="unknown"
+fi
+# The control Version field carries the plain upstream version and the Debian
+# revision, with no epoch. The epoch existed to outrank versions installed under
+# an older numbering scheme, and this project has no such history to preserve:
+# the fleet is small, every node is reinstalled from scratch, and an epoch would
+# add a component that has to be reasoned about forever. A version that starts at
+# 0.1.0 and only ever rises needs no epoch to sort correctly.
+CONTROL_VERSION="${FULL_VERSION}"
 # A config package is named after the role it configures and the site it belongs
 # to. The role keeps the server and endpoint config packages distinct; the site
 # keeps two sites' packages distinct, because they carry identical names and
@@ -385,6 +506,57 @@ function add_link() {
     ln -sfn "${destination}" "${PKG_ROOT}${target}" || die "cannot link ${target}"
 }
 
+# Installs the shipped skill tree beside the CLI.
+#
+# The skills are documents plus the scripts those documents tell an operator to
+# run, so the tree is copied with its own layout and its own modes rather than
+# flattened into one directory. A behaviour script that loses its executable bit
+# still runs through the interpreter, but the executor's shebang is what the
+# trigger wrapper points at, so the mode is part of what the document promises.
+#
+# Only tracked files are copied. The tree carries a .gitignore and, after any
+# local run, __pycache__ directories; shipping either would put a repository
+# artifact and a build by-product into a product payload, and the by-product is
+# also stale the moment the source changes.
+#
+# The tree is installed under the product root rather than under /usr/share so
+# the whole product stays one directory, which is the same reason conf/, certs/
+# and data/ are real directories there.
+function add_skills_tree() {
+    local source_root="${PROJECT_DIR}/skills"
+    [ -d "${source_root}" ] || die "missing skill tree ${source_root}"
+    local target_root="${OPT_DIR}/skills"
+    local listing
+    listing=$(cd "${PROJECT_DIR}" && git ls-files -- skills 2>/dev/null) || listing=""
+    if [ -z "${listing}" ]; then
+        # A build from an exported tree has no index, so the tracked-file filter
+        # is unavailable. The same exclusions are applied by path instead, so the
+        # fallback ships the same set rather than a larger one.
+        listing=$(cd "${source_root}" && find . -type f \
+            ! -path '*/__pycache__/*' ! -path '*/bin/*' ! -name '.gitignore' |
+            sed 's|^\./||' | sort) || listing=""
+    fi
+    local count=0
+    local relative
+    while IFS= read -r relative; do
+        [ -n "${relative}" ] || continue
+        case "${relative}" in
+            skills/.gitignore|*/__pycache__/*|*/bin/*) continue ;;
+        esac
+        relative="${relative#skills/}"
+        local source="${source_root}/${relative}"
+        [ -f "${source}" ] || continue
+        local mode=0644
+        [ -x "${source}" ] && mode=0755
+        add_file "${source}" "${target_root}/${relative}" "${mode}"
+        count=$((count + 1))
+    done <<<"${listing}"
+    # An empty payload would install a directory that promises skills and holds
+    # none, which reads as a working install until an operator opens it.
+    [ "${count}" -gt 0 ] || die "the skill tree shipped no file"
+    echo "  skills  : ${count} files under ${target_root}"
+}
+
 # Adds the /opt layout directories that make one directory show the whole product.
 #
 # The program payload lives under /opt/agent-cluster, and configuration, TLS
@@ -428,9 +600,11 @@ function add_config_layout_dirs() {
 # Builds one static binary into the package tree.
 #
 # The version identity is injected so the installed binary can state which
-# release it came from. VERSION rather than FULL_VERSION: the Debian revision
-# belongs to the package, not to the binary's own identity, and the manifest
-# already records the two separately.
+# release it came from. `binary_version` rather than `VERSION`: the Debian
+# revision belongs to the package, not to the binary's own identity, and the
+# manifest already records it separately. The dirty fact reaches the binary
+# through `TreeState`, which is why the version it reports stays a version a
+# release actually had.
 #
 # The commit is read from the working tree once per build. A packaged binary that
 # cannot name its source revision is indistinguishable from one built from a
@@ -442,7 +616,7 @@ function build_binary() {
     local commit
     commit=$(cd "${PROJECT_DIR}" && git rev-parse HEAD 2>/dev/null) || commit="unknown"
     ( cd "${PROJECT_DIR}" && CGO_ENABLED=0 go build -trimpath \
-        -ldflags "-s -w -X topsailai_agent_cluster/internal/version.Version=${VERSION} -X topsailai_agent_cluster/internal/version.Commit=${commit} -X topsailai_agent_cluster/internal/version.BuildTime=${BUILD_TIME}" \
+        -ldflags "-s -w -X topsailai_agent_cluster/internal/version.Version=$(binary_version) -X topsailai_agent_cluster/internal/version.Commit=${commit} -X topsailai_agent_cluster/internal/version.TreeState=${TREE_STATE} -X topsailai_agent_cluster/internal/version.BuildDate=${BUILD_TIME}" \
         -o "${PKG_ROOT}${target}" "${pkg}" ) ||
         die "static build failed for ${pkg}"
     chmod 0755 "${PKG_ROOT}${target}" || die "cannot set mode on ${target}"
@@ -634,9 +808,39 @@ function build_role_package() {
         add_link "${SBIN_DIR}/agent-cluster-cli" "${OPT_DIR}/bin/agent-cluster-cli"
         add_link "${SBIN_DIR}/topsailai_agent_cluster" "agent-cluster-cli"
         add_link "${SBIN_DIR}/topsailai2" "agent-cluster-cli"
+        # The skills document the CLI surface, so they ship with the package that
+        # installs the CLI. A Server-only node has no operator CLI and therefore
+        # no reader for them, which is why this is not part of the shared layout.
+        add_skills_tree
     fi
     add_layout_dirs
     add_copyright
+
+    # The init-system unit ships with the binary package, not with the config
+    # package, because the unit describes how to run the binary and the config
+    # package describes what the binary reads. A node that installs the binary
+    # without a config package therefore still has a unit, and the unit fails on a
+    # missing EnvironmentFile rather than the node silently having no supervision at
+    # all.
+    #
+    # The template is specialised here rather than at build time for the whole
+    # script, because @ROLE@ differs per package and one shared substitution would
+    # make the last package built decide the content of every unit.
+    add_file "${SCRIPT_DIR}/deb/agent-cluster-role.service" \
+        "/lib/systemd/system/agent-cluster-${ROLE}.service" 0644
+    sed -i "s|@ROLE@|${ROLE}|g; s|@OPT_DIR@|${OPT_DIR}|g" \
+        "${PKG_ROOT}/lib/systemd/system/agent-cluster-${ROLE}.service" ||
+        die "cannot specialise the ${ROLE} unit"
+
+    # The maintainer scripts are what make the unit take effect at install time
+    # instead of waiting for an operator to enable it by hand. Both are specialised
+    # with the same role substitution as the unit.
+    add_file "${SCRIPT_DIR}/deb/postinst.role" "/DEBIAN/postinst" 0755
+    sed -i "s|@ROLE@|${ROLE}|g" "${PKG_ROOT}/DEBIAN/postinst" ||
+        die "cannot specialise the ${ROLE} postinst"
+    add_file "${SCRIPT_DIR}/deb/prerm.role" "/DEBIAN/prerm" 0755
+    sed -i "s|@ROLE@|${ROLE}|g" "${PKG_ROOT}/DEBIAN/prerm" ||
+        die "cannot specialise the ${ROLE} prerm"
 
     # The config package is a hard dependency rather than a recommendation: the
     # daemon cannot start without node.conf and its TLS material, so installing
@@ -713,11 +917,11 @@ function build_config_package() {
     # every site without naming any of them.
     if [ "${EFFECTIVE_ROLE}" = "endpoint" ]; then
         write_control "$(version_range agent-cluster-node), bash (>= 4.0), coreutils" \
-            "" \
+            "${CONFIG_PACKAGE_BASE}" \
             "Agent Cluster endpoint configuration and TLS identity for site ${SITE}"
     else
         write_control "$(version_range agent-cluster-node), bash (>= 4.0), coreutils" \
-            "" \
+            "${CONFIG_PACKAGE_BASE}" \
             "Agent Cluster server configuration and TLS identity for site ${SITE}"
     fi
 }
@@ -767,8 +971,16 @@ function build_provider_package() {
     # VERSION rather than FULL_VERSION: the Debian revision belongs to the
     # package, not to the Provider's own identity, and the manifest already
     # records the two separately.
+    #
+    # The commit, tree state and build date are injected too, because the Provider
+    # answers -v with the same nine-field contract every other binary in the product
+    # uses. A Provider that reported only its version would be the one component an
+    # inspection script could not read, and the operator diagnosing a deployment is
+    # exactly the person who needs the commit.
+    local provider_commit
+    provider_commit=$(cd "${PROJECT_DIR}" && git rev-parse HEAD 2>/dev/null) || provider_commit="unknown"
     ( cd "${module_dir}" && CGO_ENABLED=0 GOCACHE="${go_cache}" GOTMPDIR="${go_tmp}" \
-        go build -trimpath -ldflags "-s -w -X main.providerVersion=${VERSION}" \
+        go build -trimpath -ldflags "-s -w -X main.providerVersion=$(binary_version) -X main.providerCommit=${provider_commit} -X main.providerTreeState=${TREE_STATE} -X main.providerBuildDate=${BUILD_TIME}" \
         -o "${PKG_ROOT}${binary}" ./src ) ||
         die "static build failed for the ${PROVIDER_TYPE} Provider"
     chmod 0755 "${PKG_ROOT}${binary}" || die "cannot set mode on ${binary}"

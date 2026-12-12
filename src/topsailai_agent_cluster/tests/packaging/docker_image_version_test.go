@@ -55,7 +55,11 @@ func TestDockerfileInjectsTheVersionIdentity(t *testing.T) {
 	}
 	dockerfile := string(content)
 
-	for _, symbol := range []string{"Version", "Commit", "BuildTime"} {
+	// The four injected symbols are the ones the contract requires a build to
+	// decide: the release, the source commit, whether the tree was clean, and
+	// when the build happened. Compiler, OS and architecture are read from the
+	// runtime and need no injection.
+	for _, symbol := range []string{"Version", "Commit", "TreeState", "BuildDate"} {
 		want := "-X topsailai_agent_cluster/internal/version." + symbol + "="
 		if !strings.Contains(dockerfile, want) {
 			t.Errorf("docker/Dockerfile does not inject %q; a container built from it "+
@@ -88,11 +92,52 @@ func TestMakefilePassesTheVersionBuildArguments(t *testing.T) {
 	}
 	makefile := string(content)
 
-	for _, name := range []string{"VERSION", "COMMIT", "BUILD_TIME"} {
-		want := "--build-arg " + name + "=$(" + name + ")"
+	// The binary's own `version` field must receive the base version, never the
+	// tag. The tag carries the Debian revision, and injecting it would make the
+	// image claim a version no release ever had. COMMIT, TREE_STATE and
+	// BUILD_TIME are passed directly.
+	for _, want := range []string{
+		"--build-arg VERSION=$(IMAGE_VERSION)",
+		"--build-arg COMMIT=$(COMMIT)",
+		"--build-arg TREE_STATE=$(TREE_STATE)",
+		"--build-arg BUILD_TIME=$(BUILD_TIME)",
+	} {
 		if !strings.Contains(makefile, want) {
 			t.Errorf("the image-build target does not pass %q; the Dockerfile would fall "+
 				"back to its defaults and the image would report no release identity", want)
 		}
+	}
+
+	// The tag must be the resolved package version, so the image and the package
+	// carry one string. A second derivation would let them disagree about which
+	// build they are, and the disagreement would be invisible until an operator
+	// compared the two artifacts.
+	if !strings.Contains(makefile, "IMAGE_TAG := $(shell bash $(DEB_BUILDER) --print-version") {
+		t.Errorf("the image tag is not resolved through the packaging script, so the image " +
+			"and the package can carry different versions for one build")
+	}
+
+	// The base version must be derived from the tag by removing the revision, so
+	// the two come from one resolved string instead of two probes.
+	if !strings.Contains(makefile, "IMAGE_VERSION := $(firstword $(subst -, ,$(IMAGE_TAG)))") {
+		t.Errorf("the base version is not derived from the resolved tag, so the image tag " +
+			"and the binary's own version field can disagree")
+	}
+
+	// A release publishes the commit tag and `latest`; a development build must
+	// publish neither. Moving `latest` would point a run command at uncommitted
+	// code, and taking the release tag would overwrite the bytes a published
+	// version already names.
+	if !strings.Contains(makefile, "-t $(IMAGE_REPO):sha-$(COMMIT_SHORT) -t $(IMAGE_REPO):latest") {
+		t.Errorf("the release tag set does not include the commit tag and latest; a version " +
+			"tag alone cannot identify the source commit")
+	}
+	if !strings.Contains(makefile, "ifeq ($(IMAGE_IS_RELEASE),1)") {
+		t.Errorf("the image tag set is not branched on the release revision, so a development " +
+			"build would move latest and take the release tag")
+	}
+	if !strings.Contains(makefile, "IMAGE_TAGS := -t $(IMAGE_NAME)\n") {
+		t.Errorf("the development tag set is not limited to the image's own tag, so a " +
+			"development build can overwrite a published tag")
 	}
 }

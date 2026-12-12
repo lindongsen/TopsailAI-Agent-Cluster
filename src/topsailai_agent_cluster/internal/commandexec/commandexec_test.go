@@ -323,3 +323,97 @@ func itoa(value int) string {
 	}
 	return digits
 }
+
+// TestReceiptKeepsAnOversizedDocumentDecodable proves the provider response
+// stays a complete JSON document when the command output exceeds the wire bound.
+//
+// The defect this guards was not a wrong bound but a wrong place to apply it:
+// the marshalled envelope was cut at the bound, so the cut landed inside the
+// stdout string and left bytes that are valid UTF-8 and invalid JSON. Every
+// consumer that decodes the document then failed with a parse error that named
+// neither the bound nor the field, and the operator read it as a malformed
+// provider answer. The assertion is therefore decodability, not length: a
+// shortened document that still decodes is the contract, and a document that
+// merely fits the bound proves nothing about where the cut landed.
+func TestReceiptKeepsAnOversizedDocumentDecodable(t *testing.T) {
+	intent := protocol.ImmutableIntent{CommandID: "cmd-oversized"}
+	// 200 KiB is well past the 64 KiB bound and matches the size a real
+	// `git status` produced on a repository with many pending renames.
+	result := protocol.CommandExecResult{
+		Argv:     []string{"git", "status"},
+		ExitCode: 0,
+		Stdout:   strings.Repeat("x", 200<<10),
+	}
+	receipt := Receipt(intent, result, nil)
+	if len(receipt.ProviderResponse) > protocol.MaxProviderResponseBytes {
+		t.Fatalf("provider response is %d bytes, above the %d-byte bound", len(receipt.ProviderResponse), protocol.MaxProviderResponseBytes)
+	}
+	var decoded protocol.CommandExecResult
+	if err := json.Unmarshal([]byte(receipt.ProviderResponse), &decoded); err != nil {
+		t.Fatalf("decode bounded provider response: %v", err)
+	}
+	if !receipt.ProviderResponseTruncated {
+		t.Fatal("an oversized document was not labelled truncated")
+	}
+	if !decoded.Truncated {
+		t.Fatal("the document's own truncation flag stayed false, so a shortened snapshot reads as complete")
+	}
+	if decoded.Stdout == "" {
+		t.Fatal("the bounded document dropped the output entirely instead of shortening it")
+	}
+	if len(decoded.Stdout) >= len(result.Stdout) {
+		t.Fatalf("stdout was not shortened: %d bytes", len(decoded.Stdout))
+	}
+	if decoded.ExitCode != 0 || len(decoded.Argv) != 2 {
+		t.Fatalf("bounded document lost evidence: exit_code=%d argv=%v", decoded.ExitCode, decoded.Argv)
+	}
+}
+
+// TestReceiptKeepsAnOversizedArgvDecodable proves the argv array alone cannot
+// push the document past the bound.
+//
+// The argv bound and the response bound are separate limits, and the worst case
+// of the first (64 tokens of 4096 bytes) is four times the second. A fix that
+// only shortened stdout would therefore still emit an undecodable document for a
+// legal request, which is the same defect reached by a different field.
+func TestReceiptKeepsAnOversizedArgvDecodable(t *testing.T) {
+	intent := protocol.ImmutableIntent{CommandID: "cmd-argv"}
+	argv := make([]string, protocol.CommandExecMaxArgv)
+	for index := range argv {
+		argv[index] = strings.Repeat("a", protocol.CommandExecMaxTokenBytes)
+	}
+	result := protocol.CommandExecResult{Argv: argv, ExitCode: 0}
+	receipt := Receipt(intent, result, nil)
+	if len(receipt.ProviderResponse) > protocol.MaxProviderResponseBytes {
+		t.Fatalf("provider response is %d bytes, above the %d-byte bound", len(receipt.ProviderResponse), protocol.MaxProviderResponseBytes)
+	}
+	var decoded protocol.CommandExecResult
+	if err := json.Unmarshal([]byte(receipt.ProviderResponse), &decoded); err != nil {
+		t.Fatalf("decode bounded provider response: %v", err)
+	}
+	if !receipt.ProviderResponseTruncated || !decoded.Truncated {
+		t.Fatalf("oversized argv was not labelled truncated: receipt=%v document=%v", receipt.ProviderResponseTruncated, decoded.Truncated)
+	}
+	if len(decoded.Argv) == 0 {
+		t.Fatal("the bounded document dropped every argv token")
+	}
+}
+
+// TestReceiptLeavesASmallDocumentUntouched proves the bound is not applied to a
+// document that already fits, so the common case keeps the provider's exact
+// bytes and is never labelled truncated.
+func TestReceiptLeavesASmallDocumentUntouched(t *testing.T) {
+	intent := protocol.ImmutableIntent{CommandID: "cmd-small"}
+	result := protocol.CommandExecResult{Argv: []string{"git", "status"}, ExitCode: 0, Stdout: "clean\n"}
+	receipt := Receipt(intent, result, nil)
+	if receipt.ProviderResponseTruncated {
+		t.Fatal("a document inside the bound was labelled truncated")
+	}
+	expected, err := json.Marshal(result)
+	if err != nil {
+		t.Fatalf("marshal expected document: %v", err)
+	}
+	if receipt.ProviderResponse != string(expected) {
+		t.Fatalf("provider response = %q, want the provider's own bytes %q", receipt.ProviderResponse, string(expected))
+	}
+}

@@ -171,6 +171,19 @@ type Config struct {
 	// another's, and the operator who installed that provider is the one who knows
 	// the right bound. A zero value means the protocol default applies.
 	DetailMaxBytes int
+	// TaskMaxBytes bounds one initial task on agent.start. It is Endpoint
+	// configuration rather than a contract constant because how large a task a
+	// deployment accepts is an operator decision: a fleet that dispatches task
+	// documents needs a larger bound than one that dispatches one-line
+	// instructions. A zero value means the protocol default applies.
+	//
+	// The Endpoint is the only authority for this bound. The CLI deliberately
+	// prechecks at the contract ceiling instead of carrying its own setting, so
+	// raising this value always takes effect rather than being refused earlier by
+	// a client that was configured separately. Two independent switches for one
+	// contract would drift, and the operator would read the stricter one as "the
+	// setting did not work".
+	TaskMaxBytes int
 	// FollowTimeout bounds one streaming follow. It is Endpoint configuration
 	// rather than a contract constant because how long an operator may watch a
 	// tail is a deployment decision: a fleet that watches long-running agents
@@ -436,6 +449,16 @@ func Load(args []string, role string) (Config, error) {
 			}
 			cfg.DetailMaxBytes = parsed
 		}
+		// The task bound is read here for the same reason as the detail bound:
+		// the process boundary owns configuration, and a malformed value is
+		// rejected at startup instead of silently falling back to the default.
+		if value := os.Getenv("AGENT_CLUSTER_ENDPOINT_TASK_MAX_BYTES"); value != "" {
+			parsed, err := strconv.Atoi(value)
+			if err != nil {
+				return Config{}, fmt.Errorf("parse AGENT_CLUSTER_ENDPOINT_TASK_MAX_BYTES: %w", err)
+			}
+			cfg.TaskMaxBytes = parsed
+		}
 		// The follow budget is read here for the same reason as the detail bound:
 		// the process boundary owns configuration. A malformed value is rejected
 		// at startup instead of silently falling back, because an Endpoint
@@ -553,6 +576,7 @@ func registerFlags(flags *flag.FlagSet, cfg *Config, role string) {
 		flags.StringVar(&cfg.EndpointID, "endpoint-id", cfg.EndpointID, "Endpoint identity")
 		flags.StringVar(&cfg.InstanceID, "instance-id", cfg.InstanceID, "Endpoint instance identity")
 		flags.IntVar(&cfg.DetailMaxBytes, "detail-max-bytes", cfg.DetailMaxBytes, "maximum accepted size of one provider detail document in bytes; zero uses the protocol default")
+		flags.IntVar(&cfg.TaskMaxBytes, "task-max-bytes", cfg.TaskMaxBytes, "maximum accepted size of one agent.start task in bytes; zero uses the protocol default")
 		flags.DurationVar(&cfg.FollowTimeout, "follow-timeout", cfg.FollowTimeout, "how long one streaming follow may run before it is stopped; zero uses the adapter call timeout")
 	}
 	// The credential mode and window belong to whichever role verifies a
@@ -832,6 +856,16 @@ func (c Config) Validate() error {
 	}
 	if c.DetailMaxBytes > protocol.MaxDetailCeilingBytes {
 		return fmt.Errorf("detail max bytes must be at most %d", protocol.MaxDetailCeilingBytes)
+	}
+	// The task bound is validated against the contract ceiling for the same
+	// reason: the task travels as one argv value, so a bound above the ceiling
+	// could never be satisfied and every launch would fail at exec while the
+	// setting appeared to work.
+	if c.TaskMaxBytes < 0 {
+		return fmt.Errorf("task max bytes must not be negative")
+	}
+	if c.TaskMaxBytes > protocol.MaxInitialTaskCeilingBytes {
+		return fmt.Errorf("task max bytes must be at most %d", protocol.MaxInitialTaskCeilingBytes)
 	}
 	// A negative follow budget is a configuration mistake, not a request to use
 	// the fallback: zero is the documented way to ask for the adapter call

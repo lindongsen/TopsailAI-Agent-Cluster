@@ -118,7 +118,7 @@ const genericCLIReadConcurrency = 4
 // not a default: it means remote project registration is unavailable on this node,
 // and the adapter refuses project.add with project_root_unconfigured instead of
 // confining the folder to a location no operator chose.
-func registerAdapter(registry *adapter.Registry, store *endpointstorage.Store, detailMaxBytes int, followTimeout time.Duration, commandDir string, projectRoot string) error {
+func registerAdapter(registry *adapter.Registry, store *endpointstorage.Store, detailMaxBytes int, taskMaxBytes int, followTimeout time.Duration, commandDir string, projectRoot string) error {
 	if registry == nil || store == nil {
 		return fmt.Errorf("registry and store are required")
 	}
@@ -156,6 +156,7 @@ func registerAdapter(registry *adapter.Registry, store *endpointstorage.Store, d
 			MaxStderrBytes: genericCLIMaxStderrBytes,
 			MaxRecords:     genericCLIMaxRecords,
 			MaxDetailBytes: detailMaxBytes,
+			TaskMaxBytes:   taskMaxBytes,
 			FollowTimeout:  followTimeout,
 			CommandDir:     commandDir,
 			ProjectRoot:    projectRoot,

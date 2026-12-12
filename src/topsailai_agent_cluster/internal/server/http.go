@@ -400,17 +400,27 @@ func (h *Handler) eventStream(w http.ResponseWriter, r *http.Request) {
 	if maxBytes > protocol.MaxEventsBytesCeiling {
 		maxBytes = protocol.MaxEventsBytesCeiling
 	}
+	// A follow stream has no count, so the bounded default must not be invented for
+	// it. The default exists to bound a read that named no count; applying it to a
+	// follow produced a request that says "stop after 100" and "never stop" at the
+	// same time, which the adapter correctly refuses and the Endpoint could only
+	// report as a generic provider_error.
+	follow := q.Get("follow") == "true"
+	maxEventsDefault := protocol.DefaultMaxEvents
+	if follow {
+		maxEventsDefault = 0
+	}
 	request := protocol.EventsStreamRequest{
 		EndpointID:         endpointID,
 		ResourceID:         resourceID,
 		ProviderGeneration: q.Get("provider_generation"),
 		ProviderTarget:     q.Get("provider_target"),
-		MaxEvents:          parseInt(q.Get("max_events"), protocol.DefaultMaxEvents),
+		MaxEvents:          parseInt(q.Get("max_events"), maxEventsDefault),
 		MaxBytes:           maxBytes,
 		EventTypes:         splitCSV(q.Get("event_types")),
 		ExcludeEventTypes:  splitCSV(q.Get("exclude_event_types")),
 		Quiet:              q.Get("quiet") == "true",
-		Follow:             q.Get("follow") == "true",
+		Follow:             follow,
 	}
 	events, err := streamer.RequestEvents(r.Context(), endpointID, request)
 	if err != nil {

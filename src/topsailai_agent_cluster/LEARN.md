@@ -2523,3 +2523,437 @@ no configuration change, so an operator who asks twice receives two answers and 
 rule the contract states. Naming the ordering source is what turns "flaky test" into "the rule has no
 defined winner", and the two remedies are genuinely different: sorting makes the answer reproducible
 while still picking arbitrarily, refusing makes it correct.
+
+## A premise about a sibling project's change must be verified per method, not as a set
+
+Trigger: the human reported that the TopsailAI provider had changed `stop`, `interrupt` and
+`pause` to require an explicit confirmation parameter, and asked whether the Cluster must follow.
+Reading the provider's own source showed that only `stop` has a handler-level confirmation
+(`src/topsailai/workspace/control_handlers/stop.py:56,106,122`); `pause` and
+`soft_interrupt`/`hard_interrupt` accept their payloads unchanged
+(`pause.py:114`, `interrupt.py:184,231`). Accepting the premise as a set would have added a
+`confirm` key to two payloads whose handlers ignore unknown keys, producing argv that looks
+corrected and changes nothing.
+
+Action: when a change is reported across several operations, verify each operation separately
+against the producing project's source and its usage document, then report the split. Name the
+file and line for each verdict, and say explicitly which operations are unaffected and why. A
+premise is a claim about another project's surface, so it needs the same evidence as a defect
+claim. Then check the reachability question the premise implies rather than the one it states:
+here the real risk was not the three named operations but a `stop` entry an operator could add to
+the editable control-action catalog, which would dry-run and still be reported as succeeded.
+
+Why this prevents recurrence: a grouped premise is convenient and usually right in direction, so
+confirming one member feels like confirming all of them. The unverified members are the ones that
+take a no-op edit, and a no-op edit is invisible in review because the added key is plausible and
+the tests still pass. Verifying per method converts "the provider changed these three" into "the
+provider changed this one, and here is what the other two actually accept".
+
+## A root-anchored ignore rule does not protect a nested directory
+
+Trigger: the project-level `.gitignore` was staged for deletion while the three built binaries under
+`src/topsailai_agent_cluster/bin/` were protected only by that file's `/bin/` rule. The root
+`.gitignore` had also gained a `/bin/` rule, which looked like the same protection. It is not: a
+leading slash anchors the pattern to the directory holding that `.gitignore`, so the root rule matches
+only `<repo>/bin/` and never `<repo>/src/<project>/bin/`. A probe confirmed it — with the project file
+moved aside, `git check-ignore` reported the nested binary as not ignored.
+
+Action: when an ignore rule must cover a directory that can appear at any depth, write `**/bin/`
+rather than `/bin/`, and prove it by moving the nearer `.gitignore` aside and re-running
+`git check-ignore` on the deepest real artifact. Do the same for `.tmp/` and `.task/`: they are
+written without a leading slash precisely so they match at any depth, and a future edit that anchors
+them would silently stop protecting every nested workspace.
+
+Why this prevents recurrence: two files carrying the same rule text look like redundancy, so the
+nearer one is treated as the one that matters and its deletion looks harmless while the farther one
+appears to cover it. The failure is silent in the direction that matters: nothing is tracked yet, so
+no status output changes, and the exposure appears only at the next `git add -A` after the deletion
+commits. The probe is what separates "a rule with this text exists" from "this artifact is ignored",
+and moving the nearer file aside is the only way to test the farther rule on its own.
+
+## A tracked binary can be an intentional runtime dependency
+
+Trigger: a content scan for ELF headers found `docker/pause` tracked in the provider repository, which
+looks like a build artifact committed by mistake. It is not: both `docker/Dockerfile` and
+`docker/Dockerfile.binary` copy it in as PID 1, and the commit that added it is the human's own
+`refactor: docker`.
+
+Action: before reporting a tracked binary as a violation, check whether a build or runtime file
+references it. Search the Dockerfiles, Makefiles and scripts for the file name, and read the commit
+that introduced it. A vendored init, a prebuilt toolchain, or a fixture the build cannot produce
+locally is a legitimate tracked binary; a stray output of `go build` or `make` is not. Report the
+distinction rather than the count.
+
+Why this prevents recurrence: a path-based or content-based scan answers "is this a binary", never
+"should this binary be here", and the second question is the one that decides whether removing it
+breaks the product. Deleting a vendored PID 1 makes every image fail to start, and the failure appears
+at container build time rather than in the repository, so the connection to the deletion is lost.
+
+## A bound that keeps bytes valid is not a bound that keeps a document parseable
+
+Trigger: `!git status` in the interactive REPL printed
+`output unavailable: unexpected end of JSON input` while the command itself succeeded.
+`commandexec.Execute` captures each stream up to `MaxStreamBytes = 256 << 10`
+(`internal/commandexec/runner.go:19`), then `commandexec.Receipt` marshals the result and
+passes the document through `adapter.BoundedProviderResponse`
+(`internal/commandexec/commandexec.go:217-218`), which cuts it at
+`MaxProviderResponseBytes = 64 << 10` (`internal/protocol/command.go:189`). Cutting a JSON
+document at a byte offset lands inside the `stdout` string, so the renderer's
+`json.Unmarshal` fails (`internal/tui/interactive_shell.go:284-288`). Measured: the
+envelope fits while `stdout` is at most 65424 bytes and breaks at 65425. `git status` in
+this repository is 211762 bytes, so the failure is deterministic.
+
+Action: when a document has a typed consumer, bound its fields before marshalling, never
+the serialized envelope. `BoundedProviderResponse` preserves UTF-8 rune boundaries
+(`internal/adapter/provider_response.go:22-24`), which keeps the bytes valid UTF-8 and
+still leaves the document unparseable, so "valid UTF-8" is not evidence that truncation
+is safe. Check the two bounds against each other: a stream bound larger than the envelope
+bound guarantees the envelope bound will fire on ordinary output. Then check whether the
+consumer reads the truncation flag, because here `renderCommandExecResult` never reads
+`ProviderResponseTruncated`, so the one fact that explained the failure was discarded and
+the operator saw a parse error instead of "the output was too large to carry".
+
+Why this prevents recurrence: the two bounds live in different packages and neither names
+the other, so each looks correct in isolation. The truncation helper is tested only for
+rune safety (`internal/adapter/provider_response_test.go:27`), which passes for the defect
+it sits beside, and the renderer's own test
+(`internal/tui/interactive_shell_test.go:394`) feeds a hand-written `{not json` document,
+so it certifies the diagnostic without ever exercising the truncation that produces it. A
+fixture that cannot express the failure mode is not coverage. The tell is a size
+relationship: whenever a payload bound exceeds the bound on the document carrying it, the
+carrier will truncate first and the payload bound can never be reached.
+
+## A default applied to an absent value can contradict a flag the caller set
+
+Trigger: `events -f` failed on every Endpoint with `provider_error`, while the bounded form worked
+everywhere. The CLI correctly omitted `max_events` for a follow stream, because a follow has no count.
+The Server then replaced the absent value with the bounded default
+(`internal/server/http.go:408`), so the Endpoint received `Follow=true, MaxEvents=100`. The adapter
+refused that pair before any Provider process started, and because the refusal was a plain
+`errors.New` rather than a classified stream error, the Endpoint could only report it as the generic
+`provider_error` fallback.
+
+Action: when a request carries a flag that changes the meaning of another field, apply a default to
+that field only in the mode where the default is meaningful. Read the mode first, then choose the
+fallback, and let the caller's explicit value through unchanged in both modes. Here the Server now
+reads `follow` before deciding the fallback, so a follow request carries `MaxEvents=0` and a bounded
+request still carries `100`. Then check every layer that can supply the same default: the CLI already
+zeroed the count for a follow at `EventsOptionsFromFlags`, so the Server was the only layer
+reintroducing it, and a fix in the CLI would have changed nothing.
+
+Why this prevents recurrence: a default is written as a safe fallback for an absent value, and it is
+correct in the mode it was designed for. The contradiction appears only in the other mode, where the
+same field is meaningless, and nothing in the default's own code names that mode. The failure is also
+mislabelled: an unclassified error becomes the Endpoint's `default` branch, so a precise
+"these two options are mutually exclusive" reaches the operator as a generic provider fault, which
+sends the investigation to the Provider that never ran. The tell is a fallback error code: when a
+surface reports `provider_error` for a request the Provider never received, the cause is a refusal
+above the Provider, and the branch that should have matched is the place to look.
+
+## A seam between two correct behaviours needs a test that crosses it
+
+Trigger: the same defect. The Server's test asserted that an absent `max_events` keeps the default,
+and it did so on a request that was not a follow. The adapter's mutual-exclusion guard was correct and
+untested on the shape the Server actually sent — `eventsStreamPayload` had no test coverage at all.
+Both halves were individually right, both suites were green, and the disagreement lived exactly
+between them.
+
+Action: when two components must agree about one request, write at least one test that drives the
+request through the producing component and asserts what the consuming component receives. A test of
+either side alone certifies its own behaviour and says nothing about the pair. Then prove the test has
+teeth by reverting the fix and confirming it fails with the defect value, because a test written after
+the fix passes by construction.
+
+Why this prevents recurrence: a default and a guard are each small, local and obviously correct, so
+review sees two correct changes and no defect. The disagreement is invisible in both diffs because
+neither one is wrong. Only a test that spans the seam can observe it, and the seam is precisely the
+place where no single component's test suite looks.
+
+## A local refusal must carry the code the consumer classifies on
+
+Trigger: `events -f` reported `provider_error` while the Provider was never started. The Server had
+injected a count into a follow request, and the adapter refused the contradictory pair with a plain
+`errors.New`. The Endpoint classifies a stream failure by matching sentinel errors and Provider codes
+through `providerStreamCode` (`internal/endpoint/follow.go:193`), which reads an `adapter.StreamError`
+and reports whether a code was found at all. A plain error matches nothing, so the failure fell
+through to `default: code = "provider_error"` (`internal/endpoint/events.go:168-171`). The Endpoint
+already had an `invalid_request` branch with the correct comment; nothing could reach it, because no
+local refusal carried a code.
+
+Action: when a component refuses a request before the downstream component is invoked, return the
+same classified error type the downstream component would return, carrying the code that names the
+real cause. A refusal is not a lesser failure than a Provider error, and it must not be reported as
+one. Then check reachability of the branch that should have matched: a branch whose condition no
+producer can satisfy is dead code that still compiles and still looks like protection. Prove it by
+removing the branch and confirming the test fails, and by reverting the error type and confirming the
+test fails with the fallback code.
+
+Why this prevents recurrence: a plain error is the shortest way to refuse, and it is correct at the
+layer that raises it, so review sees a correct guard. The damage is entirely in the classification:
+the operator is told the Provider failed, which sends the investigation to a component that was never
+started, and the accurate code existed one layer away and was discarded at the boundary. This is the
+recorded lesson about a single failure message for a family of errors, applied to the error type
+rather than to the message text: the code was right where it was raised and wrong where it was
+reported.
+
+## A probe that takes a different code path is not evidence about the path in question
+
+Trigger: `help.go:81` stated that an empty `--folder` "arrives as `effect unknown` on a zero exit
+status". A live probe returned `adapter_not_configured` with `effect_certainty: not_applied`, so the
+sentence was reported to the human as false and an edit was planned. The probe was wrong, not the
+sentence. It used a launch profile that resolved to no configured adapter, so it failed during
+capability resolution and never reached the folder check. Re-probing with the real profile
+`res_5e008617bdff66ddb4a97da1741921de` produced exactly what the help claimed: exit `0`,
+`effect unknown`, `error_message: agent.start folder is required`.
+
+Action: before reporting a documented behaviour as false, confirm the probe reached the code path the
+document describes. Read the error the probe produced and locate where it is raised; if it is raised
+earlier than the documented check, the probe proved something about a different path. Then re-probe
+with inputs that satisfy every earlier gate, and state which gate the successful probe passed. Here
+the two paths differ in the result they build: a coded resolution failure returns a populated result
+with `not_applied`, while the folder error is a plain `fmt.Errorf` that
+`projectRefusalResult` (`internal/adapter/genericcli/project_registry.go:179`) turns into an empty
+result, which `executor.go:307-309` fills with `EffectUnknown` and `renderActionResult` renders as
+nil, so the exit status is 0.
+
+Why this prevents recurrence: a probe that fails early returns a plausible, specific error, so it
+looks like a successful measurement of the documented behaviour. The documentation is then "corrected"
+to match a path it never described, which is worse than leaving it alone: the true sentence is
+replaced by a false one, and the next reader has no way to tell. Reading where the probe's error is
+raised is what separates "the document is wrong" from "the probe did not arrive".
+
+## A requirement to add a capability must first be checked against the shipped binary
+
+Trigger: the issue asked for `start` to accept a task from standard input, and the plan assumed the
+capability was missing. Measured against a freshly built binary, all three shapes already worked:
+a sentinel block, a plain stream with no sentinel, and a file redirect. `readMultiLineBlockFrom`
+(`internal/tui/multiline_input.go:196-232`) finishes on `line == MultiLineTerminator || atEnd`, where
+`atEnd` is `errors.Is(result.err, io.EOF)`, so end of input is a first-class terminator rather than a
+hang. The real defect was the opposite of the request: a positional text silently suppressed the
+stdin read, so `printf ... | send ep res <generation>` submitted the generation as the message and
+dropped the whole piped message while printing a plausible confirmation line.
+
+Action: when a request asks for a capability, run the shipped binary on the requested input shapes
+before reading any implementation. Record the exit code and the output for each shape, and only then
+read the source to explain what was measured. If the capability exists, say so and look for the
+adjacent defect the request is actually describing, because a user who asks for a missing feature is
+often reporting a silent failure of the feature that exists. State the refutation as the deliverable
+rather than implementing a duplicate path.
+
+Why this prevents recurrence: an issue is written from a symptom, and a symptom of "my input was not
+used" is indistinguishable from "the input form is unsupported". Implementing the requested form would
+have added a second way to do what already worked, while the silent discard stayed. Measuring first
+converts the request into a fact about the current behaviour, and the fact pointed at a different
+defect: the precedence between an explicit argument and a stream, which is correct but invisible.
+
+## A dirty probe that tests for `.git` in a subdirectory project is always false
+
+Trigger: while moving the release version from `git describe` to a `VERSION` file, the dirty
+probe was written as `[ -d "${PROJECT_DIR}/.git" ] && ! git diff --quiet HEAD`. The intent was
+to skip the probe in a `git archive` snapshot, which has no repository metadata. Measured, the
+guard was always false: this project is a subdirectory of the repository, so `.git` lives at the
+repository root and never at `PROJECT_DIR`. Dirty detection was therefore silently disabled, and
+a dirty build reported the clean version `0.1.0` instead of `0.1.0~dirty`. The first version of
+the same probe had the opposite defect: it ran `git diff --quiet HEAD` unconditionally, so every
+snapshot build failed the probe and was labelled `~dirty`, which sorts below the clean build of
+the same version and would have made a real release uninstallable over its own snapshot.
+
+Action: ask git whether it is inside a work tree instead of testing for a `.git` directory:
+`git -C "${PROJECT_DIR}" rev-parse --is-inside-work-tree`. Then prove all three states, because
+each one exercises a different branch: a snapshot with no repository metadata, a clean committed
+tree, and a dirty tree. Here the measured results are `0.1.0`, `0.1.0` and `0.1.0~dirty`. A
+two-state test cannot see the defect, because the snapshot and the clean tree are supposed to
+agree and the dirty tree is the only one that differs.
+
+Why this prevents recurrence: a `.git` existence test reads as the obvious way to detect "is this
+a repository", and it is correct at a repository root, which is where such code is usually
+written. In a subdirectory project it is silently false, and the failure direction is the
+dangerous one: dirty detection stops working while every build still succeeds, so the only
+symptom is a version string that omits a suffix nobody expects to see. The unconditional form
+fails the other way and is louder, but it corrupts the ordering between a snapshot and its
+release. Both defects live in one line, and only the three-state measurement separates them.
+
+## A snapshot build proves nothing about uncommitted changes
+
+Trigger: the new `VERSION` file was created but not committed, and a snapshot was built to verify
+that the version resolves without git metadata. The snapshot resolved `0.1.0` and the check
+passed. It passed for the wrong reason: `git archive HEAD` packs only tracked files, so the
+snapshot contained the *old* `make-deb.sh` from HEAD and no `VERSION` at all. The old script
+derived the version from `git describe`, found no repository, and returned its `0.0.0` fallback.
+The verification therefore certified the previous implementation, not the change under test.
+
+Action: before using a snapshot to verify a change, confirm the snapshot contains the change.
+Check for a marker the change introduced, such as `grep -c 'DEB_EPOCH'` returning zero or the new
+function body being present, and check that every new file the change depends on exists in the
+extracted tree. When a new file is required, copy it in explicitly or commit it first, and state
+which of the two was done. A snapshot is a copy of HEAD, so it is evidence about HEAD and never
+about the working tree.
+
+Why this prevents recurrence: a snapshot build is the most convincing verification available,
+because it exercises the real packaging path in a clean tree. That credibility is exactly what
+makes the mistake invisible: the command succeeds, the version prints, and nothing distinguishes
+"the new code ran" from "the old code ran and happened to produce a plausible answer". The
+`0.0.0` fallback made the old code produce a *different* answer, which is the only reason the
+mistake was caught at all; a change whose old and new behaviour agree would have passed silently.
+
+## A guard that asserts a variable name stops guarding the property
+
+Trigger: `TestMockFaultSelectionIsLocalOnly` asserted the literal text
+`flag.StringVar(&options.fault, "fault"`. The refactor moved the flag declarations into
+`registerOptions(flags *flag.FlagSet, options *mockOptions)` so the value-option set could be
+derived from the same declaration, which renamed the receiver from `flag` to `flags`. The guard
+failed while the behaviour it exists to protect was unchanged: the fault was still an argv flag,
+still local-only, still unreachable from the request document.
+
+Action: when a guard asserts source text, assert the property rather than the spelling around it.
+Here the assertion now names `StringVar(&options.fault, "fault"`, which survives a receiver rename
+because the receiver is not part of the property, and a second assertion checks
+`registerOptions(flag.CommandLine` so the declaration is proven to reach the set that is actually
+parsed. A flag registered on an unparsed set is a knob nobody can turn, and the first assertion
+alone cannot see that.
+
+Why this prevents recurrence: a text guard is written against the code as it happens to look, so
+every mechanical refactor of that code looks like a regression. The failure is also misdirecting:
+it names the guard's own file and reads as "the fault channel is gone", which sends the
+investigation to the fault plumbing instead of to the assertion. Asserting the smallest text that
+still identifies the property keeps the guard meaningful across renames, and pairing it with a
+reachability assertion keeps it from passing on a declaration nobody parses.
+
+## Two build entry points that resolve the version differently disagree about one release
+
+Trigger: the cluster `Makefile` resolved `VERSION` from the project `VERSION` file, while
+`providers/topsailai/Makefile` and `providers/mock/Makefile` hardcoded
+`VERSION ?= 0.0.0-unpackaged`. Building from one checkout therefore produced cluster binaries
+reporting `0.1.0` and provider binaries reporting `0.0.0-unpackaged`. The deb path was correct
+because `scripts/make-deb.sh` injects `${VERSION}` itself, so only the standalone provider build
+was wrong, and that is the build a developer runs while working on the provider.
+
+Action: when several build entry points produce artifacts of one release, give them one source for
+every fact they share. Both provider Makefiles now read `../../VERSION` into `RELEASE_VERSION` and
+fall back to `0.0.0-unpackaged` only when the file is absent, matching the cluster Makefile's
+pattern. Keep `?=` so the packaging script and a hand build can still override the value, and prove
+the override separately: `make build VERSION=9.9.9` must report `9.9.9`.
+
+Why this prevents recurrence: each Makefile is correct in isolation, and the disagreement only
+appears when two artifacts from the same tree are compared. The wrong value is also plausible:
+`0.0.0-unpackaged` is the documented marker for a binary that was never packaged, so a provider
+reporting it looks like an honest unpackaged build rather than a build that ignored the release
+version. The failure is silent in the direction that matters: the provider works, its version
+output is well-formed, and only a side-by-side comparison reveals that one release claims two
+versions. Reading the version from one file makes the two entry points structurally identical, and
+the override check is what separates "the file is read" from "the file is read and can still be
+overridden".
+
+## One value serving two consumers with different requirements
+
+Trigger: a freshly built `agent-cluster-server` package reported
+`agent-cluster-server 0.1.0~dirty` from `--version`. The `~dirty` marker is a Debian
+package-version ordering device: `~` sorts before the empty string, so a build from an
+uncommitted tree ranks below the clean build of the same version. It has no meaning in a
+binary's own identity, and the contract gives the dirty fact its own `treeState` field
+precisely so `version` stays a version a release actually had. `default_version()` in
+`scripts/make-deb.sh` returned one string consumed by both the package version and the
+`-X ...version.Version` injection, so the marker reached both.
+
+Action: when one resolved value feeds consumers with different requirements, split it at
+the boundary where the requirements diverge, not at the source. Here `binary_version()`
+strips everything from the first `~`, and only the two `-X` injections call it, while
+`FULL_VERSION`, `CONTROL_VERSION` and `--print-version` keep the marker because dpkg needs
+it. Strip at the injection site rather than in `default_version`, because the value can
+arrive from the VERSION file, from `--version` or from `--print-version`, and only the last
+two can already carry the marker; one strip at the injection covers all three without a
+second resolution rule. Then assert both halves: the binary's version must contain no `~`,
+and the package version must still contain it, because a fix that stripped it everywhere
+would satisfy the first assertion and break upgrade ordering.
+
+Why this prevents recurrence: the two consumers are far apart in the script, so the shared
+value looks like a convenience rather than a coupling. The failure is also invisible to the
+test suite that exists: the packaging harness always passes `--version 0.0.0-test`, so
+`default_version` never runs and the marker is never produced during a test build. The
+defect therefore appears only in a real build from a dirty tree, which is exactly the build
+a developer makes while working, and it presents as a version string that looks like a
+release with a suffix rather than like a packaging mistake. A structural assertion on the
+script is the only check that covers the path a test build does not exercise, and the
+paired assertion on the package version is what stops the fix from over-reaching.
+
+## A probe that returns the same output for both cases proves nothing
+
+Trigger: while checking whether Docker accepts a `~dirty` tag, `docker image inspect` was run
+against `agent-cluster-server:0.1.0~dirty` and against the new `0.1.0-0.dev...` form. Both printed
+`[]` with exit 1, and the earlier reading of that output was reported to the human as "Docker rejects
+`~dirty` and accepts the dev form". The output was identical for both, so it distinguished nothing.
+`docker image inspect` on this daemon does not parse the reference format at all; it returns an empty
+array for any name it does not hold.
+
+Action: before treating a probe as evidence, run it against a case that must produce the opposite
+result and confirm the outputs differ. Here `docker tag <existing> <candidate>` parses the reference,
+and it produced `rc=0` for the dev form and `Error parsing reference: ... is not a valid repository`
+for both `~dirty` and `+meta`. That is a discriminator. A probe whose two cases print the same bytes
+is a probe that measured nothing, whatever the exit code says.
+
+Why this prevents recurrence: an empty result reads as a rejection, and a rejection is exactly the
+answer the hypothesis predicted, so the confirmation feels earned. The failure direction is the
+dangerous one: a real constraint gets reported on the strength of a command that never evaluated it,
+and the next person inherits a rule with no evidence behind it. The tell is that the control case and
+the test case are indistinguishable; a real discriminator must disagree with itself across the two.
+
+## A substring assertion cannot count the sites it is meant to guard
+
+Trigger: the guard for "the version is resolved once, through one function" asserted
+`strings.Contains(script, 'resolve_version || die ...')`. Deliberately bypassing the build site with
+`VERSION=$(default_version)` left the `--print-version` site intact, so the substring still matched and
+the test stayed green while the two call sites had begun deriving the version independently. That is
+precisely the drift the assertion existed to prevent.
+
+Action: when the property is "every site does X", assert the count, not the presence. Here
+`strings.Count(...) != 2` fails with `resolves the version at 1 sites, want 2`, which names the defect
+instead of hiding it. The same rule applies to any guard over a set of call sites: a presence check
+answers "at least one", and "at least one" is satisfied by the broken state.
+
+Why this prevents recurrence: a presence assertion is written by copying the string out of the source,
+so it looks like it names the rule. It actually names one occurrence, and the occurrence it happens to
+match is usually the one that was not broken. The deliberate-break step is what exposes this: the first
+three breaks failed loudly and the fourth passed silently, and only running all four separated a real
+guard from a decorative one.
+
+## A clean tree is not an approval
+
+Trigger: the packaging script decided the release revision by asking whether the tree was clean:
+`if git diff --quiet HEAD; then echo "1"; return 0; fi`. The Makefile pinned the same value with
+`DEB_REVISION := 1`. Together they meant a clean tree with a committed `VERSION` produced a release
+package and an image tagged `latest`, even though no human had approved shipping it. The skill's
+release rule states the opposite: the default state is development, and a release needs a committed
+`VERSION` **and** explicit human approval, both at once.
+
+Action: never derive an authorisation decision from a repository state. A clean tree proves the work
+is committed; it proves nothing about who approved releasing it. Make the release path an explicit
+act — an empty default plus one target that states the revision — and let the default be the
+development build whatever the tree looks like. Then check the gate is a **pre**-tag check: the
+release sequence tags after the artifacts are built, so a gate that requires the tag to exist can
+only pass after the release it was meant to guard.
+
+Why this prevents recurrence: cleanliness is the most natural proxy for readiness, so the inference
+looks like diligence rather than a policy decision. The failure is silent in the direction that
+matters: the artifacts build, the version is plausible, and the only defect is an authorisation
+nobody gave. The same trap applies to any gate that infers permission from state — a merged branch, a
+passing pipeline, a signed-off review — because each of those records that something happened, never
+that someone with authority decided it should.
+
+## A guard scoped to the whole file matches a legitimate use of the same expression
+
+Trigger: the new guard asserted that `default_revision` no longer infers a release from a clean tree,
+by searching the whole script for `git -C "${PROJECT_DIR}" diff --quiet HEAD`. It failed on correct
+code: the same expression legitimately computes `treeState` a few hundred lines later, where a clean
+tree really does mean `clean`. The token was present, but not where the rule applies.
+
+Action: when a guard asserts that an expression is absent, scope the search to the function or block
+whose behaviour the rule governs. Extract the body by its declaration and its closing brace at column
+zero, and search that. A whole-file search answers "does this text appear anywhere", which is a
+different question from "does this function still do the forbidden thing".
+
+Why this prevents recurrence: the expression is short and idiomatic, so a legitimate second use is
+likely, and the guard fails in the direction that looks like a real defect — it reports the forbidden
+behaviour on code that is correct. The tempting repair is to weaken the assertion to a substring that
+happens to be unique today, which restores the same defect one edit later. This is the recorded
+lesson about a substring match not being an identity match, applied to the scope of the search rather
+than to the token: matching the right text in the wrong place is still a wrong match.

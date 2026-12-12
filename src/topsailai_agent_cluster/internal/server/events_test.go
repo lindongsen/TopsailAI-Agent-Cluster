@@ -223,6 +223,53 @@ func TestEventStreamDefaultsTheBounds(t *testing.T) {
 	}
 }
 
+// TestEventStreamFollowCarriesNoInventedCount verifies a follow request reaches
+// the Endpoint with no count.
+//
+// A follow stream has no count, so the bounded default must not be invented for
+// it. The two options are contradictory: one says "stop after N" and the other
+// says "never stop". The adapter refuses that pair before any Provider process
+// starts, and the Endpoint can only report the refusal as a generic
+// provider_error, which is what the operator saw as "events does not work".
+//
+// This test drives the request through the Server route, because the defect lived
+// exactly in the seam between two individually correct behaviours: the Server
+// applied a default to an absent count, and the adapter refused a count beside a
+// follow. A test of either side alone cannot see the disagreement.
+func TestEventStreamFollowCarriesNoInventedCount(t *testing.T) {
+	streamer := &eventsStreamer{events: []channel.EventsEvent{
+		{End: &protocol.EventsEnd{ObservedAtMS: 1}},
+	}}
+	h := eventsHandler(streamer)
+	callEvents(t, h, "/api/v1/event-stream?endpoint_id=e1&resource_id=res_1&follow=true")
+
+	if !streamer.gotReq.Follow {
+		t.Fatal("follow was not forwarded, so this test would not exercise the defect")
+	}
+	if streamer.gotReq.MaxEvents != 0 {
+		t.Fatalf("max_events %d on a follow request, want 0 because a follow has no count",
+			streamer.gotReq.MaxEvents)
+	}
+}
+
+// TestEventStreamFollowKeepsAnExplicitCount verifies the Server does not silently
+// discard a count the caller really sent.
+//
+// The adapter still refuses a positive count beside a follow, and that refusal is
+// correct: a caller who passed both expected neither. The Server's job is to stop
+// inventing a count, not to hide one the caller supplied.
+func TestEventStreamFollowKeepsAnExplicitCount(t *testing.T) {
+	streamer := &eventsStreamer{events: []channel.EventsEvent{
+		{End: &protocol.EventsEnd{ObservedAtMS: 1}},
+	}}
+	h := eventsHandler(streamer)
+	callEvents(t, h, "/api/v1/event-stream?endpoint_id=e1&resource_id=res_1&follow=true&max_events=7")
+
+	if streamer.gotReq.MaxEvents != 7 {
+		t.Fatalf("max_events %d, want the caller's own 7", streamer.gotReq.MaxEvents)
+	}
+}
+
 // TestEventStreamRejectsNonGet verifies the route is read-only.
 func TestEventStreamRejectsNonGet(t *testing.T) {
 	h := eventsHandler(&eventsStreamer{})

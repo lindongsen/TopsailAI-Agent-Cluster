@@ -215,7 +215,7 @@ func Execute(ctx context.Context, runner Runner, intent protocol.ImmutableIntent
 func Receipt(intent protocol.ImmutableIntent, result protocol.CommandExecResult, runErr error) protocol.ExecutionReceipt {
 	receipt := protocol.ExecutionReceipt{CommandID: intent.CommandID, Phase: protocol.PhaseReceiptRecorded}
 	if document, err := json.Marshal(result); err == nil {
-		receipt.ProviderResponse, receipt.ProviderResponseTruncated = adapter.BoundedProviderResponse(string(document))
+		receipt.ProviderResponse, receipt.ProviderResponseTruncated = boundedCommandExecDocument(document, result)
 	}
 	switch {
 	case runErr == nil:
@@ -245,6 +245,132 @@ func Receipt(intent protocol.ImmutableIntent, result protocol.CommandExecResult,
 		receipt.ErrorMessage = strings.TrimSpace(runErr.Error())
 	}
 	return receipt
+}
+
+// boundedCommandExecDocument returns one command.exec result document bounded so
+// that it stays a decodable JSON document within the provider response bound.
+//
+// The bound is a wire contract, so the document must fit inside it. Cutting the
+// marshalled envelope instead would land inside a JSON string and leave a
+// document no consumer can decode: the bytes stay valid UTF-8, so the failure
+// surfaces later as a parse error that names neither the bound nor the field
+// that overflowed. The fields are therefore bounded before marshalling, so the
+// envelope is always complete.
+//
+// The budget is derived from the bound rather than chosen, because a hand-picked
+// field limit and the envelope bound are two sources of truth for one fact and
+// drift the first time either changes.
+func boundedCommandExecDocument(document []byte, result protocol.CommandExecResult) (string, bool) {
+	if len(document) <= protocol.MaxProviderResponseBytes {
+		return string(document), false
+	}
+	// The argv array is evidence of what ran, so it is preserved in full whenever
+	// it fits. Only an array that alone exceeds the bound is shortened, and then
+	// the token count and order are kept: a receipt that silently lost an
+	// argument would describe a different command.
+	argv := result.Argv
+	overhead := result
+	overhead.Stdout = ""
+	overhead.Stderr = ""
+	base, err := json.Marshal(overhead)
+	if err != nil {
+		return string(document), false
+	}
+	if len(base) > protocol.MaxProviderResponseBytes {
+		// Both fields overflow, so neither can have the whole budget. An even
+		// split is the only division that does not privilege one arbitrarily.
+		argv = boundedArgvTokens(result.Argv, protocol.MaxProviderResponseBytes/2)
+		overhead.Argv = argv
+		base, err = json.Marshal(overhead)
+		if err != nil {
+			return string(document), false
+		}
+	}
+	budget := protocol.MaxProviderResponseBytes - len(base)
+	if budget <= 0 {
+		// The fixed part alone exceeds the bound, so no output can be carried.
+		overhead.Truncated = true
+		encoded, err := json.Marshal(overhead)
+		if err != nil {
+			return string(document), false
+		}
+		return string(encoded), true
+	}
+	// The output fields are JSON-escaped, so their encoded size is larger than
+	// their raw size and the ratio depends on the content: a newline becomes two
+	// bytes, a control character six. The budget is therefore corrected by the
+	// measured expansion instead of being halved, because halving discards about
+	// half of the remaining room on every retry and leaves the operator with far
+	// less output than the bound allows.
+	for budget > 0 {
+		trimmed := result
+		trimmed.Argv = argv
+		trimmed.Stdout, trimmed.Stderr = splitBoundedOutput(result, budget)
+		// The document's own truncation flag must report the shortening this
+		// function performed, not only the one the runner performed. Leaving it
+		// false would present a shortened snapshot as a complete one, which is the
+		// same defect this function exists to remove.
+		trimmed.Truncated = true
+		encoded, err := json.Marshal(trimmed)
+		if err == nil && len(encoded) <= protocol.MaxProviderResponseBytes {
+			return string(encoded), true
+		}
+		if err != nil {
+			return string(document), false
+		}
+		// Scale the budget by the overshoot, keeping one byte of headroom so a
+		// rounding difference cannot land exactly on the bound and loop forever.
+		next := budget - 1
+		if len(encoded) > len(base) {
+			next = budget * (protocol.MaxProviderResponseBytes - len(base) - 1) / (len(encoded) - len(base))
+		}
+		if next >= budget {
+			next = budget - 1
+		}
+		budget = next
+	}
+	// Empty output always fits; this is the guaranteed-terminating fallback.
+	overhead.Truncated = true
+	encoded, err := json.Marshal(overhead)
+	if err != nil {
+		return string(document), false
+	}
+	return string(encoded), true
+}
+
+// splitBoundedOutput divides one byte budget between stdout and stderr in
+// proportion to their actual lengths, truncating each on a UTF-8 boundary.
+func splitBoundedOutput(result protocol.CommandExecResult, budget int) (string, string) {
+	total := len(result.Stdout) + len(result.Stderr)
+	if total == 0 {
+		return "", ""
+	}
+	stdoutLimit := budget * len(result.Stdout) / total
+	stderrLimit := budget - stdoutLimit
+	return string(adapter.TruncateUTF8([]byte(result.Stdout), stdoutLimit)),
+		string(adapter.TruncateUTF8([]byte(result.Stderr), stderrLimit))
+}
+
+// boundedArgvTokens shortens every argv token so the whole array fits inside
+// limit, keeping the token count and order.
+//
+// Dropping trailing tokens would be simpler and would lose more: the count and
+// the position of each argument are part of the evidence, so a shortened token
+// still says "this argument existed and was long" while a dropped token says
+// nothing at all.
+func boundedArgvTokens(argv []string, limit int) []string {
+	total := 0
+	for _, token := range argv {
+		total += len(token)
+	}
+	if total <= limit {
+		return argv
+	}
+	bounded := make([]string, len(argv))
+	for index, token := range argv {
+		bounded[index] = string(adapter.TruncateUTF8([]byte(token), limit*len(token)/total))
+	}
+	return bounded
 }
 
 // FailedReceipt builds the receipt for a command that was refused before it ran.

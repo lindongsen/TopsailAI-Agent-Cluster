@@ -1,0 +1,63 @@
+#!/bin/bash
+# Author: DawsonLin
+# Purpose: Debian postinst for an Agent Cluster role package (server or endpoint).
+#
+# The packaging script substitutes @ROLE@ before installing this file. One hook
+# serves both roles because the work is identical: enable the unit, then start it
+# only when the node is actually supervised.
+#
+# Two guards decide whether the service is touched, and both exist because the same
+# package installs onto three different kinds of node.
+#
+# The first guard is the init system. A container image can carry this package while
+# PID 1 is not systemd, and calling systemctl there fails with a message about the
+# bus that reads like a broken deployment rather than an absent init system. The
+# check is `/run/systemd/system`, which exists only while systemd is running, so it
+# distinguishes "systemd is the init system" from "the systemctl binary happens to be
+# installed".
+#
+# The second guard is the policy layer. A build system or an image builder sets
+# policy-rc.d to refuse service actions, and honouring it is what keeps a package
+# build from starting a daemon inside the build environment. `deb-systemd-invoke`
+# already consults that policy, so the start goes through it rather than through
+# systemctl directly.
+#
+# The service is deliberately not restarted when it is already running. An upgrade
+# replaces the binary on disk, and the running process keeps its old inode until it
+# is restarted; restarting it here would be a service interruption during a package
+# upgrade, which is the operator's decision rather than the package's. The controller
+# reports the mismatch instead: `status` prints the executable the process is
+# actually running, so an operator can see that a restart is pending.
+
+set -uo pipefail
+
+ROLE="@ROLE@"
+UNIT="agent-cluster-${ROLE}.service"
+
+function warn() {
+    echo "agent-cluster-${ROLE}: WARNING: $*" >&2
+}
+
+case "${1:-configure}" in
+    configure) ;;
+    abort-upgrade | abort-remove | abort-deconfigure) exit 0 ;;
+    *) exit 0 ;;
+esac
+
+# Enabling is safe on any node: it only records that the unit should start at boot,
+# and a node without systemd has no unit to enable. The helper is used rather than
+# `systemctl enable` because it maintains the same symlink bookkeeping dpkg expects
+# on removal, so a purge leaves nothing behind.
+if [ -d /run/systemd/system ] && command -v deb-systemd-helper >/dev/null 2>&1; then
+    deb-systemd-helper enable "${UNIT}" >/dev/null || warn "could not enable ${UNIT}"
+fi
+
+# Starting is the step that must respect the policy layer and must not run on a node
+# whose init system is not systemd. `deb-systemd-invoke start` consults policy-rc.d
+# and is a no-op when the unit is masked, so it is the correct entry point for a
+# maintainer script.
+if [ -d /run/systemd/system ] && command -v deb-systemd-invoke >/dev/null 2>&1; then
+    deb-systemd-invoke start "${UNIT}" >/dev/null || warn "could not start ${UNIT}"
+fi
+
+exit 0

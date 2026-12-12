@@ -212,7 +212,7 @@ func TestDriveRejectsMalformedArguments(t *testing.T) {
 		{name: "no arguments", args: nil, want: "usage: drive <start|stop|status> <endpoint> <session> [generation]"},
 		{name: "unknown action", args: []string{"bogus", "ep", "session"}, want: "usage: drive <start|stop|status> <endpoint> <session> [generation]"},
 		{name: "missing session", args: []string{"start", "ep"}, want: "usage: drive start <endpoint> <session> [generation]"},
-		{name: "misplaced flag", args: []string{"start", "ep", "session", "--json"}, want: `option "--json" must be written before the command; run help drive for valid syntax`},
+		{name: "misplaced flag", args: []string{"start", "ep", "session", "--json"}, want: `option "--json" must be written before the command, or after -- if it is payload text; run help drive for valid syntax`},
 		{name: "surplus argument", args: []string{"start", "ep", "session", "gen", "extra"}, want: `unexpected arguments "extra"; run help drive for valid syntax`},
 	}
 	for _, testCase := range cases {

@@ -40,11 +40,28 @@ const (
 // multiLineForm carries the surface-specific hint, continuation prompt, body
 // bound and body noun of one multi-line block, so the message, task and context
 // forms stay distinguishable and each reports its own limit.
+//
+// lineLimit is the per-line bound this form applies when the caller supplies
+// none. It is separate from limit because the two bound different things: limit
+// bounds the whole body, while lineLimit bounds one physical line. A form whose
+// body bound exceeds the shared per-line bound must raise its own lineLimit,
+// otherwise a body written on one line is refused by the line bound before the
+// body bound is ever consulted.
 type multiLineForm struct {
-	hint   string
-	prompt string
-	limit  int
-	noun   string
+	hint      string
+	prompt    string
+	limit     int
+	lineLimit int
+	noun      string
+}
+
+// effectiveLineLimit returns the per-line bound this form applies, falling back
+// to the shared default when the form declares none.
+func (f multiLineForm) effectiveLineLimit() int {
+	if f.lineLimit > 0 {
+		return f.lineLimit
+	}
+	return defaultLineLimit
 }
 
 // messageMultiLineForm is the multi-line message form used by send.
@@ -52,8 +69,17 @@ var messageMultiLineForm = multiLineForm{hint: MultiLineHint, prompt: multiLineP
 
 // taskMultiLineForm is the multi-line task form used by start. The task payload
 // bound is smaller than the message bound, so the block fails early with the
-// task limit instead of failing later during payload validation.
-var taskMultiLineForm = multiLineForm{hint: MultiLineTaskHint, prompt: taskMultiLinePrompt, limit: protocol.MaxInitialTaskBytes, noun: "task"}
+// task limit instead of failing later during payload validation. Its per-line
+// bound is one byte above its body bound, because a task is a document: an
+// operator may legitimately write it as one long line, and the shared 8192-byte
+// line bound would refuse a task the body bound accepts.
+//
+// The extra byte is not slack, it cancels a known off-by-one. readLine counts the
+// trailing newline against its limit, so a per-line bound equal to the body bound
+// would refuse a single-line task of exactly the body bound. Raising the line
+// bound by one makes the body bound the binding constraint for every task shape,
+// which is the only bound an operator can reason about.
+var taskMultiLineForm = multiLineForm{hint: MultiLineTaskHint, prompt: taskMultiLinePrompt, limit: protocol.MaxInitialTaskBytes, lineLimit: protocol.MaxInitialTaskBytes + 1, noun: "task"}
 
 // contextMultiLineForm is the multi-line context form used by btw
 // alias. Context injection carries the same message payload as send, so it keeps
@@ -89,6 +115,26 @@ func ReadTaskMultiLineBlock(reader io.Reader, limit int) (MultiLineBlock, error)
 	return readMultiLineBlockFrom(reader, limit, taskMultiLineForm)
 }
 
+// ReadTaskMultiLineBlockWithLimit reads one task block bounded by a configured
+// task bound.
+//
+// The bound is a parameter because the CLI owns it: the process that read the
+// configuration is the only one that knows how large a task this deployment
+// accepts. The per-line bound is derived from it rather than fixed, because a task
+// may legitimately be written as one long line and a smaller per-line bound would
+// refuse a task the body bound accepts.
+func ReadTaskMultiLineBlockWithLimit(reader io.Reader, taskMaxBytes int) (MultiLineBlock, error) {
+	if taskMaxBytes <= 0 || taskMaxBytes > protocol.MaxInitialTaskCeilingBytes {
+		taskMaxBytes = protocol.MaxInitialTaskCeilingBytes
+	}
+	form := taskMultiLineForm
+	form.limit = taskMaxBytes
+	// One byte above the body bound cancels readLine's trailing-newline count, so
+	// the body bound stays the binding constraint for a single-line task.
+	form.lineLimit = taskMaxBytes + 1
+	return readMultiLineBlockFrom(reader, 0, form)
+}
+
 // ReadContextMultiLineBlock reads one context block from reader until a
 // standalone terminator line or the end of input. Context injection carries the
 // same message payload as send, so the block keeps the message bound.
@@ -97,13 +143,21 @@ func ReadContextMultiLineBlock(reader io.Reader, limit int) (MultiLineBlock, err
 }
 
 // readMultiLineBlockFrom reads one block of the given form from reader.
+//
+// A caller-supplied per-line limit wins, because a caller that names one has a
+// reason. Otherwise the form's own per-line bound applies, which is what lets the
+// task form accept a single-line task larger than the shared default.
 func readMultiLineBlockFrom(reader io.Reader, limit int, form multiLineForm) (MultiLineBlock, error) {
 	if reader == nil {
 		return MultiLineBlock{}, errors.New("multi-line input requires a readable stream")
 	}
+	lineLimit := limit
+	if lineLimit <= 0 {
+		lineLimit = form.effectiveLineLimit()
+	}
 	buffered := bufio.NewReaderSize(reader, 4096)
 	next := func() (lineReadResult, bool) {
-		line, overflow, err := readLine(buffered, lineLimitOrDefault(limit))
+		line, overflow, err := readLine(buffered, lineLimit)
 		return lineReadResult{line: line, overflow: overflow, err: err}, true
 	}
 	return readMultiLineBlockForm(next, form.limit, form)

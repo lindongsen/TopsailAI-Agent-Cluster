@@ -6,7 +6,7 @@ author: DawsonLin
 license: Apache-2.0
 metadata:
   tags: [agent-cluster, cli, interactive, repl, tui, scope, row-number]
-  related_skills: [agent-cluster-cli-noninteractive, agent-cluster-watch-trigger]
+  related_skills: [agent-cluster-cli-noninteractive, agent-cluster-cli-watch-trigger]
 ---
 
 # Agent Cluster CLI Interactive Mode
@@ -434,8 +434,12 @@ and `lf` disables truncation when a long cell must be read in full.
 
 ## File Structure Description
 
-- **bin/**: None. This skill documents the installed `agent-cluster-cli` binary and ships no
-  executable of its own.
+- **bin/**: None. This skill ships no executable of its own. It documents the installed
+  `agent-cluster-cli`, whose default deployment location is
+  `/opt/agent-cluster/bin/agent-cluster-cli`. That path is the product root every node and role
+  installs under, so it is the path to name in a unit file, a diagnostic or a script that starts the
+  REPL. The `topsailai2` symlink in `/usr/local/sbin` resolves to it, but it is a local convenience
+  that another host may not have, so it is not the deployment location.
 - **scripts/**: None. Every command is typed at the REPL prompt.
 - **references/**: None. The scope model, command matrix, row-number rules and identifier traps are
   complete in this document.

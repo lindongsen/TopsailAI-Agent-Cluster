@@ -776,3 +776,38 @@ activation, but that separation only exists if the configuration is rewritten in
 enforces it. The failure is silent in the direction that matters: the Endpoint starts, reports healthy,
 and runs the previous binary. A fixed path removes the second source of truth entirely, and the
 postinst digest check is what still proves which bytes are installed.
+
+## A release tag requires a committed VERSION change and explicit human permission
+
+Directed by the human on 2026-12-12, wording normalized, meaning preserved:
+
+> `git tag` 没有我的允许，不准打，只有版本文件改了提交了+我的明确允许 才能打，否则都无效。
+
+This is a standing authorization rule for every tag in this repository, not a note about one release.
+Creating a tag requires **both** conditions, and neither substitutes for the other:
+
+| Condition | Meaning |
+|---|---|
+| `VERSION` was changed and committed | The tag names a version the repository actually records. A tag on an unchanged `VERSION` names a release that was never declared. |
+| The human gave explicit permission | Permission is a separate act from the version change. A committed version bump is not permission to tag it. |
+
+A tag created with only one condition, or with neither, is invalid regardless of who created it or how
+correct the commit is. When permission is absent, the correct action is to stop and ask, not to tag and
+report afterwards.
+
+Trigger: any `git tag`, including an annotated release tag, a lightweight tag, a retag of an existing
+name, and a tag created as a side effect of a release script or Makefile target.
+
+Action: confirm `VERSION` differs from the previously tagged value and is committed, then obtain
+explicit permission naming the version to be tagged. Push the tag only after both hold, and verify it
+with `git ls-remote --tags origin` rather than trusting the push exit status.
+
+Why this prevents recurrence: a tag is the one git object that publishes a claim about what a version
+is, and it is the anchor every later comparison uses — `release-check`, the packaging version, the
+binary's `version` field and any operator checking a deployment against a release. A tag created
+without a committed version change points at a tree whose `VERSION` says something else, so the tag and
+the artifact disagree and nothing downstream can tell which one is authoritative. A tag created without
+permission is worse than a wrong tag, because it removes the human's ability to decide when a version
+becomes public: the decision is made by whoever ran the command, at a moment nobody chose, and the
+reference rule forbids retagging to undo it. Requiring both conditions keeps the version declaration
+and the publication decision as two separate, deliberate acts.

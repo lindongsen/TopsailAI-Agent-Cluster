@@ -1,6 +1,11 @@
 package main
 
-import "testing"
+import (
+	"io"
+	"os"
+	"strings"
+	"testing"
+)
 
 // TestVersionRequestedIgnoresAnOptionValue guards the daemon's own option set.
 //
@@ -50,4 +55,87 @@ func TestVersionRequestedStopsAtTheTerminator(t *testing.T) {
 	if versionRequested([]string{"--", "-v"}) {
 		t.Fatalf("a -v after -- is data and must not be read as a version request")
 	}
+}
+
+// TestVersionJSONRequestedGuardsTheStructuredForm proves the daemon answers the
+// structured request through the same option-aware scan as the human form.
+//
+// The two scanners must agree about which arguments are data, because a "--json"
+// used as an option's value is a filename, not a request. Asserting only the human
+// form would leave the structured path free to answer a request the operator never
+// made, and the operator would receive a JSON document instead of the error their
+// command should have produced.
+func TestVersionJSONRequestedGuardsTheStructuredForm(t *testing.T) {
+	for _, args := range [][]string{
+		{"--version", "--json"},
+		{"--json", "--version"},
+		{"--database-path", "/tmp/endpoint.sqlite", "--version", "--json"},
+	} {
+		if !versionJSONRequested(args) {
+			t.Fatalf("versionJSONRequested(%q) did not answer the structured request", args)
+		}
+	}
+	for _, args := range [][]string{
+		{"--version"},
+		{"--tls-certificate-file", "--json", "--version"},
+		{"--", "--version", "--json"},
+	} {
+		if versionJSONRequested(args) {
+			t.Fatalf("versionJSONRequested(%q) answered a structured request that was not made", args)
+		}
+	}
+}
+
+// TestWriteVersionEmitsOneDocumentPerForm proves the two forms are exclusive.
+//
+// A structured caller must not have to strip a banner before parsing, so the JSON
+// form replaces the human form rather than following it. The assertion counts
+// lines and checks the first byte, which is enough to distinguish one document
+// from two without restating the field set the shared package already asserts.
+func TestWriteVersionEmitsOneDocumentPerForm(t *testing.T) {
+	human := captureVersionOutput(t, []string{"--version"})
+	if !strings.HasPrefix(human, "agent-cluster-endpoint ") {
+		t.Fatalf("human form does not start with the component name: %q", human)
+	}
+	if strings.Count(human, "\n") != 6 {
+		t.Fatalf("human form is not six lines: %q", human)
+	}
+
+	structured := captureVersionOutput(t, []string{"--version", "--json"})
+	if !strings.HasPrefix(structured, "{") {
+		t.Fatalf("structured form does not start with an object: %q", structured)
+	}
+	if strings.Count(structured, "\n") != 1 {
+		t.Fatalf("structured form is not one line: %q", structured)
+	}
+	if strings.Contains(structured, "agent-cluster-endpoint 0") {
+		t.Fatalf("structured form also emitted the human banner: %q", structured)
+	}
+}
+
+// captureVersionOutput runs writeVersion against a pipe and returns what it wrote.
+func captureVersionOutput(t *testing.T, args []string) string {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("create pipe: %v", err)
+	}
+	original := os.Stdout
+	os.Stdout = writer
+	writeErr := writeVersion(args)
+	os.Stdout = original
+	if closeErr := writer.Close(); closeErr != nil {
+		t.Fatalf("close writer: %v", closeErr)
+	}
+	if writeErr != nil {
+		t.Fatalf("writeVersion(%q): %v", args, writeErr)
+	}
+	data, readErr := io.ReadAll(reader)
+	if readErr != nil {
+		t.Fatalf("read captured output: %v", readErr)
+	}
+	if closeErr := reader.Close(); closeErr != nil {
+		t.Fatalf("close reader: %v", closeErr)
+	}
+	return string(data)
 }

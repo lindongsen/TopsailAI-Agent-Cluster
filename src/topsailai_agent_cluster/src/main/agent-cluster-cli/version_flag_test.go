@@ -91,3 +91,127 @@ func TestVersionFlagLeavesTerminatorDataAlone(t *testing.T) {
 		t.Fatal("the version request consumed an argument written after the -- terminator")
 	}
 }
+
+// TestMetaOptionInPayloadIsDataNotARequest proves a dash-led payload word cannot
+// answer a meta request.
+//
+// The help and version scans run before flag parsing, so they see the payload
+// tokens too. Scanning the whole argv made "btw ep res -v gen" print a version
+// banner and exit 0 while the message was never sent, and made a task containing
+// "-h" print help instead of launching. Both outcomes are indistinguishable from
+// success to a caller that checks the exit status, which is the documented way to
+// check a read command, so the defect was silent in the direction that matters.
+//
+// The assertion drives the real entry point and names the refusal, because a test
+// of metaScanArgs alone would pass while a caller still read the raw arguments.
+func TestMetaOptionInPayloadIsDataNotARequest(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{name: "btw payload is -v", args: []string{"btw", "ep", "res", "-v", "gen"}},
+		{name: "send payload is --version", args: []string{"send", "ep", "res", "--version", "gen"}},
+		{name: "interrupt message is -v", args: []string{"interrupt", "soft", "ep", "res", "-v"}},
+		{name: "start task word is -h", args: []string{"start", "ep", "res", "--task", "任务", "-h", "把CI修好"}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			var output, diagnostics strings.Builder
+			err := runWithIO(testCase.args, strings.NewReader(""), &output, &diagnostics, false, nil)
+			if err == nil {
+				t.Fatalf("runWithIO(%q) answered a meta request instead of refusing the payload word; stdout=%q", testCase.args, output.String())
+			}
+			if strings.Contains(output.String(), version.Version) {
+				t.Fatalf("runWithIO(%q) printed the version banner for a payload word:\n%s", testCase.args, output.String())
+			}
+			if !strings.Contains(err.Error(), "must be written before the command") {
+				t.Fatalf("runWithIO(%q) error=%v, want the misplaced-option refusal", testCase.args, err)
+			}
+		})
+	}
+}
+
+// TestMetaOptionStillAnswersInTheOptionRegion keeps the fix from removing the
+// capability it protects.
+//
+// A guard that rejected every meta-option would make -v and --help unreachable,
+// which is a capability loss rather than a safety gain. The two supported
+// spellings are asserted here so the narrowing is visible: a meta-option before
+// the command, and one after the command word but before its positionals.
+func TestMetaOptionStillAnswersInTheOptionRegion(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "bare version", args: []string{"-v"}, want: version.Version},
+		{name: "version after the command word", args: []string{"list", "-v"}, want: version.Version},
+		{name: "version before the command word", args: []string{"-v", "list"}, want: version.Version},
+		{name: "help names its target", args: []string{"help", "btw"}, want: "Syntax:"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			var output, diagnostics strings.Builder
+			if err := runWithIO(testCase.args, strings.NewReader(""), &output, &diagnostics, false, nil); err != nil {
+				t.Fatalf("runWithIO(%q) returned %v; stderr=%q", testCase.args, err, diagnostics.String())
+			}
+			if !strings.Contains(output.String(), testCase.want) {
+				t.Fatalf("runWithIO(%q) did not answer the meta request; want %q in:\n%s", testCase.args, testCase.want, output.String())
+			}
+		})
+	}
+}
+
+// TestStartRefusesTaskAndPositionalTogether proves a positional task cannot be
+// silently discarded.
+//
+// "start ep res MARKER1 MARKER2 --task MARKER3" submitted only MARKER3 and
+// reported success, so the operator's first two words were never sent and nothing
+// in the output said so. The two spellings state one value, so accepting both
+// leaves the command choosing between them; refusing the pair keeps the mistake
+// visible instead of resolving it by precedence.
+//
+// The assertion names the discarded positional, because a refusal that only says
+// "invalid" leaves the operator unable to tell which word was dropped.
+func TestStartRefusesTaskAndPositionalTogether(t *testing.T) {
+	var output, diagnostics strings.Builder
+	err := runWithIO(
+		[]string{"--yes", "start", "ep", "res", "MARKER1", "MARKER2", "--task", "MARKER3"},
+		strings.NewReader(""), &output, &diagnostics, false, nil,
+	)
+	if err == nil {
+		t.Fatalf("start accepted --task together with a positional task; stdout=%q", output.String())
+	}
+	if !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("error=%v, want the --task/positional conflict refusal", err)
+	}
+	if !strings.Contains(err.Error(), "MARKER1") {
+		t.Fatalf("error=%v, want the discarded positional named", err)
+	}
+}
+
+// TestStartAcceptsEitherTaskSpellingAlone keeps the guard from removing a form.
+//
+// A guard that refused every task would make both documented spellings
+// unreachable, which is a capability loss rather than a safety gain. Each form is
+// driven alone and must get past the conflict check, which is proven by the
+// absence of that specific refusal rather than by a successful submission: the
+// endpoint does not exist here, so a later failure is expected and irrelevant.
+func TestStartAcceptsEitherTaskSpellingAlone(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{name: "positional task only", args: []string{"--yes", "start", "ep", "res", "MARKER1"}},
+		{name: "flag task only", args: []string{"--yes", "start", "ep", "res", "--task", "MARKER3"}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			var output, diagnostics strings.Builder
+			err := runWithIO(testCase.args, strings.NewReader(""), &output, &diagnostics, false, nil)
+			if err != nil && strings.Contains(err.Error(), "not both") {
+				t.Fatalf("runWithIO(%q) refused a single task spelling: %v", testCase.args, err)
+			}
+		})
+	}
+}

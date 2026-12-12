@@ -52,4 +52,28 @@ const (
 )
 const MaxProjects = 1000
 const MaxProjectBytes = 256 << 10
-const MaxInitialTaskBytes = 8192
+
+// Initial-task bounds.
+//
+// The task travels to the Provider as one argv value, "--task=<text>"
+// (providers/topsailai/src/mutation_argv.go), so the real ceiling is the kernel's
+// MAX_ARG_STRLEN, not any Cluster budget. Measured on this host: a bare argv
+// string of 131066 bytes is accepted and 131072 is E2BIG, which leaves 131064
+// usable bytes after the "--task=" prefix.
+//
+// The default is 64 KiB because a task is a document an operator writes, and the
+// previous 8192 was an arbitrary choice with no constraint behind it: it used six
+// percent of the argv ceiling and forced operators to split ordinary task
+// descriptions. The ceiling is 96 KiB rather than the argv maximum because the
+// remaining 32 KiB is headroom for the prefix and for any future wrapper, and a
+// bound above the argv maximum would be unsatisfiable: the operator would raise
+// it, the setting would appear to work, and every launch would fail at exec.
+const (
+	// DefaultMaxInitialTaskBytes is the bound used when a process configures none.
+	DefaultMaxInitialTaskBytes = 64 << 10
+	// MaxInitialTaskCeilingBytes is the largest bound any process may configure.
+	MaxInitialTaskCeilingBytes = 96 << 10
+	// MaxInitialTaskBytes is the default bound, kept as the name every existing
+	// caller already uses so the contract keeps one spelling.
+	MaxInitialTaskBytes = DefaultMaxInitialTaskBytes
+)

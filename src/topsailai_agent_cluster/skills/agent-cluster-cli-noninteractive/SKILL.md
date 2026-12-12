@@ -6,7 +6,7 @@ author: DawsonLin
 license: Apache-2.0
 metadata:
   tags: [agent-cluster, cli, non-interactive, automation, json, scripting]
-  related_skills: [agent-cluster-cli-interactive, agent-cluster-watch-trigger]
+  related_skills: [agent-cluster-cli-interactive, agent-cluster-cli-watch-trigger]
 ---
 
 # Agent Cluster CLI Non-Interactive Mode
@@ -109,6 +109,34 @@ data, which a stopped session still has and which is keyed by the provider's own
 `messages` prints oldest first, so the newest turn is the **last** element. Reading `.messages[0]`
 answers "how did this start", not "what just happened".
 
+### The Rendered Table Is For Reading, Not For Addressing
+
+The rendered `list` table prints a `NO` column (`1`, `2`, `3`, ...) and truncates every long path to
+`...`. Both are presentation, and both mislead a caller who treats them as data. Measured 2026-12-10
+on `1.7.0+25+g185b1e0`.
+
+**The `NO` column is not an address.** A row number exists only after an interactive render, so the
+standalone surface refuses it: `logs ac.topsail 3` is not a session, and `logs`' own help states that
+"a row number is not accepted, because a row number only exists after an interactive render". The
+table hands you a number that no standalone command will accept. Address a session by its
+`SESSION_ID` column (`wa-...`) or by the `res_...` from `--json`; never by the row number.
+
+**A truncated path cannot be resolved by eye.** The `PROJECT_WORKSPACE` column keeps only the last
+20 columns of an over-wide path, so `/srv/work/topsailai-weixin/workspace` and
+`/data/work/topsailai-weixin/workspace` both render as `...lai-weixin/workspace` — two different
+checkouts. The rendered form gives no way to tell them apart, and guessing wrong means editing or
+committing in the wrong repository. Read the full path from
+`--json` (`provider_project_workspace`) whenever the path is going to be used rather than merely
+recognised:
+
+```bash
+agent-cluster-cli --json list 2>/dev/null \
+  | jq -r '.[] | [.provider_session_id,.provider_project_workspace] | @tsv'
+```
+
+The same truncation applies to `history` (`PROJECT_WORKSPACE`) and `project` (`PATH`), so the rule is
+general: **a rendered table is for a human to scan; a script and a decision read `--json`.**
+
 ## Choosing The Entry Point: Local Runtime Or Cluster
 
 Two command surfaces can reach an agent, and the choice depends on where the agent runs, not on
@@ -124,8 +152,7 @@ a spoken name only. `topsailai2` is a real installed symlink to `agent-cluster-c
 2026-12-01 (`/usr/local/sbin/topsailai2 -> agent-cluster-cli`, resolving to
 `/opt/agent-cluster/bin/agent-cluster-cli`), so it runs and reports the same version. Prefer the
 canonical name `agent-cluster-cli` in scripts, because the symlink is a local convenience that another
-host may not have. The cluster CLI is also reachable as `/usr/local/bin/topsailai_agent_cluster`.
-Resolve the target from the sentence, then run the canonical binary name.
+host may not have. Resolve the target from the sentence, then run the canonical binary name.
 
 The local surface is documented in the `topsailai-agent-worker` skill. Verified traps on this host
 (2026-11-30), all read-only probes:
@@ -237,10 +264,33 @@ that separator, and `exec ep -- apt-get install --yes pkg` is a legitimate invoc
 trailing `--yes` belongs to `apt-get`. Write the confirming `--yes` before `--`, as in
 `exec <endpoint> --yes -- <argv...>`.
 
+**`--endpoint` is a filter, and it never fills a positional slot.** Measured 2026-12-10 on
+`1.7.0+25+g185b1e0`. `btw`, `logs`, `messages`, `send`, `start` and every other command that names
+an endpoint take it as their **first positional**, so `--endpoint` is a filter only on the commands
+that list endpoints rather than address one.
+Writing it in front of a command that already needs the endpoint does not fail as an unknown flag:
+the flag is accepted, the positional count is then one short, and the command reports its own usage
+line instead.
+
+```text
+# Wrong: the flag is swallowed, then the positional count fails
+agent-cluster-cli --endpoint ac.topsail logs res_abc -n 3
+# -> usage: logs <endpoint-id> <session-id>   (exit 2)
+
+# Right: the endpoint is the first positional
+agent-cluster-cli logs ac.topsail res_abc -n 3
+```
+
+The failure is misleading because the message names the syntax, not the swallowed flag, so it reads
+as "I typed the command wrong" when the real cause is "the endpoint I supplied was ignored". The
+`[--endpoint <id>]` in the `help` overview is a global-option listing, not a promise that every
+command accepts it in place of its positional. Only `list`, `refresh` and `endpoints` use it as a
+filter; `refresh` and `endpoints` also take the endpoint positionally, so either form works there.
+
 | Option | Meaning |
 |---|---|
 | `--json` | Write the structured document instead of the rendered form |
-| `--endpoint <id>` | Filter by endpoint ID; also required by `--endpoint-token` |
+| `--endpoint <id>` | Filter by endpoint ID; **`list`/`refresh`/`endpoints` only** — it never fills another command's positional endpoint slot; also required by `--endpoint-token` |
 | `--yes` | Confirm a mutating action |
 | `--server-url <url>` | Server API URL (default `http://127.0.0.1:8080`) |
 | `--token <token>` | Server credential; `hmac` mode needs `key_id.secret` form |
@@ -249,7 +299,7 @@ trailing `--yes` belongs to `apt-get`. Write the confirming `--yes` before `--`,
 | `--endpoint-token <token>` | Token the target Endpoint accepts; requires a single endpoint |
 | `--wait-timeout-ms <n>` | Maximum local wait for command completion |
 | `--max-bytes <n>` | Maximum output snapshot size in bytes (default `65536`) |
-| `--lines <n>` | Output lines for `logs` (default `100`; the standalone surface accepts any non-negative count, and a negative value is rejected) |
+| `--lines <n>` | Output lines for `logs` (default `100`; the standalone surface accepts any non-negative count, and a negative value is rejected; the interactive REPL defaults to `300` and accepts `100`-`1000`) |
 | `--follow`, `-f` | Stream output records until interrupted; `logs` only |
 | `--limit <n>` | Maximum history rows; `0` keeps the provider's own window |
 | `--max-chars <n>`, `-c <n>` | Maximum characters per message; ceiling `100000` |
@@ -257,13 +307,25 @@ trailing `--yes` belongs to `apt-get`. Write the confirming `--yes` before `--`,
 | `--generation <g>` | Target generation, as an alternative to the positional slot |
 | `-s <id>`, `--session <id>` | Provider session identifier for `resume` |
 | `--profile <id>`, `--profile-revision <rev>` | Launch profile for `start` (both required); the id is a cluster resource ID `res_...`, see "Launching an agent non-interactively" |
-| `--folder <path>`, `--task <text>` | Working folder and literal initial task for `start` |
+| `--folder <path>`, `--task <text>` | Working folder (required for `start`) and literal initial task for `start` |
 | `--no-color`, `--no-truncate`, `--no-progress` | Presentation only; never change the data |
 | `--help`, `-h` | Detailed help for the command; same output as `help <command>`; exits `0` |
 | `--version`, `-v` | Print the binary identity; add `--json` for a structured document; exits `0` |
 
 `--` ends option parsing. Before it, `--help` and `-v` are meta-options; after it, everything is
 literal data. `exec` keeps its own `--` because the terminator is part of its syntax.
+
+**`--help` is answered only while at most two positionals have been read.** The scan stops at the
+third positional, so `list --help`, `send --help`, `send ep --help` and `info wa-1 --help` all print
+help and exit `0`. The target is the **first** positional only, so a two-word command answers with
+its parent's help: `drive status --help`, `model registry --help` and `project add --help` print the
+`drive`, `model` and `project` help respectively. That parent help is sufficient, because its syntax
+line already spells the subcommands, and `help` itself takes one word only, so `help drive status`
+is refused with `usage: help [command]`. A `--help` written after a command's own positionals is
+data, not a request: `send ep res --help` is refused with `option "--help" must be written before
+the command, or after -- if it is payload text`, and `logs ep res --help` is read as a third
+positional and reports the usage line. The alternative would let a payload word silently answer a
+request the caller never made, so write `--` when the payload really begins with a dash.
 
 ## Command Reference
 
@@ -277,6 +339,7 @@ literal data. `exec` keeps its own `--` because the terminator is part of its sy
 | `show` | `show <endpoint-or-session>` | Endpoint or session detail; returns `{capabilities, command_history, endpoint, inventory, session}` |
 | `info` | `info <session-id>` | Session detail including the provider's own `provider_metadata` and `provider_runtime` documents |
 | `logs` | `logs <endpoint> <session> [-n N\|--lines N] [-f\|--follow]` | Bounded output snapshot, or a live tail with `--follow`; `-n` and `--lines` are one bound |
+| `events` | `events <endpoint> <session> [--max-events N] [-f\|--follow] [--all] [--event-types P] [--exclude-event-types P] [--max-bytes N]` | Streams provider events. **No replay**: a bounded read reports what happens next, and an empty result means nothing happened while watching, never that nothing ever happened. `--max-events` and `--follow` are mutually exclusive. `--all` shows the tool-call payload events the default view hides; `--event-types` **replaces** the default view while `--exclude-event-types` **composes** with it. A dropped link resumes from the current moment, so events produced while the link was down are lost. `--json` writes one JSON object per line with the reduced-view fact as a field |
 | `history` | `history <endpoint-id-or-hostname> [--limit N]` | Live provider session history, never a persisted projection |
 | `messages` | `messages <endpoint> <session-id> [-c N] [-t N]` | Persisted conversation; a stopped session can still be read. The session must be a provider session ID, not a cluster resource ID |
 | `project` | `project <endpoint>` | Managed projects as standard Project resources; a live provider read |
@@ -295,7 +358,7 @@ literal data. `exec` keeps its own `--` because the terminator is part of its sy
 | `interrupt` | `interrupt [soft\|hard] <endpoint> <resource> [message] [generation]` — the action word is its own slot; both actions accept a message; the generation travels in `--generation` only | `--yes` |
 | `ctl` (alias `control`) | `ctl <endpoint> <resource> <action> [json] [generation]` | `--yes` |
 | `exec` | `exec <endpoint> <resource> <generation> -- <argv...>` or `exec <endpoint> -- <argv...>`; `--yes` goes **before** `--` | `--yes` |
-| `start` | `start <endpoint> <resource> [text] [generation] --profile <id> --profile-revision <rev>` | `--yes` |
+| `start` | `start <endpoint> <resource> [text] [generation] --profile <id> --profile-revision <rev> --folder <path>` | `--yes` |
 | `resume` | `resume <endpoint> <resource> [generation]` or `resume <endpoint> -s <session-id> [--generation g]` | `--yes` |
 | `stop` | `stop <endpoint> <resource> <generation>` | `--yes` |
 | `clean` | `clean <endpoint> <resource> [generation]` | `--yes` |
@@ -344,7 +407,7 @@ on 2026-12-08 against a live endpoint, every alternative failed:
 | `endpoints --json` | 7 keys only (`endpoint_id`, `instance_id`, `display_name`, `hostname`, `connection_state`, `observed_at_ms`, `capability_revision`) |
 | `info <session> --json` | no `launch_profile_id` field, although the binary carries that JSON tag |
 | `model registry <endpoint>` | lists models, not launch profiles |
-| `start` without `--profile` | `start requires --profile and --profile-revision`; it does not offer a choice |
+| `start` without `--profile` | `start requires --profile and --profile-revision`; it does not offer a choice. That refusal is immediate only when no task text is supplied; with `--task` the confirmation line comes first, see "The three required options are not validated at the same moment" |
 
 **The REPL wizard does not show a profile either.** Driven through a real pty, its prompts are
 `start.endpoint>` then `start.folder>` then `start.task>`; `start.task>` is the only `start.*` prompt
@@ -402,17 +465,145 @@ agent-cluster-cli start ac.node-1 ignored \
   --yes
 ```
 
-**Working command, multi-line task via stdin.** This is the form to prefer: the non-interactive form reads a multi-line task and terminates on a standalone `EOF` line or Ctrl+D. The accepted task is echoed verbatim before submission, so it can be checked. The REPL wizard reaches the same multi-line reader when `start.task>` is answered with an empty line, so neither surface is limited to one line.
+**The task can come from stdin, in four shapes.** All four are verified against the shipped binary.
+The reader finishes on a standalone `EOF` line **or** on end of input, so a sentinel line is a
+convenience rather than a requirement. The accepted task is echoed verbatim before submission, so it
+can be checked before anything is launched.
 
 ```bash
-printf 'line one\nline two\nline three\nEOF\n' | agent-cluster-cli start ac.node-1 ignored \
+# 1. Omitted task: the reader runs because no task was stated.
+printf 'line one\nline two\nEOF\n' | agent-cluster-cli start ac.node-1 ignored \
   --profile res_0123456789abcdef0123456789abcdef \
   --profile-revision topsailai-launch-v1 \
   --folder /path/to/project \
   --yes
+
+# 2. Omitted task, plain stream: end of input ends the task.
+printf 'line one\nline two\n' | agent-cluster-cli start ac.node-1 ignored \
+  --profile res_0123456789abcdef0123456789abcdef \
+  --profile-revision topsailai-launch-v1 \
+  --folder /path/to/project \
+  --yes
+
+# 3. File redirect: the file's end is the task's end.
+agent-cluster-cli start ac.node-1 ignored \
+  --profile res_0123456789abcdef0123456789abcdef \
+  --profile-revision topsailai-launch-v1 \
+  --folder /path/to/project \
+  --yes < brief.txt
+
+# 4. Dash sentinel: "-" states "read the task from stdin" explicitly.
+printf 'line one\nline two\n' | agent-cluster-cli start ac.node-1 ignored \
+  --profile res_0123456789abcdef0123456789abcdef \
+  --profile-revision topsailai-launch-v1 \
+  --folder /path/to/project \
+  --task - \
+  --yes
 ```
 
-An empty multi-line task is rejected rather than submitting nothing.
+**`-` is the conventional stdin sentinel, and it is a statement of intent rather than a requirement.**
+`--task -` and a positional `-` both read the block, so a script can say where the text comes from
+instead of relying on an absent argument. The same sentinel works on `send` and `btw`, where the text
+occupies a positional slot with no flag form:
+
+```bash
+printf 'the message\n' | agent-cluster-cli send ac.node-1 res_0123456789abcdef0123456789abcdef - --yes
+printf 'side context\n' | agent-cluster-cli btw ac.node-1 res_0123456789abcdef0123456789abcdef - --yes
+```
+
+**A literal `-` is still sendable, through the omitted form.** The block reader treats every line as
+content, so a piped `-` is the message itself:
+
+```bash
+printf -- '-\n' | agent-cluster-cli send ac.node-1 res_0123456789abcdef0123456789abcdef --yes
+```
+
+**The sentinel is not reported as a discarded block.** A `-` states that stdin is the source, so the
+"stdin carries a block and an explicit text was supplied" hint is suppressed for it. That hint still
+fires for real literal text, because there the pipe really is being ignored.
+
+**`--task -` beside a positional task is still refused**, because two statements of the task conflict
+regardless of what one of them contains.
+
+The REPL wizard reaches the same multi-line reader when `start.task>` is answered with an empty line,
+so neither surface is limited to one line.
+
+**An explicit task wins over stdin, and the pipe is then discarded.** A positional task and
+`--task "text"` both suppress the stdin read entirely, so `printf ... | start ... --task "x"` submits
+`x` and never reads the pipe. Precedence itself is unchanged: an explicit argument is the more
+specific statement of intent. The one exception is the `-` sentinel, which is not text at all: it
+names stdin as the source, so it reads the block instead of suppressing it.
+
+The discard is reported for the **positional** form only, because that is the ambiguous one: the
+operator may have meant the pipe. `--task` is an explicit statement of intent, so it is silent. The
+diagnostic goes to stderr and never to stdout, so `--json` output stays parseable:
+
+```text
+stdin carries a block and a positional task was supplied, so the block is ignored; omit the task to read it from stdin
+```
+
+The same rule applies to `send` and `btw`, whose positional text suppresses the block read in exactly
+the same way. Those three commands — `start`, `send` and `btw` — are the only ones that read a block
+from stdin; `interrupt` and every other command take their payload from arguments only, so a pipe
+given to them is never read and never reported. The dangerous shape is the generation slot:
+`printf ... | send ep res <generation>` submits the generation as the message text and drops the whole
+piped message, then prints a plausible confirmation line.
+
+**A block plus a generation needs the `-` sentinel, and this is the only form that works.** `send` and
+`btw` take the text and the generation as two positionals, so omitting the text does not make the
+generation optional — it makes the generation the text. The sentinel fills the text slot and leaves
+the generation in its own:
+
+```bash
+printf 'the message\n' | agent-cluster-cli btw ac.node-1 res_0123456789abcdef0123456789abcdef - 123456789 --yes
+printf 'the message\n' | agent-cluster-cli send ac.node-1 res_0123456789abcdef0123456789abcdef - 123456789 --yes
+```
+
+Measured 2026-12-12: `btw ep res 123456789 --yes` reports `parameters={"text":"123456789"}` and then
+fails with `generation_required`, because the generation was consumed as the text. The `-` form with
+closed stdin exits `2` with `payload must not be empty`, which proves the sentinel was read as "take
+stdin" rather than as literal text. So a caller whose stdin is closed cannot use the sentinel and must
+pass the text as a positional; a caller with a real pipe should always use it, because a multi-kilobyte
+report quoted as one positional is a quoting hazard that the sentinel removes.
+
+**The bounds, and how each one reports.** A task is bounded in total, and the refusal names the limit
+rather than truncating:
+
+| Input | Result |
+|---|---|
+| empty stdin, no task argument | `payload must not be empty`, exit `2` |
+| total above 96 KiB (98304 bytes) | `task exceeds the maximum length of 98304 bytes`, exit `2` |
+| exactly 98304 bytes, one line or many | accepted |
+| quotes, backslash, `$`, backtick, tab, CJK | preserved verbatim, no shell re-interpretation |
+
+The bound is a byte count, not a line count, so many short lines reach it just as one long line does.
+There is no separate per-line bound for a task: the per-line limit is derived from the body bound, so
+a single long line is refused by the body bound and never by a smaller line limit. A task that must
+exceed 96 KiB is not expressible through this surface; split the work into several launches rather
+than relying on truncation, because no truncation happens.
+
+The 96 KiB figure is the contract ceiling, and the CLI reader always uses it, because the CLI has no
+task-bound setting of its own. A deployment can configure a smaller bound on the Endpoint with
+`AGENT_CLUSTER_ENDPOINT_TASK_MAX_BYTES` (or `--task-max-bytes`), and that smaller bound is enforced
+later, by the Endpoint, so a task between the two values is read by the CLI and then refused by the
+Endpoint with its own message. Treat the number in whichever message you receive as authoritative, and
+do not assume the CLI's 98304 is the deployment's limit.
+
+**`--folder` is required, and omitting it fails quietly.** The cluster refuses an empty folder with
+`agent.start folder is required`, but the shipped binary exits **0** with `effect unknown` for a launch
+that never happened, so a caller checking only the exit status reads a missing folder as a success.
+Always state `--folder`, and treat `effect unknown` as a failure to investigate rather than a launch.
+
+**The three required options are not validated at the same moment, and only one of them is a usage
+error.** `--profile` and `--profile-revision` are checked twice. The first check sits on the path
+that reads a task from stdin, before the read, so a `start` with no task text and no profile fails
+immediately with `start requires --profile and --profile-revision` and exit `2`. The second check
+lives in `PrepareAction`, which runs `RequireConfirmation` first and only then builds the intent, so
+a `start ... --task "x"` without a profile prints the confirmation line first and refuses the pair
+only once `--yes` is added. `--folder` is different: `ValidateFolder` returns nil for an empty
+value, so the CLI never rejects it, and the Endpoint refuses it with `agent.start folder is
+required` inside a receipt that exits `0`. Read `error_code` and `error_message` for all three, and
+never infer "the options were fine" from the exit status.
 
 **`startup_confirmed: false` is normal.** The receipt says `Launch submitted; startup is not confirmed`. Confirm in two steps:
 
@@ -458,16 +649,32 @@ Read the `parameters=` fragment before adding `--yes`. It is the canonical paylo
 will submit, so it is the cheapest way to confirm that the text, action word or argv you meant
 is the one that was parsed. This is how the argument traps below are caught before submission.
 
+Read-only commands never ask: `list`, `refresh`, `endpoints`, `history`, `messages`, `show`,
+`info`, `logs`, `events`, `status <command-id>`, `profile <endpoint>`, `project <endpoint>`,
+`model <endpoint> <session>`, `model registry <endpoint>`, `drive status`, `help`. A bare `model`
+or `project` only prints its usage line, so it proves nothing about the gate. `version` is not a
+command at all; the binary identity is the `--version` option. The gate is unconditional for the
+rest: `PrepareAction` calls `RequireConfirmation` before any capability preflight, and that
+function has no exemption branch, so no mutating command quietly skips the check.
+
 ## Argument Traps
 
 These are verified behaviours, not hypotheticals. Each one changes what a command means without
 reporting an error.
 
-- **Quote every text payload.** `send <endpoint> <resource> [text] [generation]` has two
+- **A text payload is one argv token.** `send <endpoint> <resource> [text] [generation]` has two
   optional positionals. `send ep res hello world` parses `hello` as the text and `world` as the
   **generation**, and the confirmation line shows `parameters={"text":"hello"}`. Three or more
   words are rejected with `unexpected arguments "..."; quote the message text so it stays one
-  argument`. Always pass one quoted argument, or omit the text and pipe a multi-line block.
+  argument`. The CLI receives argv tokens, so "one token" is the rule and quoting is only how a
+  shell produces one: `send ep res "hello world"` and an argv array `["send","ep","res","hello
+  world"]` are the same request. Omit the text and pipe a multi-line block when the text is long.
+- **A dash-led payload word needs `--`.** The help and version scans read the option region of the
+  command line, so a payload word that looks like an option is refused rather than silently
+  answered: `btw ep res -v <gen>` reports `option "-v" must be written before the command, or after
+  -- if it is payload text`. Write `btw ep res -- -v <gen>` when the text really begins with a dash.
+  Without the terminator the CLI would print a version banner and exit 0 while sending nothing,
+  which a caller checking only the exit status cannot distinguish from success.
 - **`interrupt` gives the action word its own slot.** The grammar is
   `interrupt [soft|hard] <endpoint> <resource> [message] [generation]`. The action word is a
   subcommand, exactly like `drive <start|stop|status>`, so the message is a **separate** positional
@@ -503,8 +710,9 @@ reporting an error.
   provider limitation rather than a syntax error, and use `soft` when a message must reach the agent.
 - **`exec` requires `--`, and `--yes` must come before it.** Without `--` the command reports
   `usage: exec <endpoint-id> <resource-id> <generation> -- <argv...>`. The argv array comes from
-  the shell's own word splitting and is never re-tokenized. The endpoint-only form
-  (`exec <endpoint> -- <argv>`) must not carry a generation.
+  the shell's own word splitting and is never re-tokenized. A caller that builds argv itself, such
+  as a plugin passing a list, supplies one element per program argument and never needs quoting.
+  The endpoint-only form (`exec <endpoint> -- <argv>`) must not carry a generation.
   A `--yes` written after `--` becomes part of the argv, so the command stays unconfirmed and the
   refusal says `the --yes after -- is part of the command argv, so it did not confirm; write --yes
   before --`. That wording is the signal to move the flag, not to add it again. The tail is never
@@ -636,14 +844,32 @@ token that cannot be signed is reported as a local configuration error before an
   `status`/`error_code`, or you will report a refusal as a success.
 - **Forgetting `--yes` and calling it a failure.** The refusal is exit `2` with the exact
   payload printed. Read that payload, then re-run with `--yes` only if it is what you meant.
-- **Passing unquoted multi-word text.** Two words silently become text plus generation; three
-  or more are rejected. Quote the text, or pipe a block and finish it with a standalone `EOF`
-  line or Ctrl+D.
+- **Splitting a text payload across argv tokens.** Two words silently become text plus generation;
+  three or more are rejected. Pass the text as one token, or pipe a block and finish it with a
+  standalone `EOF` line or Ctrl+D.
+- **Writing a dash-led payload word without `--`.** The word is refused as a misplaced option, and
+  before that guard existed it printed a version banner and exited 0 while sending nothing. Write
+  `--` before the payload when the text begins with a dash.
+- **Passing both `--task` and a positional task to `start`.** The two spellings state one value, so
+  the pair is refused with `start accepts either --task or a positional task, not both; the
+  positional "..." would be discarded`. Choose one; the positional was previously dropped and the
+  command still reported success.
 - **Assuming `list` is fresh.** `list` renders only the persisted inventory. Use `refresh` when
   the answer must be current, and remember `refresh` is the only command that forces a
   collection.
 - **Expecting `list` to show every endpoint.** Offline endpoints are omitted by default and
   reported as a hidden count on stdout; `--all` includes them.
+- **Writing `--endpoint` in front of a command that takes the endpoint positionally.** The flag is
+  accepted and then ignored, so the positional count is one short and the command prints its own
+  usage line — which reads as a syntax mistake rather than a swallowed flag. `--endpoint` filters
+  `list`/`refresh`/`endpoints` only; every other command takes the endpoint as its first positional.
+- **Addressing a session by the rendered `NO` column.** That number exists only in an interactive
+  render, so no standalone command accepts it. Use `SESSION_ID` (`wa-...`) or the `res_...` from
+  `--json`.
+- **Reading a path out of a rendered table.** Long paths keep only their last 20 columns, so
+  `/srv/work/topsailai-weixin/workspace` and `/data/work/topsailai-weixin/workspace` both render as
+  `...lai-weixin/workspace`. Read `provider_project_workspace` from `--json` before using a path for
+  anything.
 - **Using a cluster resource ID where a provider session ID is required.** `messages` accepts
   only the provider session ID, because a stopped session has no cluster resource ID.
 - **Using a provider session ID where a cluster resource ID is required.** `logs` accepts only the
@@ -687,7 +913,8 @@ token that cannot be signed is reported as a local configuration error before an
 ## Verification Checklist
 
 - [ ] The command spelling was taken from `agent-cluster-cli help <command>`, not recalled.
-- [ ] Every text payload is one quoted argument, or a piped block terminated by `EOF`.
+- [ ] Every text payload is one argv token, or a piped block terminated by `EOF`.
+- [ ] A dash-led payload word is written after `--`, and `start` carries only one task spelling.
 - [ ] Every mutating command carries `--yes`, and the printed `parameters=` was read first.
 - [ ] The result was judged by `status`/`error_code`, not by the exit status alone.
 - [ ] `--json` was used when the result must be parsed, and stdout was parsed without stderr.
@@ -701,8 +928,12 @@ token that cannot be signed is reported as a local configuration error before an
 
 ## File Structure Description
 
-- **bin/**: None. This skill documents an existing installed binary,
-  `agent-cluster-cli`, and ships no executable of its own.
+- **bin/**: None. This skill ships no executable of its own. It documents the installed
+  `agent-cluster-cli`, whose default deployment location is
+  `/opt/agent-cluster/bin/agent-cluster-cli`. That path is the product root every node and role
+  installs under, so it is the path to name in a script, a unit file or a diagnostic. The
+  `topsailai2` symlink in `/usr/local/sbin` resolves to it, but it is a local convenience that
+  another host may not have, so it is not the deployment location.
 - **scripts/**: None. Every command in this skill is invoked directly.
 - **references/**: None. The command grammar, confirmation matrix, JSON shapes and exit codes
   are complete in this document.

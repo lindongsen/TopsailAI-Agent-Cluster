@@ -141,7 +141,7 @@ func TestCtlCommandRejectsMalformedArguments(t *testing.T) {
 	}{
 		{name: "no arguments", args: nil, want: "usage: ctl <endpoint-id> <resource-id> <action> [json] [generation]"},
 		{name: "missing action", args: []string{"ctl", "ep", "session"}, want: "usage: ctl <endpoint-id> <resource-id> <action> [json] [generation]"},
-		{name: "misplaced flag", args: []string{"ctl", "ep", "session", "--json"}, want: `option "--json" must be written before the command; run help ctl for valid syntax`},
+		{name: "misplaced flag", args: []string{"ctl", "ep", "session", "--json"}, want: `option "--json" must be written before the command, or after -- if it is payload text; run help ctl for valid syntax`},
 		{name: "surplus argument", args: []string{"ctl", "ep", "session", "heartbeat", "{}", "gen", "extra"}, want: `unexpected arguments "extra"; run help ctl for valid syntax`},
 		{name: "bad payload", args: []string{"ctl", "ep", "session", "heartbeat", "nope"}, want: "payload must be a JSON object"},
 	}
@@ -237,7 +237,7 @@ func TestExecCommandRejectsMalformedArguments(t *testing.T) {
 		{name: "no separator", args: []string{"exec", "ep", "session", "gen", "ls"}, want: usage},
 		{name: "no argv", args: []string{"exec", "ep", "session", "gen", "--"}, want: usage},
 		{name: "no endpoint", args: []string{"exec", "--", "ls"}, want: usage},
-		{name: "misplaced flag", args: []string{"exec", "ep", "session", "--json", "--", "ls"}, want: `option "--json" must be written before the command; run help exec for valid syntax`},
+		{name: "misplaced flag", args: []string{"exec", "ep", "session", "--json", "--", "ls"}, want: `option "--json" must be written before the command, or after -- if it is payload text; run help exec for valid syntax`},
 		{name: "surplus head", args: []string{"exec", "ep", "session", "gen", "extra", "--", "ls"}, want: `unexpected arguments "extra"; run help exec for valid syntax`},
 		{name: "missing generation", args: []string{"exec", "ep", "session", "--", "ls"}, want: "exec requires a generation; run help exec for valid syntax"},
 	}

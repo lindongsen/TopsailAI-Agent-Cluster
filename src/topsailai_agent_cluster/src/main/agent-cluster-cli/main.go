@@ -170,7 +170,14 @@ func runWithIO(args []string, input io.Reader, output, errors io.Writer, termina
 	// would otherwise turn into exit code 2 on stderr. The request is detected on
 	// the raw arguments because flag.Parse stops at the first positional, so a
 	// command-level --help would never reach the flag set at all.
-	if requested, target := helpRequest(args); requested {
+	//
+	// Both meta scans read metaScanArgs rather than the raw arguments, because a
+	// meta-option is a request only in the option region. Reading the whole argv
+	// let a dash-led payload word answer the request: "btw ep res -v gen" printed
+	// a version banner and exited 0 while the message was never sent, which is
+	// indistinguishable from success to a caller that checks the exit status.
+	metaArgs := metaScanArgs(args)
+	if requested, target := helpRequest(metaArgs); requested {
 		if target == "" {
 			writeUsage(output, flags)
 			return nil
@@ -182,7 +189,7 @@ func runWithIO(args []string, input io.Reader, output, errors io.Writer, termina
 	// reports an unregistered option as an error the caller would turn into exit
 	// code 2, and flag.Parse stops at the first positional argument, so a
 	// command-level -v would never reach the flag set at all.
-	if version.Requested(args, versionValueOptions) {
+	if version.Requested(metaArgs, versionValueOptions) {
 		if rawJSONRequested(args) {
 			return version.WriteJSON(output, "agent-cluster-cli")
 		}
@@ -511,11 +518,26 @@ func runWithIO(args []string, input io.Reader, output, errors io.Writer, termina
 	case "drive":
 		return driveWithProgress(ctx, api, output, errors, flags.Args()[1:], *confirmed, *jsonMode, *waitTimeoutMS, *generation)
 	case "send", "btw", "interrupt", "start", "resume", "stop", "clean":
+		// The text slot is the fourth positional, and it may carry the "-"
+		// sentinel instead of literal text. Both hints read it, so a sentinel
+		// invocation is described exactly like the omitted form it replaces.
+		textSlot := ""
+		if flags.NArg() >= 4 {
+			textSlot = flags.Arg(3)
+		}
 		// A bare send, btw or start reads a multi-line block from the
 		// command input. On a terminal nothing else would prompt, so the
 		// operator would face a silent wait; the hint goes to the diagnostics
 		// stream to keep the machine-readable output clean.
-		if hint := multiLineHint(flags.Arg(0), flags.NArg(), *task, terminal); hint != "" {
+		if hint := multiLineHint(flags.Arg(0), flags.NArg(), *task, textSlot, terminal); hint != "" {
+			if _, err := fmt.Fprintln(errors, hint); err != nil {
+				return err
+			}
+		}
+		// A positional text suppresses the block read, so a pending stdin
+		// stream is discarded without notice. The hint names that discard on
+		// the diagnostics stream, because the precedence itself must not change.
+		if hint := discardedStdinHint(flags.Arg(0), flags.NArg(), *task, textSlot, stdinCarriesPendingInput(input)); hint != "" {
 			if _, err := fmt.Fprintln(errors, hint); err != nil {
 				return err
 			}
@@ -563,23 +585,67 @@ func writeUsage(out io.Writer, flags *flag.FlagSet) {
 // spelling for one setting: an operator who writes "--json -v" and one who
 // writes "-v --json" receive the same document, and neither has to remember an
 // ordering rule that the flag parser would otherwise impose.
+//
+// It delegates to the version package rather than keeping its own copy, because
+// that package scans the same raw arguments for the same reason. Two copies would
+// agree today and diverge the first time an option spelling changed, and the
+// divergence would be invisible because both would still compile. The option set
+// is passed so a value that happens to spell "--json" stays a value.
 func rawJSONRequested(args []string) bool {
-	for _, arg := range args {
+	return version.JSONRequested(args, versionValueOptions)
+}
+
+// metaScanArgs returns the part of the raw arguments in which a meta-option is a
+// request rather than data.
+//
+// The help and version scans run before flag parsing, so they see every token
+// including the ones a command treats as payload. Scanning the whole argv made a
+// dash-led payload word answer the request: "btw ep res -v gen" printed a version
+// banner and exited 0 while the message was never sent, and "start ... --task 任务
+// -h 把CI修好" printed help instead of launching. Both are silent in the direction
+// that matters, because exit 0 is the documented success status.
+//
+// The returned prefix is the leading options, the command word, the options that
+// follow it, and at most one positional after the command. That single positional
+// is kept because "help <command>" names its target there, and a meta-option
+// written after it is still a request. Every later positional belongs to the
+// command, so the scan stops at the first one it would have to treat as data.
+//
+// The consequence is deliberate and worth stating: "--help" written after a
+// command's own positionals is data, not a request. "help <command>" and
+// "--help <command>" are the supported spellings, and both still work. The
+// alternative is a payload word that silently answers a request the operator never
+// made, which is the defect this function exists to prevent.
+//
+// A "--" terminator ends the prefix, because after it every token is data by
+// definition; the existing scans already stop there, and truncating here keeps
+// that rule in one place.
+func metaScanArgs(args []string) []string {
+	positionals := 0
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
 		if arg == "--" {
-			return false
+			return args[:index]
 		}
-		name, hasValue := splitOptionName(arg)
-		if name != "json" {
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			positionals++
+			// The command word and one target are the only positionals a
+			// meta-option may follow. A third positional is payload, so the
+			// prefix ends before it.
+			if positionals > 2 {
+				return args[:index]
+			}
 			continue
 		}
-		if !hasValue {
-			return true
+		// A value-taking option written as a separate pair owns the next
+		// argument, so a value that happens to spell a meta-option is not read
+		// as a request. This mirrors helpRequest's own rule.
+		name, hasValue := splitOptionName(arg)
+		if !hasValue && globalOptionNames[name] && !booleanGlobalOptions[name] && index+1 < len(args) && !strings.HasPrefix(args[index+1], "-") {
+			index++
 		}
-		// An explicit "--json=false" states the opposite, so it must not be read
-		// as a request for structured output.
-		return strings.TrimPrefix(arg, "--json=") != "false"
 	}
-	return false
+	return args
 }
 
 // helpRequest reports whether the raw arguments ask for help and which command
@@ -1283,6 +1349,13 @@ func modelSelectWithProgress(ctx context.Context, api tui.CommandAPI, output, di
 	// provider identity travels with the catalog query because the provider would
 	// otherwise reverse-resolve the opaque mapping key by scanning every workspace
 	// row, which is the cost this field exists to remove.
+	//
+	// The query and the submitted intent address the cluster resource ID the lookup
+	// resolved, not the operator's token. A provider session ID is a documented way
+	// to name the session, but the Endpoint resolves a target through the durable
+	// mapping, so forwarding the token as the routing identity made a documented
+	// identifier fail as a provider error. A token that resolved to nothing is
+	// forwarded unchanged, so the Endpoint still reports the real reason.
 	identity := tui.SessionReadIdentity(ctx, api, endpoint.EndpointID, sessionID)
 	if generationFlag == "" {
 		generationFlag = identity.Generation
@@ -1291,7 +1364,7 @@ func modelSelectWithProgress(ctx context.Context, api tui.CommandAPI, output, di
 		}
 	}
 	query := protocol.ModelCatalogQuery{
-		Target: protocol.CommandTarget{Kind: protocol.ResourceSession, ResourceID: sessionID, ProviderGeneration: generationFlag, ProviderTarget: identity.ProviderTarget},
+		Target: protocol.CommandTarget{Kind: protocol.ResourceSession, ResourceID: identity.ResourceID, ProviderGeneration: generationFlag, ProviderTarget: identity.ProviderTarget},
 	}
 	catalog, err := querier.GetModelCatalog(ctx, endpoint.EndpointID, query)
 	if err != nil {
@@ -1300,7 +1373,7 @@ func modelSelectWithProgress(ctx context.Context, api tui.CommandAPI, output, di
 	if catalog.ErrorCode != "" {
 		return tui.ModelCatalogError(identity.Label, catalog.ErrorCode)
 	}
-	view := tui.NewModelCatalogView(endpoint.EndpointID, sessionID, catalog)
+	view := tui.NewModelCatalogView(endpoint.EndpointID, identity.ResourceID, catalog)
 	row, err := tui.ResolveModelProfileSelector(view, profile, identity.Label)
 	if err != nil {
 		return err
@@ -1316,7 +1389,7 @@ func modelSelectWithProgress(ctx context.Context, api tui.CommandAPI, output, di
 	if err != nil {
 		return err
 	}
-	request := tui.ActionRequest{Operation: protocol.OperationAgentModelSelect, OperationLabel: "model select", EndpointID: endpoint.EndpointID, ResourceID: sessionID, ProviderGeneration: generationFlag, Payload: payload, Confirmed: confirmed, WaitTimeoutMS: waitTimeoutMS, ProviderTarget: identity.ProviderTarget}
+	request := tui.ActionRequest{Operation: protocol.OperationAgentModelSelect, OperationLabel: "model select", EndpointID: endpoint.EndpointID, ResourceID: identity.ResourceID, ProviderGeneration: generationFlag, Payload: payload, Confirmed: confirmed, WaitTimeoutMS: waitTimeoutMS, ProviderTarget: identity.ProviderTarget}
 	runner := legacyRunner(api)
 	progress := tui.NewActionProgress(diagnostics, request)
 	intent, err := runner.PrepareAction(ctx, request)
@@ -1675,6 +1748,66 @@ func driveOperation(action string) (string, bool) {
 	return "", false
 }
 
+// stdinSentinel is the conventional spelling for "read this text from standard
+// input". It is a sentinel rather than a flag because the text occupies a
+// positional slot on send and btw, and because start already has --task.
+//
+// The sentinel is resolved before any payload is built, so the existing block
+// readers stay the only code that touches the stream. Omitting the text keeps
+// working and stays the primary form; the sentinel exists because "-" is what an
+// operator already expects from other tools, and a value that looks like a
+// request must not be sent as literal text.
+//
+// A literal "-" is still expressible: omit the text and pipe the line, because
+// the block reader treats every line as content and never as a sentinel.
+const stdinSentinel = "-"
+
+// textFromStdin reports whether an explicit text value asks for standard input.
+func textFromStdin(value string) bool {
+	return value == stdinSentinel
+}
+
+// readTextBlock reads the multi-line text block for one operation from the
+// command input.
+//
+// It is the single place that touches the stream, so the omitted-text form and
+// the "-" sentinel cannot drift apart: both arrive here and both get the same
+// reader, the same bound and the same echo. A second copy of this logic is what
+// would let one spelling gain a bound the other lacks.
+func readTextBlock(operation string, input io.Reader, output, diagnostics io.Writer, color tui.ColorPolicy, jsonMode bool) (string, error) {
+	switch operation {
+	case "send":
+		block, err := tui.ReadMultiLineBlock(input, 0)
+		if err != nil {
+			return "", err
+		}
+		return block.Text, nil
+	case "btw":
+		block, err := tui.ReadContextMultiLineBlock(input, 0)
+		if err != nil {
+			return "", err
+		}
+		return block.Text, nil
+	case "start":
+		// The block is bounded by the contract ceiling for the same reason the
+		// --task form is: the Endpoint owns the configured bound, so the CLI
+		// only refuses a task that could never succeed anywhere. Reading with
+		// the ceiling also keeps the per-line bound equal to it, so a task
+		// written as one long line is not refused by a smaller line bound.
+		block, err := tui.ReadTaskMultiLineBlockWithLimit(input, protocol.MaxInitialTaskCeilingBytes)
+		if err != nil {
+			return "", err
+		}
+		// The accepted task is echoed verbatim with colour, so the operator can
+		// verify exactly what will be sent before the command is admitted.
+		if err := tui.WriteTaskEcho(taskEchoWriter(output, diagnostics, jsonMode), block.Text, color); err != nil {
+			return "", err
+		}
+		return block.Text, nil
+	}
+	return "", nil
+}
+
 // resolveActionPayload converts one positional payload argument into the
 // standard operation payload. Plain text is accepted for every operation that
 // carries user text, so no caller has to write JSON; a JSON object is still
@@ -1686,6 +1819,13 @@ func resolveActionPayload(operation, value string) (json.RawMessage, error) {
 	case "send", "btw":
 		return tui.MessagePayload(value)
 	case "start":
+		// The CLI prechecks against the contract ceiling, not a configured bound.
+		// The Endpoint owns the configured bound, because it is the process that
+		// execs the Provider argv and the one that holds fleet policy. A CLI that
+		// enforced its own configured bound would be a second authority for one
+		// contract, and the two would disagree: raising the Endpoint bound would
+		// appear to do nothing because the CLI refused first. Prechecking at the
+		// ceiling therefore only refuses a task that could never succeed anywhere.
 		return tui.TaskPayload(value)
 	}
 	return json.RawMessage(`{}`), nil
@@ -1818,6 +1958,15 @@ func action(ctx context.Context, api tui.CommandAPI, output io.Writer, input io.
 		positionalLimit--
 	}
 	if operation == "start" && task != "" {
+		// A positional task and --task are two ways to state one value, so
+		// accepting both would leave the command choosing between them. The
+		// positional was silently discarded, which made "start ep res MARKER1
+		// MARKER2 --task MARKER3" submit MARKER3 and report success while the
+		// operator's first two words were never sent. Refusing the pair keeps the
+		// mistake visible instead of resolving it by precedence.
+		if len(args) >= 4 {
+			return fmt.Errorf("start accepts either --task or a positional task, not both; the positional %q would be discarded; run help start for valid syntax", args[3])
+		}
 		positionalLimit--
 		textStart = 0
 	}
@@ -1852,56 +2001,37 @@ func action(ctx context.Context, api tui.CommandAPI, output io.Writer, input io.
 		}
 		payload = resolved
 	} else {
+		// The text slot is either an explicit value or a request for the block.
+		// "-" is the conventional spelling of "read it from stdin", so it is
+		// resolved here instead of being sent as literal text. Omitting the text
+		// is still the primary form and reaches the same reader, so the two
+		// spellings cannot drift apart.
+		explicitText := ""
 		if len(args) >= 4 {
-			resolved, err := resolveActionPayload(operation, args[3])
+			explicitText = args[3]
+		}
+		switch {
+		case operation == "start" && task != "":
+			// --task states the task, so no block is read and the payload is
+			// built from the flag below.
+		case explicitText != "" && !textFromStdin(explicitText):
+			resolved, err := resolveActionPayload(operation, explicitText)
 			if err != nil {
 				return err
 			}
 			payload = resolved
-		} else if operation == "send" {
-			// A send without a text argument reads a multi-line block from the
-			// command input, so a message never has to be quoted into one line.
-			block, err := tui.ReadMultiLineBlock(input, 0)
-			if err != nil {
-				return err
-			}
-			resolved, err := resolveActionPayload(operation, block.Text)
-			if err != nil {
-				return err
-			}
-			payload = resolved
-		} else if operation == "btw" {
-			// A btw without a text argument reads a multi-line context
-			// block from the command input, so context text never has to be
-			// quoted into one line. The block keeps the message payload bound,
-			// because context injection carries the same text field as send.
-			block, err := tui.ReadContextMultiLineBlock(input, 0)
-			if err != nil {
-				return err
-			}
-			resolved, err := resolveActionPayload(operation, block.Text)
-			if err != nil {
-				return err
-			}
-			payload = resolved
-		} else if operation == "start" && task == "" {
-			// A start without a task reads a multi-line task block, so a task
-			// never has to be quoted into one line. The accepted task is echoed
-			// verbatim with colour, so the operator can verify exactly what will
-			// be sent before the command is admitted. The launch profile is
-			// validated first, because reading a whole task block only to reject
-			// the invocation would waste the operator's input.
-			if profile == "" || profileRevision == "" {
+		default:
+			// The launch profile is validated before the read, because reading a
+			// whole task block only to reject the invocation would waste the
+			// operator's input.
+			if operation == "start" && (profile == "" || profileRevision == "") {
 				return fmt.Errorf("start requires --profile and --profile-revision")
 			}
-			block, err := tui.ReadTaskMultiLineBlock(input, 0)
+			text, err := readTextBlock(operation, input, output, diagnostics, color, jsonMode)
 			if err != nil {
 				return err
 			}
-			if err := tui.WriteTaskEcho(taskEchoWriter(output, diagnostics, jsonMode), block.Text, color); err != nil {
-				return err
-			}
-			resolved, err := resolveActionPayload(operation, block.Text)
+			resolved, err := resolveActionPayload(operation, text)
 			if err != nil {
 				return err
 			}
@@ -1912,7 +2042,24 @@ func action(ctx context.Context, api tui.CommandAPI, output io.Writer, input io.
 		}
 	}
 	if operation == "start" && task != "" {
-		resolved, err := tui.TaskPayload(task)
+		// --task - asks for the block exactly as omitting --task does, so the
+		// flag form and the omitted form reach one reader and one bound. The
+		// value is resolved here rather than by clearing the flag earlier,
+		// because the positional-conflict check above must still see that the
+		// task was stated: "--task -" beside a positional task is two ways to
+		// state one value, and that pair stays refused.
+		text := task
+		if textFromStdin(text) {
+			if profile == "" || profileRevision == "" {
+				return fmt.Errorf("start requires --profile and --profile-revision")
+			}
+			read, err := readTextBlock(operation, input, output, diagnostics, color, jsonMode)
+			if err != nil {
+				return err
+			}
+			text = read
+		}
+		resolved, err := tui.TaskPayload(text)
 		if err != nil {
 			return err
 		}
@@ -1969,6 +2116,13 @@ func action(ctx context.Context, api tui.CommandAPI, output io.Writer, input io.
 // at the first positional, so a flag written after the command stays positional and would
 // silently become a payload or a target generation. The caller passes the command name
 // explicitly because a command with an action word keeps that word in args[0].
+//
+// The refusal names both remedies because the two cases are indistinguishable here. A
+// genuine option belongs before the command. A payload word that merely begins with a dash
+// belongs after the "--" terminator, and moving it before the command would answer a
+// version or help request instead of sending it: "btw ep res -v gen" printed a version
+// banner and exited 0 before this refusal existed. Naming only the first remedy would send
+// the operator to a spelling that produces a different wrong outcome.
 func rejectMisplacedFlags(command string, args []string) error {
 	for _, arg := range args[1:] {
 		if !strings.HasPrefix(arg, "-") || arg == "-" {
@@ -1977,7 +2131,7 @@ func rejectMisplacedFlags(command string, args []string) error {
 		if _, err := strconv.ParseFloat(arg, 64); err == nil {
 			continue
 		}
-		return fmt.Errorf("option %q must be written before the command; run help %s for valid syntax", arg, command)
+		return fmt.Errorf("option %q must be written before the command, or after -- if it is payload text; run help %s for valid syntax", arg, command)
 	}
 	return nil
 }
@@ -2050,27 +2204,98 @@ func noColorPresent() bool { _, ok := os.LookupEnv("NO_COLOR"); return ok }
 // multiLineHint reports how to finish a multi-line block, or an empty string
 // when the invocation carries its text explicitly. Only a terminal needs the
 // hint, because a piped stream already ends at the end of input.
-func multiLineHint(operation string, narg int, task string, terminal bool) string {
+//
+// The "-" sentinel reads the block, so it is treated exactly like an omitted
+// text: a hint that appeared only for the omitted form would leave the operator
+// waiting silently on the spelling this change adds.
+func multiLineHint(operation string, narg int, task, text string, terminal bool) string {
 	if !terminal {
 		return ""
 	}
 	switch operation {
 	case "send":
-		if narg == 3 {
+		if narg == 3 || textFromStdin(text) {
 			return tui.MultiLineHint
 		}
 	case "btw":
 		// A positional text supplies the context, so no block is read.
-		if narg == 3 {
+		if narg == 3 || textFromStdin(text) {
 			return tui.MultiLineContextHint
 		}
 	case "start":
 		// A positional task or --task supplies the text, so no block is read.
-		if narg == 3 && task == "" {
+		// Either slot may carry the sentinel, and both then read the block.
+		if (narg == 3 && task == "") || textFromStdin(task) || textFromStdin(text) {
 			return tui.MultiLineTaskHint
 		}
 	}
 	return ""
+}
+
+// discardedStdinHint reports that a positional text was supplied while a real
+// stdin stream is pending, so that stream is silently never read.
+//
+// The read is skipped by design: a positional text and a stdin block are two
+// ways to state one value, and the positional wins. That precedence is correct
+// but invisible, and the failure it produces is the worst kind. "printf ... |
+// send ep res <generation>" submits the generation as the message text and
+// drops the whole piped message, then prints a plausible confirmation line, so
+// the operator believes the message was delivered. The hint names the discard
+// instead of changing the precedence, because a caller that states its text
+// explicitly must keep working.
+//
+// The condition is "a stream is pending", not "stdin is not a terminal". A
+// scripted call normally runs with stdin on /dev/null, which is a character
+// device and carries nothing, so warning there would put a false diagnostic on
+// every ordinary invocation and train the operator to ignore the line that
+// matters. Only a pipe or a regular file can hold a block that is being dropped.
+//
+// The "-" sentinel is not a discard: it reads the pending stream, so reporting
+// it would tell the operator their block was ignored at the exact moment it was
+// consumed.
+func discardedStdinHint(operation string, narg int, task, text string, pendingInput bool) string {
+	if !pendingInput {
+		return ""
+	}
+	switch operation {
+	case "send", "btw":
+		// The text slot is the first positional after the resource, so a fourth
+		// argument means the text was stated and no block will be read.
+		if narg >= 4 && !textFromStdin(text) {
+			return "stdin carries a block and a positional text was supplied, so the block is ignored; omit the text to read it from stdin"
+		}
+	case "start":
+		// start states its task either positionally or through --task, and both
+		// suppress the block read. The positional form is the ambiguous one,
+		// because the operator may have meant the pipe; --task is an explicit
+		// statement, so it is not reported. Either slot carrying the sentinel
+		// reads the block, so neither is a discard.
+		if narg >= 4 && task == "" && !textFromStdin(text) {
+			return "stdin carries a block and a positional task was supplied, so the block is ignored; omit the task to read it from stdin"
+		}
+	}
+	return ""
+}
+
+// stdinCarriesPendingInput reports whether the command input is a stream that
+// could hold a block, which means a pipe or a regular file.
+//
+// A character device is excluded on purpose: a terminal is handled by the
+// terminal check, and /dev/null is what a scripted caller inherits, so treating
+// it as pending input would report a discard that cannot happen. A reader that
+// is not an *os.File is a test double or an in-memory source, so it is treated
+// as pending, because a caller that injected a reader is exercising the read.
+func stdinCarriesPendingInput(input io.Reader) bool {
+	file, ok := input.(*os.File)
+	if !ok {
+		return true
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return false
+	}
+	mode := info.Mode()
+	return mode.IsRegular() || mode&os.ModeNamedPipe != 0
 }
 
 // taskEchoWriter selects the stream that carries the verbatim task echo. Under

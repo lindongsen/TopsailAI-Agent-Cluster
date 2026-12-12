@@ -1112,15 +1112,90 @@ command.
   newly added option is covered without a second list to maintain.
 - The interactive REPL has no `-v`. It is a mode, not a command, and a version banner
   inside a session would be noise; the standalone invocation answers it.
-- The three binaries print the same shape. The Endpoint does not add its configured
-  Provider, because answering that would require starting a Provider subprocess, and a
-  version flag must not depend on a Provider being installed or healthy.
+- Every binary in the product answers the same shape: the three cluster binaries and
+  both Provider CLIs. The Endpoint does not add its configured Provider, because
+  answering that would require starting a Provider subprocess, and a version flag must
+  not depend on a Provider being installed or healthy.
 
 The version value is injected at build time rather than compiled in, so a packaged
 binary can state which release it came from while a binary that was never packaged
-cannot claim a release identity. The commit and build time are printed because they
-are the facts that distinguish two builds of the same release; a version number alone
-cannot tell a rebuilt binary from the one that was shipped.
+cannot claim a release identity.
+
+### The binary reports the base version, and the package carries the revision
+
+One build has one version string, and it is split between two artifacts that need
+different things from it.
+
+| Artifact | Carries | Example |
+|---|---|---|
+| the package | base version plus the Debian revision | `0.1.0-1`, `0.1.0-0.dev20261211200255.aef8eee` |
+| the image tag | the same string as the package | `0.1.0-1`, `0.1.0-0.dev20261211200255.aef8eee` |
+| the binary's `version` field | the base version only | `0.1.0` |
+
+The revision is packaging metadata, so a binary that carried it would claim a
+version no release ever had, and an operator comparing the binary against a tag
+would find no such tag. The dirty fact does not travel in the version at all: it is
+reported in `treeState`, which is why `version` stays a version a release actually
+had.
+
+A development build's revision is `0.dev<commit-time>.<short-commit>`, and the
+leading `0` is what carries the ordering: Debian compares the revision lexically, so
+a development build sorts below the release revision `1` and installing the release
+is an upgrade rather than a downgrade. The form avoids `~` and `+` because Debian
+accepts both and Docker rejects both as an invalid reference, so a shared string
+carrying either could not tag an image. The timestamp comes from the commit rather
+than from the build, so one commit produces one version on every machine and a
+clock that steps backwards cannot invert the order.
+
+A development build publishes only its own tag. It does not move `latest` and does
+not take a release tag, because moving `latest` would point a run command at
+uncommitted code and taking the release tag would overwrite the bytes a published
+version already names.
+
+### The version document has nine fields
+
+The contract is defined once in the `note--topsailai--binary-version-output-contract`
+note and applies to every binary in the product line, not only to this project. Nine
+camelCase fields, in this order:
+
+| Field | Meaning | When absent |
+|---|---|---|
+| `component` | the binary name, no directory and no extension | always known |
+| `version` | the release version | `0.0.0-unpackaged` |
+| `commit` | the full 40-character hash, no suffix | `unknown` |
+| `treeState` | `clean` or `dirty` | `unknown` |
+| `buildDate` | RFC3339 UTC, keeping the `Z` | `unknown` |
+| `toolchain` | the toolchain's own version, without a platform | `unknown` |
+| `compiler` | `gc` or `gccgo` | always known |
+| `os` | the target operating system | always known |
+| `arch` | the target architecture | always known |
+
+The human-readable form is six lines, with the value column aligned:
+
+```text
+agent-cluster-cli 0.1.0
+  commit:    c8d14e294fc6ebf640338dfc42798c3956fb031b
+  treeState: clean
+  buildDate: 2026-12-11T04:46:00Z
+  toolchain: go1.25.14 linux/amd64
+  compiler:  gc
+```
+
+The first line is `{component} {version}` because the most common machine use is
+`head -1` and `awk 'NR==1{print $2}'`. The platform is merged into the human
+`toolchain` line only; the JSON keeps `os` and `arch` separate so one fact is never
+stated twice.
+
+`treeState` is a field rather than a `-dirty` suffix on `commit`, because a dirty tree
+means the binary contains code that is not in HEAD. Keeping `commit` a pure hash is
+what lets `git cat-file -t` accept it, and it matches the convention kubectl and helm
+already use. The value is decided at build time and never at run time, because a
+binary cannot observe the tree state of the machine it runs on.
+
+`toolchain` is not named `go`, because the product line also ships components written
+in other languages and the key must not pin itself to one of them.
+
+The JSON form is one line, selected by `--json`, and carries the same nine fields.
 
 ### Exception: interactive `send` and `btw` accept no options
 

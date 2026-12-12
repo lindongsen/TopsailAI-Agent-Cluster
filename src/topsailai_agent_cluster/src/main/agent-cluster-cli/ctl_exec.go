@@ -229,9 +229,16 @@ func submitAction(ctx context.Context, api tui.CommandAPI, output io.Writer, req
 func submitActionWithProgress(ctx context.Context, api tui.CommandAPI, output, diagnostics io.Writer, request tui.ActionRequest, jsonMode bool) error {
 	if request.ResourceID != "" && request.ProviderTarget == "" {
 		identity := tui.SessionReadIdentity(ctx, api, request.EndpointID, request.ResourceID)
-		request.ProviderTarget = identity.ProviderTarget
-		if request.ProviderSessionID == "" {
-			request.ProviderSessionID = identity.ProviderSessionID
+		// Only a token that already was the cluster resource ID contributes here.
+		// SessionReadIdentity also resolves a provider session ID, but a mutating
+		// command's accepted identifier forms are its own documented contract, and
+		// widening them is a separate decision. Guarding on the resolved ID keeps
+		// this path's behaviour unchanged while still sharing the one lookup.
+		if identity.ResourceID == request.ResourceID {
+			request.ProviderTarget = identity.ProviderTarget
+			if request.ProviderSessionID == "" {
+				request.ProviderSessionID = identity.ProviderSessionID
+			}
 		}
 	}
 	runner := legacyRunner(api)

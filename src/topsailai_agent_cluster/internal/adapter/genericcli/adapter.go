@@ -59,6 +59,11 @@ type Config struct {
 	// the right bound. A zero value falls back to the protocol default so an
 	// Endpoint that configures nothing still has a working bound.
 	MaxDetailBytes int
+	// TaskMaxBytes bounds one initial task on agent.start. It is Endpoint
+	// configuration rather than a package constant because how large a task a
+	// deployment accepts is an operator decision. A zero value falls back to the
+	// protocol default so an Endpoint that configures nothing still has a bound.
+	TaskMaxBytes int
 	// CommandRunner executes one allowlisted argv array on the Endpoint itself.
 	// It is a field rather than a package-level call so a test can observe the
 	// exact argv, directory and executable without running a real program.
@@ -157,6 +162,7 @@ func newWithRunner(ctx context.Context, config Config, runner cliRunner) (*Adapt
 		// is the constructor every path shares, including the test seam.
 		config.MaxDetailBytes = protocol.DefaultMaxDetailBytes
 	}
+	config.TaskMaxBytes = resolveTaskMaxBytes(config.TaskMaxBytes)
 	bootstrap, err := newScheduler(config.AdapterLimits, config.ReadLimit)
 	if err != nil {
 		return nil, fmt.Errorf("bootstrap scheduler: %w", err)
@@ -183,6 +189,26 @@ func newWithRunner(ctx context.Context, config Config, runner cliRunner) (*Adapt
 	candidate.scheduler = bounded
 	candidate.capability = intersectCapabilities(config.Capabilities, descriptor)
 	return candidate, nil
+}
+
+// resolveTaskMaxBytes turns one configured task bound into the value this Adapter
+// enforces.
+//
+// It is a named function rather than an inline block because the constructor is
+// the only production caller but not the only thing that must agree with it: a
+// test that re-implemented this rule would certify its own copy instead of the
+// behaviour the Endpoint runs. A zero bound means the operator configured
+// nothing, so the protocol default applies; a bound above the contract ceiling is
+// clamped, because the configuration layer already refuses one and a second path
+// must not widen the contract silently.
+func resolveTaskMaxBytes(configured int) int {
+	if configured < 1 {
+		return protocol.DefaultMaxInitialTaskBytes
+	}
+	if configured > protocol.MaxInitialTaskCeilingBytes {
+		return protocol.MaxInitialTaskCeilingBytes
+	}
+	return configured
 }
 
 // Describe returns the effective Cluster capability surface.
@@ -508,9 +534,17 @@ func (a *Adapter) StreamEvents(ctx context.Context, request protocol.EventsStrea
 // A positive MaxEvents and Follow together are refused here rather than resolved,
 // because one option says "stop after N" and the other says "never stop", and a
 // caller who passed both expected neither.
+//
+// The refusal is a StreamError carrying the Provider's own code for this condition
+// rather than a plain error. The Endpoint classifies a stream failure by matching
+// sentinel errors and Provider codes, so a plain error falls through to its
+// provider_error default and tells the operator the Provider failed when the
+// request was the thing that was wrong. The Provider returns invalid_request for
+// exactly this pair, so the adapter reports the same code one layer earlier and the
+// Endpoint's existing invalid_request branch becomes reachable from a local refusal.
 func eventsStreamPayload(request protocol.EventsStreamRequest) (json.RawMessage, error) {
 	if request.Follow && request.MaxEvents > 0 {
-		return nil, errors.New("max_events and follow are mutually exclusive")
+		return nil, &adapter.StreamError{Code: "invalid_request", Message: "max_events and follow are mutually exclusive"}
 	}
 	return json.Marshal(struct {
 		MaxEvents         int      `json:"max_events"`
@@ -946,7 +980,7 @@ func (a *Adapter) budgetFor(function string) time.Duration {
 func (a *Adapter) executionPayload(ctx context.Context, intent protocol.ImmutableIntent) (json.RawMessage, error) {
 	switch intent.Operation {
 	case protocol.OperationAgentStart:
-		return agentStartExecutionPayload(intent)
+		return agentStartExecutionPayload(intent, a.config.TaskMaxBytes)
 	case protocol.OperationProjectAdd:
 		// The folder is confined to the Endpoint-local project root before the
 		// Provider is started, and the payload is re-encoded with the resolved
@@ -995,7 +1029,7 @@ func (a *Adapter) modelProfileProviderKey(ctx context.Context, modelProfileID st
 	return mapping.ProviderResourceKey, nil
 }
 
-func agentStartExecutionPayload(intent protocol.ImmutableIntent) (json.RawMessage, error) {
+func agentStartExecutionPayload(intent protocol.ImmutableIntent, taskMaxBytes int) (json.RawMessage, error) {
 	if !utf8.Valid(intent.Payload) {
 		return nil, errors.New("Cluster agent.start payload must be valid UTF-8")
 	}
@@ -1026,7 +1060,7 @@ func agentStartExecutionPayload(intent protocol.ImmutableIntent) (json.RawMessag
 			return nil, errors.New("Cluster agent.start task must not be empty")
 		}
 	}
-	return providercli.MarshalAgentStartPayload(providercli.AgentStartPayload{Folder: intent.Folder, Task: task})
+	return providercli.MarshalAgentStartPayloadWithLimit(providercli.AgentStartPayload{Folder: intent.Folder, Task: task}, taskMaxBytes)
 }
 
 func (a *Adapter) executionTarget(ctx context.Context, intent protocol.ImmutableIntent) (*providercli.Target, error) {

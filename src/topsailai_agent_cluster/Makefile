@@ -32,19 +32,67 @@ DEB_DIR ?= .tmp/deb
 DEB_BUILD_DIR ?= .tmp/deb/build
 LAUNCHER := scripts/start-local-cluster.sh
 DEB_BUILDER := scripts/make-deb.sh
-# Container image for the server. The tag defaults to the commit the image was
-# built from, so an image always identifies its source; `latest` is added as a
-# convenience alias for the same build.
+# Container image for the server. The release tag comes from the VERSION file, so
+# the image and the Debian package state the same product version instead of each
+# inventing one. A tree without a VERSION file falls back to the commit hash, which
+# keeps a scratch build identifiable without pretending it is a release.
+#
+# Every build also carries a `sha-<commit>` tag, because a version alone cannot say
+# which source produced the image: two builds of 0.1.0 from different commits are
+# indistinguishable by version, and the commit tag is what separates them. `latest`
+# is a moving alias for the newest release and is never a deployment reference.
 #
 # The build uses the host network because this host's containers have no outbound
 # route: the default bridge resolves nothing and even a direct IP connection
 # times out, so `go mod download` cannot reach a module proxy. The host network
 # borrows the host's resolver and route, which is the only path that works here.
 IMAGE_REPO := agent-cluster-server
-IMAGE_TAG := $(shell git rev-parse --short HEAD)
+RELEASE_VERSION := $(shell cat VERSION 2>/dev/null)
+COMMIT_SHORT := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+# The image tag is the package version, not the bare VERSION file, so the image
+# and the package carry one string. A release therefore tags `0.1.0-1` and a
+# development build tags `0.1.0-0.dev<commit-time>.<sha>`.
+#
+# It is resolved through the same script the packages use, because a second
+# derivation would let the image and the package disagree about which build they
+# are, and the disagreement would be invisible until an operator compared the two
+# artifacts. The origin check keeps it a simple variable, so the script runs once
+# per make invocation instead of once per reference, and an override from the
+# environment or the command line still wins.
+ifeq ($(origin IMAGE_TAG),undefined)
+IMAGE_TAG := $(shell bash $(DEB_BUILDER) --print-version 2>/dev/null || echo unknown)
+endif
+# The revision is the part after the first hyphen, which is what distinguishes a
+# release from a development build. It is read from the resolved tag rather than
+# probed again, so an overridden IMAGE_TAG cannot disagree with the branch.
+#
+# The builder now yields a development revision unless a release revision was
+# requested explicitly, so this branch is a release only when someone asked for
+# one. A clean tree no longer reaches it, because cleanliness is not approval.
+IMAGE_REVISION := $(word 2,$(subst -, ,$(IMAGE_TAG)))
+IMAGE_IS_RELEASE := $(if $(filter 1,$(IMAGE_REVISION)),1,)
+# The base version, which is what a binary reports about itself. It is the tag
+# with the revision removed, so the image tag and the binary's own `version`
+# field come from one resolved string and cannot disagree. The revision is
+# packaging metadata: injecting it would make the binary claim a version no
+# release ever had.
+IMAGE_VERSION := $(firstword $(subst -, ,$(IMAGE_TAG)))
 IMAGE_DOCKERFILE := docker/Dockerfile
 IMAGE_NETWORK := host
 IMAGE_NAME := $(IMAGE_REPO):$(IMAGE_TAG)
+# A release publishes its own tag, the commit tag and `latest`. A development
+# build publishes only its own tag: moving `latest` would point a run command at
+# uncommitted code, and taking the release tag would overwrite the bytes a
+# published version already names. The commit is not lost, because the
+# development tag carries the short commit itself.
+#
+# This sits below IMAGE_NAME because `:=` expands immediately, so a block placed
+# above it would capture an empty name and tag nothing.
+ifeq ($(IMAGE_IS_RELEASE),1)
+IMAGE_TAGS := -t $(IMAGE_NAME) -t $(IMAGE_REPO):sha-$(COMMIT_SHORT) -t $(IMAGE_REPO):latest
+else
+IMAGE_TAGS := -t $(IMAGE_NAME)
+endif
 
 # Runtime wiring for `make image-run`. The container publishes both ports on the
 # host so endpoints reach it through a bridge gateway address instead of the
@@ -103,8 +151,25 @@ CLI_TEST_PKGS := ./internal/client ./internal/tui ./src/main/agent-cluster-cli
 # development certificates, which is enough to exercise the packaging path
 # locally. DEB_SITE has no default because a config package name must name its
 # site; the builder refuses a config build without it.
+# The product version comes from the VERSION file and nowhere else, so this is
+# not a site value. It exists only so a user-supplied value can be recognised and
+# refused with a message that names the real source, rather than being silently
+# ignored by a variable nothing reads.
 DEB_VERSION :=
-DEB_REVISION := 1
+# Set only by `deb`, which derives the version once and pins it for every package
+# in one run, so the packages cannot disagree about which version they are.
+DEB_VERSION_PINNED :=
+# The revision is deliberately empty: the builder then derives a development
+# revision from the commit, so `make deb` produces a development build by default.
+# A release revision is never inferred from a clean tree, because cleanliness says
+# the work is committed, not that a human approved shipping it. `make release`
+# is the only target that supplies a release revision, and it refuses unless the
+# mechanical release conditions hold.
+DEB_REVISION :=
+# Set only by `release`, which is the one target allowed to supply a release
+# revision. It is a marker rather than a value, so `make deb DEB_REVISION=1`
+# cannot produce a release package beside a development image.
+DEB_RELEASE_REQUESTED :=
 DEB_ARCH :=
 DEB_CONFIG :=
 DEB_CERT :=
@@ -129,7 +194,7 @@ deb_arg = $(if $(strip $(2)),$(1) $(2))
 # Argument groups shared by the package targets. Keeping them in variables makes
 # each recipe a single line, so the echoed command never shows dangling
 # continuations for arguments that were not supplied.
-DEB_COMMON_ARGS = $(call deb_arg,--version,$(DEB_VERSION)) \
+DEB_COMMON_ARGS = $(call deb_arg,--version,$(DEB_VERSION_PINNED)) \
                   $(call deb_arg,--revision,$(DEB_REVISION)) \
                   $(call deb_arg,--arch,$(DEB_ARCH))
 DEB_SITE_ARGS = $(call deb_arg,--site,$(DEB_SITE)) \
@@ -149,8 +214,8 @@ DEB_SITE_ARGS = $(call deb_arg,--site,$(DEB_SITE)) \
         test-live-smoke-modes \
         test-clean \
         bdd integration \
-        deb deb-node deb-server deb-endpoint deb-config-server deb-config-endpoint deb-provider \
-        deb-inspect deb-clean \
+        deb deb-version-guard deb-node deb-server deb-endpoint deb-config-server deb-config-endpoint deb-provider \
+        deb-inspect deb-clean release-check release \
         image image-build image-run image-stop image-inspect image-clean \
         server-start server-stop server-restart server-status \
         endpoint-start endpoint-stop endpoint-restart endpoint-status \
@@ -204,8 +269,13 @@ help:
 	@echo "                    (DEB_PROVIDER_TYPE, default $(DEB_PROVIDER_TYPE))"
 	@echo "  deb-inspect       list the packages and their control fields"
 	@echo "  deb-clean         remove the package output and staging trees"
+	@echo "  release-check     verify the mechanical release conditions and refuse"
+	@echo "                    when any fails; the tag must not exist yet"
+	@echo "  release           build, verify, tag and push one authorised release"
+	@echo "                    (REVISION, default $(REVISION)); running it is the"
+	@echo "                    human approval, so it does the whole chain"
 	@echo ""
-	@echo "  Site values: DEB_VERSION DEB_REVISION DEB_ARCH DEB_CONFIG DEB_CERT"
+	@echo "  Site values: DEB_ARCH DEB_CONFIG DEB_CERT"
 	@echo "               DEB_KEY DEB_CA DEB_ADAPTERS"
 	@echo "  Config package: DEB_SITE is required and suffixes the package name,"
 	@echo "                  so two sites produce distinguishable artifacts"
@@ -249,12 +319,28 @@ help:
 #
 # The commit is resolved once per make invocation rather than per binary, so the
 # three binaries of one build cannot disagree about their source revision.
-VERSION ?= 0.0.0-unpackaged
+#
+# TREE_STATE is decided here, at build time, and never by the running process: a
+# binary cannot observe the tree state of the machine it happens to run on, and a
+# runtime probe would answer a different question than the one the field exists for.
+# It is a separate field rather than a suffix on the commit, because a dirty tree
+# means the binary contains code that is not in HEAD and reporting the bare hash
+# would point an investigation at source that does not match the running bytes.
+#
+# The probe asks git whether it is inside a work tree rather than testing for a
+# `.git` directory, because this project is a subdirectory of the repository and
+# `.git` lives at the repository root. A `.git` test here is always false, which
+# silently labels a dirty build clean.
+VERSION ?= $(if $(RELEASE_VERSION),$(RELEASE_VERSION),0.0.0-unpackaged)
 COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+TREE_STATE ?= $(shell if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then \
+	if git diff --quiet HEAD 2>/dev/null; then echo clean; else echo dirty; fi; \
+	else echo unknown; fi)
 VERSION_LDFLAGS := -X topsailai_agent_cluster/internal/version.Version=$(VERSION) \
 	-X topsailai_agent_cluster/internal/version.Commit=$(COMMIT) \
-	-X topsailai_agent_cluster/internal/version.BuildTime=$(BUILD_TIME)
+	-X topsailai_agent_cluster/internal/version.TreeState=$(TREE_STATE) \
+	-X topsailai_agent_cluster/internal/version.BuildDate=$(BUILD_TIME)
 
 build:
 	@mkdir -p $(BIN_DIR)
@@ -518,17 +604,28 @@ fmt-check:
 	fi; \
 	echo "gofmt: all tracked Go files are clean"
 
-# Builds one package. The builder derives the version from git when DEB_VERSION is
-# empty, so a package always identifies the commit it was built from.
-deb-node:
+# Refuses a user-supplied product version before any package is built. The
+# version comes from the VERSION file, so a value passed on the command line has
+# no legitimate use: it would either be ignored by a variable nothing reads, or
+# it would produce a package whose version disagrees with the committed file.
+# Refusing names the real source instead of failing silently.
+#
+# Every package target depends on this, because each one is a public entry point
+# and a guard on `deb` alone would leave the six single-package targets open.
+deb-version-guard:
+	@[ -z "$(DEB_VERSION)" ] || { echo "DEB_VERSION is not a site value; the product version comes from the VERSION file, so change that file and commit it" >&2; exit 1; }
+
+# Builds one package. The builder derives the version from the VERSION file and
+# the commit, so a package always identifies the commit it was built from.
+deb-node: deb-version-guard
 	@mkdir -p $(DEB_DIR)
 	@bash $(DEB_BUILDER) --role node --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS)
 
-deb-server:
+deb-server: deb-version-guard
 	@mkdir -p $(DEB_DIR)
 	@bash $(DEB_BUILDER) --role server --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS)
 
-deb-endpoint:
+deb-endpoint: deb-version-guard
 	@mkdir -p $(DEB_DIR)
 	@bash $(DEB_BUILDER) --role endpoint --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS)
 
@@ -536,11 +633,11 @@ deb-endpoint:
 # TLS identity, so it is built per site and is not interchangeable between
 # machines. The binary packages stay generic, which is what keeps a private key out
 # of an artifact that is copied to every node.
-deb-config-server:
+deb-config-server: deb-version-guard
 	@mkdir -p $(DEB_DIR)
 	@bash $(DEB_BUILDER) --role config --config-role server --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS) $(DEB_SITE_ARGS)
 
-deb-config-endpoint:
+deb-config-endpoint: deb-version-guard
 	@mkdir -p $(DEB_DIR)
 	@bash $(DEB_BUILDER) --role config --config-role endpoint --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS) $(DEB_SITE_ARGS) \
 		$(call deb_arg,--adapters,$(DEB_ADAPTERS))
@@ -551,9 +648,108 @@ deb-config-endpoint:
 # installs to one fixed path per Provider type, so a site configuration never has
 # to name a version and installing a new package replaces the executable an
 # Adapter runs. A rollback is a reinstall of the previous package.
-deb-provider:
+deb-provider: deb-version-guard
 	@mkdir -p $(DEB_DIR)
 	@bash $(DEB_BUILDER) --role provider --provider-type $(DEB_PROVIDER_TYPE) --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS)
+
+# Verifies the mechanical half of the release conditions, and refuses when any of
+# them fails. It is a pre-tag gate: the tag must NOT exist yet, because the release
+# sequence tags the commit only after the artifacts are built and verified. An
+# earlier version of this target required HEAD to be already tagged, which meant it
+# could only pass after the tag existed, so it could never stop a bad release.
+#
+# What it cannot check is the other half: that a human approved this release. A
+# REVISION variable would prove only that someone typed it, not who, so approval
+# is the act of running `make release` itself and is never presented as machine
+# guaranteed. This target therefore proves the tree is releasable, not that the
+# release is authorised.
+#
+# The version is printed before anything is built, so a wrong value is visible
+# while it is still cheap to correct.
+#
+# REVISION is validated here rather than at the point of use, because a
+# non-numeric revision would otherwise reach dpkg and fail after the package had
+# already been built, leaving a half-finished release.
+release-check:
+	@version=$$(tr -d '[:space:]' < VERSION 2>/dev/null); \
+	if [ -z "$$version" ]; then \
+		echo "ERROR: VERSION is missing or empty" >&2; exit 1; \
+	fi; \
+	case "$$version" in \
+		0.[0-9]*.[0-9]*) ;; \
+		*) echo "ERROR: VERSION holds '$$version'; the scheme is 0.x.y and the major stays 0 until 1.0.0 is authorised" >&2; exit 1 ;; \
+	esac; \
+	case "$(REVISION)" in \
+		''|*[!0-9]*) echo "ERROR: REVISION '$(REVISION)' is not a positive integer" >&2; exit 1 ;; \
+		0) echo "ERROR: REVISION must be 1 or greater; 0 is not a packaging revision" >&2; exit 1 ;; \
+	esac; \
+	if ! git diff --quiet HEAD -- VERSION 2>/dev/null; then \
+		echo "ERROR: VERSION is modified but not committed; a tag would point at a commit that does not contain $$version" >&2; exit 1; \
+	fi; \
+	if [ -n "$$(git status --porcelain 2>/dev/null)" ]; then \
+		echo "ERROR: the working tree is dirty; a release is built from a committed tree" >&2; exit 1; \
+	fi; \
+	committed=$$(git show HEAD:./VERSION 2>/dev/null | tr -d '[:space:]'); \
+	if [ "$$committed" != "$$version" ]; then \
+		echo "ERROR: HEAD contains VERSION '$$committed' but the file says $$version" >&2; exit 1; \
+	fi; \
+	if git rev-parse -q --verify "refs/tags/v$$version" >/dev/null 2>&1; then \
+		echo "ERROR: tag v$$version already exists; a release is never retagged, so a repackaging of this version needs REVISION=2 and a new upstream version needs a new VERSION" >&2; exit 1; \
+	fi; \
+	echo "release conditions hold for $$version-$(REVISION); the tag v$$version does not exist yet"
+
+# Builds, tags and pushes one authorised release, and does the whole chain in one
+# command. Running this target is the human approval: the script cannot verify who
+# ran it, so it makes that one act sufficient instead of demanding a second
+# confirmation. A release that needs the operator to remember a follow-up command
+# is a release that will be half-done, so the tag is created here rather than
+# printed as a next step.
+#
+# The revision is a Debian packaging revision, not a build number: 0.x.y-1 is the
+# first packaging of upstream 0.x.y, and -2 means the same upstream version was
+# repackaged because the packaging itself was wrong. It resets to 1 whenever the
+# upstream version changes, and it is recorded in the package version only, never
+# in VERSION and never in the tag name.
+#
+# The output directory is cleared here rather than relying on `make clean`,
+# because a stale package from an earlier version survives a clean and a
+# "newest artifact in the directory" lookup can then read the old value.
+#
+# Both artifacts are verified to carry the same string before the tag is created,
+# because a tag names a release and a release whose package and image disagree
+# about its version cannot be rolled back to a single pair of artifacts.
+REVISION ?= 1
+release:
+	@$(MAKE) --no-print-directory release-check
+	@version=$$(tr -d '[:space:]' < VERSION); \
+	release_version="$$version-$(REVISION)"; \
+	echo "releasing $$release_version"; \
+	$(MAKE) --no-print-directory deb-clean || exit 1; \
+	$(MAKE) --no-print-directory deb DEB_REVISION=$(REVISION) DEB_RELEASE_REQUESTED=1 DEB_SITE=$(DEB_SITE) || exit 1; \
+	$(MAKE) --no-print-directory image-build IMAGE_TAG=$$release_version IMAGE_IS_RELEASE=1 || exit 1; \
+	package=$$(ls $(DEB_DIR)/agent-cluster-server_$$release_version*_amd64.deb 2>/dev/null | head -1); \
+	if [ -z "$$package" ]; then \
+		echo "ERROR: no server package named $$release_version was produced" >&2; exit 1; \
+	fi; \
+	package_version=$$(dpkg-deb -f "$$package" Version); \
+	if [ "$$package_version" != "$$release_version" ]; then \
+		echo "ERROR: package $$package reports Version $$package_version, expected $$release_version" >&2; exit 1; \
+	fi; \
+	image_version=$$(docker image inspect $(IMAGE_REPO):$$release_version --format '{{index .Config.Labels "org.opencontainers.image.version"}}' 2>/dev/null); \
+	if [ -z "$$image_version" ]; then \
+		echo "ERROR: image $(IMAGE_REPO):$$release_version carries no version label" >&2; exit 1; \
+	fi; \
+	if [ "$$image_version" != "$$release_version" ]; then \
+		echo "ERROR: image label reports $$image_version, expected $$release_version" >&2; exit 1; \
+	fi; \
+	echo "package and image both carry $$release_version"; \
+	git tag -a "v$$version" -m "release $$version" || exit 1; \
+	git push origin "v$$version" || exit 1; \
+	remote=$$(git ls-remote --tags origin "refs/tags/v$$version" 2>/dev/null | head -1); \
+	if [ -z "$$remote" ]; then \
+		echo "ERROR: tag v$$version was created locally but is not on the remote" >&2; exit 1; \
+	fi; \
+	echo "tag v$$version pushed and verified on the remote"
 
 # Builds every package. Packages left by an earlier version are removed first: a
 # directory holding two versions of the same package is what `dpkg -i *.deb`
@@ -577,11 +773,13 @@ deb:
 	@[ -n "$(DEB_DIR)" ] || { echo "DEB_DIR is empty; refusing to build" >&2; exit 1; }
 	@[ -n "$(DEB_BUILD_DIR)" ] || { echo "DEB_BUILD_DIR is empty; refusing to build" >&2; exit 1; }
 	@[ -n "$(DEB_SITE)" ] || { echo "DEB_SITE is empty; a config package name carries its site, so pass DEB_SITE=<site>" >&2; exit 1; }
+	@[ -z "$(DEB_VERSION)" ] || { echo "DEB_VERSION is not a site value; the product version comes from the VERSION file, so change that file and commit it" >&2; exit 1; }
+	@[ -z "$(DEB_REVISION)" ] || [ "$(DEB_RELEASE_REQUESTED)" = "1" ] || { echo "DEB_REVISION decides a release, so it is not a site value; run 'make release REVISION=$(DEB_REVISION)' instead" >&2; exit 1; }
 	@rm -f $(DEB_DIR)/agent-cluster-*.deb
-	@version=$$(bash $(DEB_BUILDER) --print-version $(call deb_arg,--version,$(DEB_VERSION))) || exit 1; \
+	@version=$$(bash $(DEB_BUILDER) --print-version) || exit 1; \
 	echo "building version $$version"; \
 	$(MAKE) --no-print-directory deb-node deb-server deb-endpoint \
-		deb-config-server deb-config-endpoint DEB_VERSION="$$version"
+		deb-config-server deb-config-endpoint DEB_VERSION_PINNED="$$version"
 	@echo ""
 	@echo "packages in $(DEB_DIR):"
 	@ls -1 $(DEB_DIR)/*.deb
@@ -622,16 +820,20 @@ deb-clean:
 
 # Builds the server image. The context is the project directory and .dockerignore
 # keeps the 183 MB .tmp tree, the databases and the TLS private keys out of it.
-# Both the commit tag and `latest` point at the same build so a run command can
-# use either name without silently picking a different image.
+#
+# The tag set is decided by IMAGE_TAGS, so a release publishes its own tag, the
+# commit tag and `latest`, while a development build publishes only its own tag.
+# The build arg carries the same string the tag names, so the image's own
+# `version` field and its tag cannot disagree about which build it is.
 image: image-build
 
 image-build:
 	docker build --network $(IMAGE_NETWORK) -f $(IMAGE_DOCKERFILE) \
-		--build-arg VERSION=$(VERSION) \
+		--build-arg VERSION=$(IMAGE_VERSION) \
 		--build-arg COMMIT=$(COMMIT) \
+		--build-arg TREE_STATE=$(TREE_STATE) \
 		--build-arg BUILD_TIME=$(BUILD_TIME) \
-		-t $(IMAGE_NAME) -t $(IMAGE_REPO):latest .
+		$(IMAGE_TAGS) .
 
 # Runs the image with the ports published on the host. Publishing is what makes
 # the container address-independent: endpoints dial a bridge gateway address, so

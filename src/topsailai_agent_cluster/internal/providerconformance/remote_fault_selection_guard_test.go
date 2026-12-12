@@ -91,10 +91,20 @@ func TestMockDecodesTheRequestStrictly(t *testing.T) {
 // environment are controlled by whoever launches the process; the request is
 // controlled by the remote caller, so a fault read from the request would be a
 // remote fault selector.
+//
+// The assertion names the flag registration rather than the receiver variable,
+// because the declaration moved into registerOptions when the value-option set
+// had to be derived from the same declaration. Pinning the receiver's name would
+// assert a spelling, not the property under test. The second assertion proves the
+// declaration reaches the set that is actually parsed, because a flag registered
+// on an unparsed set is a knob nobody can turn.
 func TestMockFaultSelectionIsLocalOnly(t *testing.T) {
 	source := repoText(t, "providers", "mock", "src", "main.go")
-	if !strings.Contains(source, `flag.StringVar(&options.fault, "fault"`) {
+	if !strings.Contains(source, `StringVar(&options.fault, "fault"`) {
 		t.Fatalf("providers/mock/src/main.go does not read the fault from argv, so the harness cannot inject one")
+	}
+	if !strings.Contains(source, "registerOptions(flag.CommandLine") {
+		t.Fatalf("providers/mock/src/main.go does not register the fault flag on the parsed set, so the knob cannot be turned")
 	}
 	if !strings.Contains(source, "os.Getenv(faultEnvironment)") {
 		t.Fatalf("providers/mock/src/main.go does not read the fault from the environment, so the documented channel is gone")

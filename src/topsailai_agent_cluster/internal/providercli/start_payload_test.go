@@ -26,7 +26,7 @@ func TestAgentStartPayloadStrictContract(t *testing.T) {
 		{name: "cluster model id", doc: `{"folder":"/work","model_profile_id":"cluster-model"}`, wantErr: "unknown field"},
 		{name: "cluster resource id", doc: `{"folder":"/work","resource_id":"cluster-resource"}`, wantErr: "unknown field"},
 		{name: "cluster launch profile id", doc: `{"folder":"/work","launch_profile_id":"cluster-profile"}`, wantErr: "unknown field"},
-		{name: "oversized task", doc: `{"folder":"/work","task":"` + strings.Repeat("a", protocol.MaxInitialTaskBytes+1) + `"}`, wantErr: "at most"},
+		{name: "oversized task", doc: `{"folder":"/work","task":"` + strings.Repeat("a", protocol.MaxInitialTaskCeilingBytes+1) + `"}`, wantErr: "at most"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

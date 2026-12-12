@@ -76,14 +76,14 @@ func TestAdapterFactoryTakesNoProviderTypeParameter(t *testing.T) {
 	}
 	fn := findFunc(t, file, "registerAdapter")
 	params := fn.Type.Params.List
-	// Six parameter groups: the registry, the store, the configured detail bound,
-	// the configured follow budget, the configured command directory and the
-	// configured project root. The count
+	// Seven parameter groups: the registry, the store, the configured detail bound,
+	// the configured task bound, the configured follow budget, the configured
+	// command directory and the configured project root. The count
 	// is pinned so a new parameter is a deliberate, reviewable change rather than
 	// something that appears silently; the string check below is what actually
 	// protects the seam this guard exists for.
-	if len(params) != 6 {
-		t.Fatalf("registerAdapter takes %d parameter groups, want 6 (registry, store, detail bound, follow budget, command directory and project root): %s",
+	if len(params) != 7 {
+		t.Fatalf("registerAdapter takes %d parameter groups, want 7 (registry, store, detail bound, task bound, follow budget, command directory and project root): %s",
 			len(params), nodeText(fset, source, fn.Type))
 	}
 	// allowedStringParams names the string parameters that are not a provider-type
@@ -299,8 +299,8 @@ func TestMainRegistersTheAdapterWithoutAProviderType(t *testing.T) {
 			return true
 		}
 		calls++
-		if len(call.Args) != 6 {
-			t.Fatalf("registerAdapter is called with %d arguments, want 6 (registry, store, detail bound, follow budget, command directory and project root): %s",
+		if len(call.Args) != 7 {
+			t.Fatalf("registerAdapter is called with %d arguments, want 7 (registry, store, detail bound, task bound, follow budget, command directory and project root): %s",
 				len(call.Args), nodeText(fset, source, call))
 		}
 		return true

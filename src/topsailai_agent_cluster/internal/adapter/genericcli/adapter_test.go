@@ -1202,3 +1202,76 @@ func TestAdapterRejectsInvalidModelSetMappingBeforeProviderInvocation(t *testing
 		})
 	}
 }
+
+// TestEventsStreamPayloadFollowCarriesNoCount verifies the payload the Server now
+// produces for a follow stream is the one the Provider accepts.
+//
+// The Server used to inject the bounded default into a follow request, so the
+// payload carried max_events=100 beside follow=true. This function refused that
+// pair, which is correct, and the Endpoint could only report the refusal as a
+// generic provider_error. The two halves were each right and the seam was wrong,
+// so the accepted shape needs its own assertion: a follow payload must carry no
+// count at all.
+func TestEventsStreamPayloadFollowCarriesNoCount(t *testing.T) {
+	payload, err := eventsStreamPayload(protocol.EventsStreamRequest{Follow: true, MaxBytes: 1024})
+	if err != nil {
+		t.Fatalf("a follow request with no count was refused: %v", err)
+	}
+	var decoded struct {
+		MaxEvents int  `json:"max_events"`
+		Follow    bool `json:"follow"`
+	}
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		t.Fatalf("decode payload: %v", err)
+	}
+	if !decoded.Follow {
+		t.Fatal("follow was not encoded, so this test would not exercise the defect")
+	}
+	if decoded.MaxEvents != 0 {
+		t.Fatalf("max_events %d on a follow payload, want 0 because a follow has no count", decoded.MaxEvents)
+	}
+}
+
+// TestEventsStreamPayloadRefusesACountBesideFollow verifies the guard still
+// refuses a contradictory request, and that it refuses it as a classified error.
+//
+// The Server stopped inventing a count; it did not start hiding one the caller
+// really sent. A caller who passes both options expected neither, so the refusal
+// must survive the Server-side fix.
+//
+// The refusal must also carry a Provider code rather than being a plain error. The
+// Endpoint classifies a stream failure by matching sentinel errors and Provider
+// codes, so a plain error falls through to its provider_error default. That is how
+// a request the adapter refused locally reached the operator as a Provider fault,
+// which sent the investigation to a Provider that was never started.
+func TestEventsStreamPayloadRefusesACountBesideFollow(t *testing.T) {
+	_, err := eventsStreamPayload(protocol.EventsStreamRequest{Follow: true, MaxEvents: 7})
+	if err == nil {
+		t.Fatal("a positive count beside follow was accepted, want a refusal")
+	}
+	var streamErr *adapter.StreamError
+	if !errors.As(err, &streamErr) {
+		t.Fatalf("refusal %v is not a StreamError, so the Endpoint can only report it as provider_error", err)
+	}
+	if streamErr.Code != "invalid_request" {
+		t.Fatalf("code %q, want invalid_request because the request was wrong, not the Provider", streamErr.Code)
+	}
+}
+
+// TestEventsStreamPayloadKeepsABoundedCount verifies a bounded request still
+// carries its count, so the fix cannot be satisfied by dropping the field.
+func TestEventsStreamPayloadKeepsABoundedCount(t *testing.T) {
+	payload, err := eventsStreamPayload(protocol.EventsStreamRequest{MaxEvents: 7, MaxBytes: 1024})
+	if err != nil {
+		t.Fatalf("a bounded request was refused: %v", err)
+	}
+	var decoded struct {
+		MaxEvents int `json:"max_events"`
+	}
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		t.Fatalf("decode payload: %v", err)
+	}
+	if decoded.MaxEvents != 7 {
+		t.Fatalf("max_events %d, want 7", decoded.MaxEvents)
+	}
+}

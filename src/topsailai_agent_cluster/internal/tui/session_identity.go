@@ -1,6 +1,10 @@
 package tui
 
-import "context"
+import (
+	"context"
+
+	"topsailai_agent_cluster/internal/protocol"
+)
 
 // sessionIdentityLabel renders the canonical operator-facing expression of one
 // resolved session: ({provider_session_name}) ({provider_session_id}).
@@ -27,22 +31,32 @@ func sessionIdentityLabel(name, providerSessionID, resourceID string) string {
 	return sanitizeInlineText(resourceID)
 }
 
-// providerIdentityFromInventory returns the provider's own identity for one
-// session together with the canonical operator-facing label, from one inventory
-// read.
+// providerIdentityFromInventory returns the complete read identity for one
+// session from one inventory read.
 //
 // It delegates to SessionReadIdentity so the inventory lookup exists once. A
 // second copy would let the two callers disagree about which row they read, and
 // the disagreement would appear as a message naming one session while the read
 // addressed another.
-func providerIdentityFromInventory(ctx context.Context, api CommandAPI, endpointID, resourceID string) (string, string) {
-	identity := SessionReadIdentity(ctx, api, endpointID, resourceID)
-	return identity.ProviderTarget, identity.Label
+//
+// The whole identity is returned rather than only the provider target and label,
+// because a caller that accepted a provider session ID must address the row by the
+// cluster resource ID that lookup resolved. Returning the parts separately would
+// leave the caller holding the operator's token as if it were the routing identity.
+func providerIdentityFromInventory(ctx context.Context, api CommandAPI, endpointID, resourceID string) SessionReadIdentityResult {
+	return SessionReadIdentity(ctx, api, endpointID, resourceID)
 }
 
 // SessionReadIdentityResult is every fact one committed inventory row supplies
 // to session-addressed reads and commands. ProviderTarget is opaque to the CLI.
+//
+// ResourceID is the cluster resource ID of the row that was matched, which is the
+// input unchanged when the input already was one. It is carried here because a
+// caller that accepted a provider session ID must address the row by its cluster
+// identity: the Endpoint resolves a target through the durable mapping, and only an
+// opaque cluster ID can satisfy that lookup.
 type SessionReadIdentityResult struct {
+	ResourceID        string
 	ProviderSessionID string
 	ProviderPID       int64
 	ProviderTarget    string
@@ -51,8 +65,20 @@ type SessionReadIdentityResult struct {
 }
 
 // SessionReadIdentity reads one session row once and returns its complete read identity.
+//
+// The cluster resource ID is matched first and the provider session ID second, so
+// every caller accepts the identifier the operator can see without changing the
+// precedence of the opaque form. The provider session ID is the identifier `list`
+// renders, so a read that accepted only the opaque ID rejected the value the table
+// had just shown; `model` documents both forms, and that mismatch surfaced there as
+// a provider failure rather than as a rejected identifier.
+//
+// A token that matches no row, or that matches several rows, is returned unchanged
+// rather than guessed. The Endpoint owns the judgment that a target does not exist,
+// so a client-side miss must not become a client-side refusal, and silently picking
+// one of several rows would address a session the token does not name.
 func SessionReadIdentity(ctx context.Context, api CommandAPI, endpointID, resourceID string) SessionReadIdentityResult {
-	fallback := SessionReadIdentityResult{Label: sessionIdentityLabel("", "", resourceID)}
+	fallback := SessionReadIdentityResult{ResourceID: resourceID, Label: sessionIdentityLabel("", "", resourceID)}
 	if api == nil || endpointID == "" || resourceID == "" {
 		return fallback
 	}
@@ -63,6 +89,7 @@ func SessionReadIdentity(ctx context.Context, api CommandAPI, endpointID, resour
 	for _, session := range report.Sessions {
 		if session.ClusterSessionID == resourceID {
 			return SessionReadIdentityResult{
+				ResourceID:        session.ClusterSessionID,
 				ProviderSessionID: session.ProviderSessionID,
 				ProviderPID:       session.ProviderPID,
 				ProviderTarget:    session.ProviderTarget,
@@ -71,7 +98,28 @@ func SessionReadIdentity(ctx context.Context, api CommandAPI, endpointID, resour
 			}
 		}
 	}
-	return fallback
+	var matched *protocol.Session
+	for index := range report.Sessions {
+		session := &report.Sessions[index]
+		if session.ProviderSessionID == "" || session.ProviderSessionID != resourceID {
+			continue
+		}
+		if matched != nil {
+			return fallback
+		}
+		matched = session
+	}
+	if matched == nil {
+		return fallback
+	}
+	return SessionReadIdentityResult{
+		ResourceID:        matched.ClusterSessionID,
+		ProviderSessionID: matched.ProviderSessionID,
+		ProviderPID:       matched.ProviderPID,
+		ProviderTarget:    matched.ProviderTarget,
+		Generation:        matched.ProviderGeneration,
+		Label:             sessionIdentityLabel(matched.ProviderDisplayName, matched.ProviderSessionID, matched.ClusterSessionID),
+	}
 }
 
 // SessionIdentityLabelFromInventory renders the canonical expression of one
