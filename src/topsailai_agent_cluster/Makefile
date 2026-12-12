@@ -222,7 +222,7 @@ DEB_SITE_ARGS = $(call deb_arg,--site,$(DEB_SITE)) \
         test-clean \
         bdd integration \
         deb deb-version-guard deb-node deb-server deb-endpoint deb-config-server deb-config-endpoint deb-provider \
-        deb-inspect deb-clean release-check release \
+        deb-inspect deb-clean clean release-check release \
         image image-build image-run image-stop image-inspect image-clean \
         server-start server-stop server-restart server-status \
         endpoint-start endpoint-stop endpoint-restart endpoint-status \
@@ -360,6 +360,37 @@ build-testhooks:
 	go build -tags=testhooks -o $(TESTHOOKS_DIR)/agent-cluster-server $(SERVER_PKG)
 	go build -tags=testhooks -o $(TESTHOOKS_DIR)/agent-cluster-endpoint $(ENDPOINT_PKG)
 	go build -tags=testhooks -o $(TESTHOOKS_DIR)/agent-cluster-cli $(CLI_PKG)
+
+# Removes every build artifact this repository produces, and nothing else.
+#
+# This is the aggregate the repository root needs: the root Makefile forwards
+# every target verbatim and holds no build logic, so `make clean` at the root
+# reaches this target without the root having to know which sub-cleans exist.
+# `make -C src/topsailai_agent_cluster clean` reaches the same target, which a
+# root-only rule could not provide.
+#
+# The three binaries are removed by name rather than by `rm -rf $(BIN_DIR)`.
+# $(BIN_DIR) also holds .env.local, the CLI's own configuration file: the CLI
+# reads it from the directory of its executable, so it is a local setting, not a
+# build artifact, and deleting it would silently break every later CLI call.
+#
+# image-clean is deliberately not part of this aggregate. It removes
+# $(IMAGE_NAME), which defaults to a development tag, so after a release it
+# would report "no image named ..." and leave the release image in place. A
+# clean that silently misses the artifact it was asked to remove is worse than
+# one that does not claim to cover it; run `make image-clean IMAGE_TAG=<tag>`
+# explicitly when an image must go.
+#
+# Every step tolerates a missing artifact, so a second run exits 0. The two
+# sub-cleans are invoked as bare $(MAKE) lines: make executes a recipe line
+# containing $(MAKE) even under -n, so a chained command on the same line would
+# run during a dry run.
+clean:
+	@rm -f $(BIN_DIR)/agent-cluster-server $(BIN_DIR)/agent-cluster-endpoint $(BIN_DIR)/agent-cluster-cli
+	@rm -rf $(TESTHOOKS_DIR)
+	@$(MAKE) --no-print-directory test-clean
+	@$(MAKE) --no-print-directory deb-clean
+	@echo "removed $(BIN_DIR) binaries, $(TESTHOOKS_DIR), test and deb artifacts"
 
 vet:
 	go vet ./...
