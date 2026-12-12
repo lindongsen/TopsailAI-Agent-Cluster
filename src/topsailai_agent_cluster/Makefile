@@ -721,12 +721,12 @@ release-check:
 REVISION ?= 1
 release:
 	@$(MAKE) --no-print-directory release-check
+	@echo "releasing $(RELEASE_VERSION)-$(REVISION)"
+	@$(MAKE) --no-print-directory deb-clean
+	@$(MAKE) --no-print-directory deb DEB_REVISION=$(REVISION) DEB_RELEASE_REQUESTED=1 DEB_SITE=$(DEB_SITE)
+	@$(MAKE) --no-print-directory image-build IMAGE_TAG=$(RELEASE_VERSION)-$(REVISION) IMAGE_IS_RELEASE=1
 	@version=$$(tr -d '[:space:]' < VERSION); \
 	release_version="$$version-$(REVISION)"; \
-	echo "releasing $$release_version"; \
-	$(MAKE) --no-print-directory deb-clean || exit 1; \
-	$(MAKE) --no-print-directory deb DEB_REVISION=$(REVISION) DEB_RELEASE_REQUESTED=1 DEB_SITE=$(DEB_SITE) || exit 1; \
-	$(MAKE) --no-print-directory image-build IMAGE_TAG=$$release_version IMAGE_IS_RELEASE=1 || exit 1; \
 	package=$$(ls $(DEB_DIR)/agent-cluster-server_$$release_version*_amd64.deb 2>/dev/null | head -1); \
 	if [ -z "$$package" ]; then \
 		echo "ERROR: no server package named $$release_version was produced" >&2; exit 1; \
@@ -776,10 +776,10 @@ deb:
 	@[ -z "$(DEB_VERSION)" ] || { echo "DEB_VERSION is not a site value; the product version comes from the VERSION file, so change that file and commit it" >&2; exit 1; }
 	@[ -z "$(DEB_REVISION)" ] || [ "$(DEB_RELEASE_REQUESTED)" = "1" ] || { echo "DEB_REVISION decides a release, so it is not a site value; run 'make release REVISION=$(DEB_REVISION)' instead" >&2; exit 1; }
 	@rm -f $(DEB_DIR)/agent-cluster-*.deb
-	@version=$$(bash $(DEB_BUILDER) --print-version) || exit 1; \
+	@version=$$(bash $(DEB_BUILDER) --print-version $(call deb_arg,--revision,$(DEB_REVISION))) || exit 1; \
 	echo "building version $$version"; \
 	$(MAKE) --no-print-directory deb-node deb-server deb-endpoint \
-		deb-config-server deb-config-endpoint DEB_VERSION_PINNED="$$version"
+		deb-config-server deb-config-endpoint DEB_VERSION_PINNED="$$version" DEB_REVISION=
 	@echo ""
 	@echo "packages in $(DEB_DIR):"
 	@ls -1 $(DEB_DIR)/*.deb
