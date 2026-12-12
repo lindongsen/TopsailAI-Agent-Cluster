@@ -92,6 +92,7 @@ def _resolve_argv(argv: Any) -> tuple[list[str] | None, str | None]:
 def execute_ac_command(
         argv: list[str],
         timeout: int = 120,
+        stdin_text: str | None = None,
 ) -> dict[str, Any]:
     """
     Execute an Agent Cluster command and return the result.
@@ -106,12 +107,17 @@ def execute_ac_command(
     verbatim: newlines, quotes, spaces, and shell metacharacters need no
     quoting or escaping, because no shell and no splitter ever sees them.
 
-    A start command must carry its task text in argv. This tool always runs the
-    CLI with stdin closed, so the CLI cannot fall back to reading a task from
-    stdin: a start with neither --task nor a positional task fails with
-    "payload must not be empty" instead of waiting for input. That closed stdin
-    is deliberate, because an open one would make the CLI block on a
-    confirmation prompt and hang the call.
+    A long or quote-heavy payload can travel on standard input instead. Write
+    the CLI's "-" sentinel in the text slot and pass the payload as stdin_text:
+    the text is written to the child's stdin and the CLI reads it, so the
+    payload never becomes an argv element and never needs quoting. The CLI
+    trims one trailing newline, so a payload without one arrives intact.
+
+    When stdin_text is omitted the child runs with stdin closed. That is
+    deliberate: a command that reads stdin with nothing to read fails fast with
+    "payload must not be empty" instead of blocking on an open pipe. A mutating
+    command still needs --yes, because the confirmation gate is never answered
+    from stdin.
 
     Args:
         argv: The command as an argument list, one element per argument, e.g.
@@ -125,6 +131,14 @@ def execute_ac_command(
         timeout: Maximum time to wait for the command (seconds, default 120).
                  A value of 0 or less expires immediately and reports a
                  timeout, so pass a positive number.
+        stdin_text: Text written to the child's stdin, or None to close it.
+                 Use it with the CLI's "-" sentinel in the text slot, e.g.
+                 argv=["btw", "ac.topsail", "res_abc", "-", "768098538"] with
+                 stdin_text="the payload". The text is encoded as UTF-8 and
+                 written verbatim, so a multi-kilobyte report, a newline, a
+                 quote, or a pipe needs no escaping. An empty string is
+                 rejected, because the CLI answers it with "payload must not
+                 be empty" and the caller would read that as a CLI fault.
 
     Returns:
         dict with keys:
@@ -153,6 +167,13 @@ def execute_ac_command(
             "--profile-revision", "r",
             "--task", "Fix the failing test.\nThen report the exact command.",
         ])
+
+        # A long report travels on stdin: "-" is the text slot and the
+        # generation stays last. Nothing is quoted and nothing is re-split.
+        execute_ac_command(
+            ["btw", "ac.topsail", "res_abc123", "-", "768098538", "--yes"],
+            stdin_text="line one\nline two with a \" quote and a | pipe\n",
+        )
 
     For the complete command grammar, the global options and their placement,
     the --yes confirmation matrix, the --json document shapes, and the argument
@@ -200,27 +221,69 @@ def execute_ac_command(
             "error": f"invalid-argv: {argv_error}",
         }
 
+    # Validate the stdin payload before the CLI runs. An empty string is a
+    # caller mistake, not a CLI fault: the CLI answers it with "payload must
+    # not be empty", which reads as a cluster error. Reject it here instead.
+    if stdin_text is not None:
+        if not isinstance(stdin_text, str):
+            return {
+                "success": False,
+                "exit_code": -1,
+                "stdout": "",
+                "stderr": "",
+                "error": (
+                    "invalid-stdin_text: must be a string, got "
+                    f"{type(stdin_text).__name__}"
+                ),
+            }
+        if not stdin_text:
+            return {
+                "success": False,
+                "exit_code": -1,
+                "stdout": "",
+                "stderr": "",
+                "error": (
+                    "invalid-stdin_text: must not be empty; omit it to close "
+                    "stdin, or pass the payload the CLI should read"
+                ),
+            }
+
     # Build the full command as a list: the CLI path plus one element per
     # argument. No shell is involved, so nothing is re-split, globbed, or
     # expanded, and each argument arrives exactly as the caller wrote it.
     full_cmd = [cli_path] + resolved_argv
-    
+
+    # Two mutually exclusive stdin modes, chosen by the caller:
+    #
+    #   stdin_text given  -> stdin is a pipe carrying that text, so the CLI's
+    #                        "-" sentinel reads the payload. The pipe is closed
+    #                        after the write, so the read reaches EOF and the
+    #                        call cannot block.
+    #   stdin_text absent -> stdin is DEVNULL. A command that reads stdin then
+    #                        fails fast with "payload must not be empty"
+    #                        instead of waiting on an open pipe forever.
+    #
+    # encoding="utf-8" is explicit rather than inherited from the locale: the
+    # CLI speaks UTF-8, and a C/POSIX locale would otherwise encode a non-ASCII
+    # payload as ASCII and raise UnicodeEncodeError before the CLI ever ran.
+    if stdin_text is None:
+        stdin_options: dict[str, Any] = {"stdin": subprocess.DEVNULL}
+    else:
+        stdin_options = {"input": stdin_text}
+
     try:
         result = subprocess.run(
             full_cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
             # The task text may carry bytes that are not valid UTF-8; decode
             # them with surrogateescape so the output is never lost to a
             # UnicodeDecodeError.
             errors="surrogateescape",
             timeout=timeout,
             env=os.environ.copy(),  # Inherit environment (includes tokens)
-            # The child must never inherit this process's stdin. A start
-            # command with no task text makes the CLI read stdin and then wait
-            # for a confirmation prompt, which would block the call forever
-            # when stdin is an open pipe. DEVNULL makes that read fail fast.
-            stdin=subprocess.DEVNULL,
+            **stdin_options,
         )
         
         # Sanitize output to remove any tokens
@@ -282,6 +345,15 @@ TOOLS_INFO = {
                         ),
                     },
                     "timeout": {"type": "integer", "default": 120},
+                    "stdin_text": {
+                        "type": "string",
+                        "description": (
+                            "Text written to the CLI's stdin. Use it with the "
+                            "'-' sentinel in the text slot, e.g. "
+                            "[\"btw\", \"ac.topsail\", \"res_abc\", \"-\", "
+                            "\"768098538\"]. Omit it to close stdin."
+                        ),
+                    },
                 },
                 "required": ["argv"],
                 "additionalProperties": False,

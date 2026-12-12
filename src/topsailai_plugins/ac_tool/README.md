@@ -19,7 +19,7 @@ still needs to know what the CLI accepts.
 | Item | Value |
 |---|---|
 | Tool name | `execute_ac_command` |
-| Parameters | `argv` (required, array of strings), `timeout` (integer, default 120) |
+| Parameters | `argv` (required, array of strings), `timeout` (integer, default 120), `stdin_text` (string, optional) |
 | Returns | `success`, `exit_code`, `stdout`, `stderr`, `error` |
 | Enabled by default | No, `FLAG_TOOL_ENABLED = False` |
 
@@ -55,10 +55,28 @@ A task text is just another argv element. Put it in the list, either as the valu
 of `--task` or as the positional the command accepts, and it arrives verbatim:
 newlines, quotes, spaces and shell metacharacters need no quoting or escaping.
 
-The child process always runs with stdin closed. A `start` command with no task
-text makes the CLI read stdin and then wait for a confirmation prompt, which
-would block the call forever when stdin is an open pipe. Closing it makes that
-read fail fast, so a `start` must carry its task text in argv.
+A long or quote-heavy payload can travel on standard input instead. Write the
+CLI's `-` sentinel in the text slot and pass the payload as `stdin_text`:
+
+```python
+execute_ac_command(
+    ["btw", "ac.topsail", "res_abc123", "-", "768098538", "--yes"],
+    stdin_text="line one\nline two with a \" quote and a | pipe\n",
+)
+```
+
+The text is encoded as UTF-8 and written to the child's stdin, so a
+multi-kilobyte report never becomes an argv element and never needs quoting. The
+CLI trims one trailing newline, so a payload without one arrives intact. An
+empty `stdin_text` is refused before the CLI runs, because the CLI would answer
+it with `payload must not be empty` and the caller would read that as a cluster
+fault.
+
+When `stdin_text` is omitted the child runs with stdin closed. That is
+deliberate: a command that reads stdin with nothing to read fails fast with
+`payload must not be empty` instead of blocking on an open pipe. A mutating
+command still needs `--yes`, because the confirmation gate is never answered
+from stdin.
 
 ## Command surface
 
@@ -353,8 +371,9 @@ execute_ac_command(["--yes", "clean", "ac.topsail", "res_abc123"])
 ```
 
 A `start` must carry its task text in argv, either through `--task` or as the
-positional task. With neither, the CLI fails with `payload must not be empty`
-instead of waiting for input, because the plugin always closes stdin.
+positional task, or on stdin through the `-` sentinel plus `stdin_text`. With
+none of those, the CLI fails with `payload must not be empty` instead of waiting
+for input, because the plugin closes stdin when no text is supplied.
 
 ## Tests
 

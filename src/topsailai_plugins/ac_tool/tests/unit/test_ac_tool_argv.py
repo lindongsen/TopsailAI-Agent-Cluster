@@ -193,12 +193,13 @@ def test_task_as_positional_arrives_verbatim(echo_cli):
     ]
 
 
-def test_tools_info_declares_only_argv_and_timeout():
-    """The schema exposes no task channel beside argv."""
+def test_tools_info_declares_only_argv_timeout_and_stdin_text():
+    """The schema exposes no task channel beside argv and stdin_text."""
     schema = ac_tool.TOOLS_INFO["execute_ac_command"]["function"]["parameters"]
 
-    assert set(schema["properties"]) == {"argv", "timeout"}
+    assert set(schema["properties"]) == {"argv", "timeout", "stdin_text"}
     assert schema["required"] == ["argv"]
+    assert schema["properties"]["stdin_text"]["type"] == "string"
 
 
 def test_docstring_shows_a_task_inside_argv():
@@ -239,3 +240,135 @@ def test_docstring_states_the_timeout_zero_trap():
     doc = ac_tool.execute_ac_command.__doc__
 
     assert "expires immediately" in doc
+
+
+ECHO_STDIN_SCRIPT = """#!/usr/bin/env python3
+import json
+import sys
+
+payload = sys.stdin.read()
+print(json.dumps({"argv": sys.argv[1:], "stdin": payload}))
+"""
+
+
+@pytest.fixture()
+def echo_stdin_cli(tmp_path, monkeypatch):
+    """Install a stub CLI that reports both its argv and the stdin it read."""
+    cli_path = tmp_path / "echo-stdin-cli"
+    cli_path.write_text(ECHO_STDIN_SCRIPT, encoding="utf-8")
+    cli_path.chmod(cli_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    monkeypatch.setenv("AGENT_CLUSTER_CLI_PATH", str(cli_path))
+    return cli_path
+
+
+def _received_stdin(result):
+    """Return the argv and stdin the stub CLI reported."""
+    assert result["error"] is None, result
+    assert result["success"] is True, result
+    return json.loads(result["stdout"])
+
+
+def test_stdin_text_reaches_the_cli_verbatim(echo_stdin_cli):
+    """The payload is written to the child's stdin, not to an argv slot."""
+    payload = "line one\nline two\n\nline four"
+
+    result = ac_tool.execute_ac_command(
+        ["btw", "ac.topsail", "res_abc", "-", "768098538"],
+        stdin_text=payload,
+    )
+
+    received = _received_stdin(result)
+    assert received["stdin"] == payload
+    assert received["argv"] == ["btw", "ac.topsail", "res_abc", "-", "768098538"]
+
+
+def test_stdin_text_carries_a_double_quote(echo_stdin_cli):
+    """A quote is data on stdin, so it needs no escaping."""
+    payload = 'he said "hi" and left'
+
+    result = ac_tool.execute_ac_command(
+        ["btw", "ac.topsail", "res_abc", "-", "1"],
+        stdin_text=payload,
+    )
+
+    assert _received_stdin(result)["stdin"] == payload
+
+
+def test_stdin_text_carries_a_pipe_and_a_dollar_sign(echo_stdin_cli):
+    """Shell metacharacters are literal because no shell and no splitter run."""
+    payload = "a | b > /tmp/x && c ; d $HOME * ?"
+
+    result = ac_tool.execute_ac_command(
+        ["btw", "ac.topsail", "res_abc", "-", "1"],
+        stdin_text=payload,
+    )
+
+    assert _received_stdin(result)["stdin"] == payload
+
+
+def test_stdin_text_carries_a_payload_over_4kb(echo_stdin_cli):
+    """A multi-kilobyte report is not truncated and does not need one argv slot."""
+    payload = ("report line with a | pipe and a $ sign\n" * 200) + "tail"
+
+    assert len(payload) > 4096
+
+    result = ac_tool.execute_ac_command(
+        ["btw", "ac.topsail", "res_abc", "-", "1"],
+        stdin_text=payload,
+    )
+
+    received = _received_stdin(result)
+    assert received["stdin"] == payload
+    assert len(received["stdin"]) == len(payload)
+
+
+def test_stdin_text_carries_non_ascii(echo_stdin_cli):
+    """The payload is encoded as UTF-8 regardless of the process locale."""
+    payload = "第一行\n第二行：包含中文标点，逗号，句号。"
+
+    result = ac_tool.execute_ac_command(
+        ["btw", "ac.topsail", "res_abc", "-", "1"],
+        stdin_text=payload,
+    )
+
+    assert _received_stdin(result)["stdin"] == payload
+
+
+def test_stdin_is_closed_when_no_text_is_given(echo_stdin_cli):
+    """Omitting stdin_text keeps the fail-fast DEVNULL behaviour."""
+    result = ac_tool.execute_ac_command(["list"])
+
+    received = _received_stdin(result)
+    assert received["stdin"] == ""
+    assert received["argv"] == ["list"]
+
+
+def test_empty_stdin_text_is_rejected(echo_stdin_cli):
+    """An empty payload would surface as a CLI fault, so it is refused early."""
+    result = ac_tool.execute_ac_command(
+        ["btw", "ac.topsail", "res_abc", "-", "1"],
+        stdin_text="",
+    )
+
+    assert result["success"] is False
+    assert result["exit_code"] == -1
+    assert result["error"].startswith("invalid-stdin_text:")
+    assert "must not be empty" in result["error"]
+
+
+def test_non_string_stdin_text_is_rejected(echo_stdin_cli):
+    """A non-string payload cannot be encoded safely."""
+    result = ac_tool.execute_ac_command(["list"], stdin_text=123)
+
+    assert result["success"] is False
+    assert result["error"].startswith("invalid-stdin_text:")
+    assert "must be a string" in result["error"]
+
+
+def test_docstring_states_the_stdin_channel():
+    """The agent-visible description must name the stdin route."""
+    doc = ac_tool.execute_ac_command.__doc__
+
+    assert "stdin_text" in doc
+    assert "standard input" in doc
+    assert "trims one trailing newline" in doc
