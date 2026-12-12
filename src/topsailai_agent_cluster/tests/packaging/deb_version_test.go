@@ -410,14 +410,17 @@ func TestMakefileRequiresAnExplicitReleaseTarget(t *testing.T) {
 		t.Fatal("the release target does not verify the tag reached the remote")
 	}
 
-	// Both artifacts are verified to carry the same string before the tag is
-	// created. A tag names a release, and a release whose package and image
-	// disagree about its version cannot be rolled back to one pair of artifacts.
-	if !strings.Contains(makefile, "dpkg-deb -f \"$$package\" Version") {
-		t.Fatal("the release target does not read the package version back, so a mismatched package is tagged as a release")
+	// Both artifacts are verified before the tag is created. A tag names a
+	// release, and a release whose artifacts disagree about what they are cannot
+	// be rolled back to one pair. The verification lives in a script so a test can
+	// execute it; the recipe must still invoke it, and must pass both versions,
+	// because the package version and the image label are different fields by
+	// design and the script cannot derive one from the other.
+	if !strings.Contains(makefile, "bash $(RELEASE_VERIFIER) --release-version") {
+		t.Fatal("the release target does not run the artifact verifier, so a mismatched package or image is tagged as a release")
 	}
-	if !strings.Contains(makefile, "org.opencontainers.image.version") {
-		t.Fatal("the release target does not read the image version label back, so a mismatched image is tagged as a release")
+	if !strings.Contains(makefile, "--base-version \"$$version\"") {
+		t.Fatal("the release target does not pass the product version to the verifier, so the image label is compared against the wrong field")
 	}
 
 	// The output directory is cleared by the release itself. Relying on

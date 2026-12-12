@@ -32,6 +32,13 @@ DEB_DIR ?= .tmp/deb
 DEB_BUILD_DIR ?= .tmp/deb/build
 LAUNCHER := scripts/start-local-cluster.sh
 DEB_BUILDER := scripts/make-deb.sh
+# Verifies the package and the image of one release describe it consistently. It
+# is a script rather than a recipe block because the check it replaces lived
+# inline in the `release` recipe, where no test could execute it: a test could
+# only grep the recipe text, and a grep cannot notice that the two sides of a
+# comparison are different kinds of version. That is how the defect survived
+# review, so the check now has a seam a test can run.
+RELEASE_VERIFIER := scripts/verify-release-artifacts.sh
 # Container image for the server. The release tag comes from the VERSION file, so
 # the image and the Debian package state the same product version instead of each
 # inventing one. A tree without a VERSION file falls back to the commit hash, which
@@ -715,9 +722,15 @@ release-check:
 # because a stale package from an earlier version survives a clean and a
 # "newest artifact in the directory" lookup can then read the old value.
 #
-# Both artifacts are verified to carry the same string before the tag is created,
-# because a tag names a release and a release whose package and image disagree
-# about its version cannot be rolled back to a single pair of artifacts.
+# The artifacts are verified before the tag is created, because a tag names a
+# release and a release whose artifacts disagree about what they are cannot be
+# rolled back to a single pair. The verification is a script rather than a block
+# here so that a test can execute it; scripts/verify-release-artifacts.sh states
+# why the package version and the image label are different fields by design.
+#
+# The verification and the tag share one shell block that contains no $(MAKE),
+# because make executes a recipe line containing $(MAKE) even under -n, so a dry
+# run would create and push the tag it was only meant to preview.
 REVISION ?= 1
 release:
 	@$(MAKE) --no-print-directory release-check
@@ -727,22 +740,8 @@ release:
 	@$(MAKE) --no-print-directory image-build IMAGE_TAG=$(RELEASE_VERSION)-$(REVISION) IMAGE_IS_RELEASE=1
 	@version=$$(tr -d '[:space:]' < VERSION); \
 	release_version="$$version-$(REVISION)"; \
-	package=$$(ls $(DEB_DIR)/agent-cluster-server_$$release_version*_amd64.deb 2>/dev/null | head -1); \
-	if [ -z "$$package" ]; then \
-		echo "ERROR: no server package named $$release_version was produced" >&2; exit 1; \
-	fi; \
-	package_version=$$(dpkg-deb -f "$$package" Version); \
-	if [ "$$package_version" != "$$release_version" ]; then \
-		echo "ERROR: package $$package reports Version $$package_version, expected $$release_version" >&2; exit 1; \
-	fi; \
-	image_version=$$(docker image inspect $(IMAGE_REPO):$$release_version --format '{{index .Config.Labels "org.opencontainers.image.version"}}' 2>/dev/null); \
-	if [ -z "$$image_version" ]; then \
-		echo "ERROR: image $(IMAGE_REPO):$$release_version carries no version label" >&2; exit 1; \
-	fi; \
-	if [ "$$image_version" != "$$release_version" ]; then \
-		echo "ERROR: image label reports $$image_version, expected $$release_version" >&2; exit 1; \
-	fi; \
-	echo "package and image both carry $$release_version"; \
+	bash $(RELEASE_VERIFIER) --release-version "$$release_version" --base-version "$$version" \
+		--repo $(IMAGE_REPO) --deb-dir $(DEB_DIR) || exit 1; \
 	git tag -a "v$$version" -m "release $$version" || exit 1; \
 	git push origin "v$$version" || exit 1; \
 	remote=$$(git ls-remote --tags origin "refs/tags/v$$version" 2>/dev/null | head -1); \

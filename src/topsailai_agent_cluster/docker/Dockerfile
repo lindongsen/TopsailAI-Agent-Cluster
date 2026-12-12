@@ -85,6 +85,14 @@ ARG BUILD_TIME=unknown
 # and refuses to tag a release whose image disagrees with its package, so the
 # label is load-bearing rather than decorative.
 #
+# The label carries the product version, not the release version. It is rendered
+# from the same build argument that feeds the binary's own `version` field, so the
+# container and the binary inside it report one identity. The Debian revision is
+# packaging metadata and is deliberately absent: injecting it would make the
+# binary claim a version no release ever had. The release string is carried by the
+# image tag, which is the release version, so the release target compares the
+# label against the product version and the tag against the release version.
+#
 # The keys follow the OpenContainers convention, which is what `docker inspect`
 # and registry tooling already surface, so no custom reader is needed.
 LABEL org.opencontainers.image.version="${VERSION}" \
