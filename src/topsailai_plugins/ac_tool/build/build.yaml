@@ -37,11 +37,25 @@
 # pointed at through the symlink: TOPSAILAI_PLUGIN_TOOLS names the package
 # folder itself.
 #
-# The package version is not declared here: the builder derives it from the
-# build timestamp plus the short commit of this repository, so an installed
-# artifact always names the commit that produced it.
+# The version is not declared here either, and it is not a plugin version. This
+# plugin is part of the Agent Cluster repository and ships inside the Agent
+# Cluster product, so the product version is the one at
+# src/topsailai_agent_cluster/VERSION. `VERSION` beside this file is a symlink to
+# that file, never a copy, so there is one fact in one file.
+#
+# `version_scheme` selects the form, never a number: 'semver-dev' produces
+# <VERSION>-0.dev<UTC commit time>.<short commit>, so one commit produces one
+# version on every machine. The Makefile also passes the scheme as -s, which the
+# packager prefers over this file, so a build never edits a tracked file to
+# select its own behaviour; this key keeps a direct builder invocation honest.
+#
+# It belongs inside the package block, not at the top level: the builder
+# iterates every top-level key as a package name, so a top-level key would be
+# read as a package whose configuration is the string 'semver-dev' and the build
+# would fail on the first `pkg_info.get(...)`.
 
 topsailai-plugin-ac-tool:
+  version_scheme: 'semver-dev'
   python_version: '3.13'
   compile_mode: 'binary'
   full_src: 1
