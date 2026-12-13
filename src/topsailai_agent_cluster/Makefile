@@ -825,7 +825,7 @@ release:
 	bash $(RELEASE_VERIFIER) --release-version "$$release_version" --base-version "$$version" \
 		--repo $(IMAGE_REPO) --deb-dir $(DEB_DIR) \
 		--provider-type $(DEB_PROVIDER_TYPE) || exit 1
-	@bash $(CURDIR)/scripts/archive-artifacts.sh \
+	@bash $(CURDIR)/build/archive-artifacts.sh \
 		--deb-dir $(DEB_DIR) \
 		--archive-root $(RELEASE_ARCHIVE_ROOT) \
 		--project $(PROJECT_NAME) || exit 1
@@ -916,7 +916,7 @@ deb-clean:
 # {project}/{version}/{commit} itself, so passing the project directory here as
 # well would nest it twice.
 archive:
-	@bash $(CURDIR)/scripts/archive-artifacts.sh \
+	@bash $(CURDIR)/build/archive-artifacts.sh \
 		--deb-dir $(DEB_DIR) \
 		--archive-root "$(ARCHIVE_DIR)" \
 		--project $(PROJECT_NAME)
