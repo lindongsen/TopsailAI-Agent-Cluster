@@ -39,6 +39,25 @@ DEB_BUILDER := scripts/make-deb.sh
 # comparison are different kinds of version. That is how the defect survived
 # review, so the check now has a seam a test can run.
 RELEASE_VERIFIER := scripts/verify-release-artifacts.sh
+# Archive root. Deliberately no default: a silent default turns "forgot to pass
+# it" into "archived somewhere nobody knows", which is the same as not
+# archiving. An empty value fails instead.
+#
+# The archive lives outside every checkout, because a build directory is scratch
+# space and `git clean -xdf` deletes untracked files. The script refuses a path
+# inside a worktree, so this cannot be pointed at one by accident.
+ARCHIVE_DIR ?=
+# The root a release archives into. /opt rather than /srv: / is the system disk
+# (92G, 15G free) and filling it breaks apt, journald and /tmp, while /opt is
+# the data disk (377G, 38G free) where a full disk only stops builds. The
+# archive also sits on the same filesystem as the source, so one rsync migrates
+# both and the archive cannot be left behind on an old machine.
+RELEASE_ARCHIVE_ROOT ?= /opt/artifacts
+# The archive directory name for this project. It is the common prefix of every
+# package this repository builds -- agent-cluster-server, -endpoint, -node, -cli,
+# agent-cluster-config-*, agent-cluster-provider-* -- so one directory holds the
+# whole release set. The individual package names stay in the manifest.
+PROJECT_NAME := agent-cluster
 # Container image for the server. The release tag comes from the VERSION file, so
 # the image and the Debian package state the same product version instead of each
 # inventing one. A tree without a VERSION file falls back to the commit hash, which
@@ -221,8 +240,8 @@ DEB_SITE_ARGS = $(call deb_arg,--site,$(DEB_SITE)) \
         test-live-smoke-modes \
         test-clean \
         bdd integration \
-        deb deb-version-guard deb-node deb-server deb-endpoint deb-config-server deb-config-endpoint deb-provider \
-        deb-inspect deb-clean clean release-check release \
+        deb deb-all deb-version-guard deb-node deb-server deb-endpoint deb-config-server deb-config-endpoint deb-provider \
+        deb-inspect deb-clean archive deb-archive clean release-check release \
         image image-build image-run image-stop image-inspect image-clean \
         server-start server-stop server-restart server-status \
         endpoint-start endpoint-stop endpoint-restart endpoint-status \
@@ -267,6 +286,7 @@ help:
 	@echo ""
 	@echo "Package (Debian)"
 	@echo "  deb               build every package into $(DEB_DIR)/"
+	@echo "  deb-all           build every package including the optional Provider"
 	@echo "  deb-node          build the controller package only"
 	@echo "  deb-server        build the server binary package only"
 	@echo "  deb-endpoint      build the endpoint binary package only"
@@ -276,6 +296,8 @@ help:
 	@echo "                    (DEB_PROVIDER_TYPE, default $(DEB_PROVIDER_TYPE))"
 	@echo "  deb-inspect       list the packages and their control fields"
 	@echo "  deb-clean         remove the package output and staging trees"
+	@echo "  archive           copy the built packages to ARCHIVE_DIR (no default)"
+	@echo "  deb-archive       build every package and archive it in one step"
 	@echo "  release-check     verify the mechanical release conditions and refuse"
 	@echo "                    when any fails; the tag must not exist yet"
 	@echo "  release           build, verify, tag and push one authorised release"
@@ -690,6 +712,17 @@ deb-provider: deb-version-guard
 	@mkdir -p $(DEB_DIR)
 	@bash $(DEB_BUILDER) --role provider --provider-type $(DEB_PROVIDER_TYPE) --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS)
 
+# Builds the whole release set, including the optional Provider package. `deb`
+# stays Provider-free on purpose (see deb-provider above), so a release that
+# ships a Provider needs a target that names both. It is an aggregate rather than
+# a widened `deb`, because widening `deb` would make every Endpoint deployment
+# depend on one Provider again.
+#
+# The Provider is built second, never first: `deb` begins by removing
+# $(DEB_DIR)/agent-cluster-*.deb, and the Provider package name matches that glob,
+# so a Provider built before `deb` would be deleted by `deb` itself.
+deb-all: deb deb-provider
+
 # Verifies the mechanical half of the release conditions, and refuses when any of
 # them fails. It is a pre-tag gate: the tag must NOT exist yet, because the release
 # sequence tags the commit only after the artifacts are built and verified. An
@@ -767,20 +800,36 @@ release-check:
 # here so that a test can execute it; scripts/verify-release-artifacts.sh states
 # why the package version and the image label are different fields by design.
 #
-# The verification and the tag share one shell block that contains no $(MAKE),
-# because make executes a recipe line containing $(MAKE) even under -n, so a dry
-# run would create and push the tag it was only meant to preview.
+# The verification, the archive and the tag are three separate recipe lines, and
+# none of them contains $(MAKE), because make executes a recipe line containing
+# $(MAKE) even under -n, so a dry run would create and push the tag it was only
+# meant to preview.
+#
+# The archive sits between the verification and the tag on purpose. Archiving an
+# unverified artifact is worse than not archiving it: it gives a bad package the
+# appearance of a record. And the tag is the first irreversible step, so an
+# archive failure must stop the release before the tag exists.
+#
+# The tag block re-reads VERSION instead of reusing the earlier shell variable,
+# because each recipe line is its own shell: a variable set on one line is gone on
+# the next, and an empty $version would create a tag named "v".
 REVISION ?= 1
 release:
 	@$(MAKE) --no-print-directory release-check
 	@echo "releasing $(RELEASE_VERSION)-$(REVISION)"
 	@$(MAKE) --no-print-directory deb-clean
-	@$(MAKE) --no-print-directory deb DEB_REVISION=$(REVISION) DEB_RELEASE_REQUESTED=1 DEB_SITE=$(DEB_SITE)
+	@$(MAKE) --no-print-directory deb-all DEB_REVISION=$(REVISION) DEB_RELEASE_REQUESTED=1 DEB_SITE=$(DEB_SITE)
 	@$(MAKE) --no-print-directory image-build IMAGE_TAG=$(RELEASE_VERSION)-$(REVISION) IMAGE_IS_RELEASE=1
 	@version=$$(tr -d '[:space:]' < VERSION); \
 	release_version="$$version-$(REVISION)"; \
 	bash $(RELEASE_VERIFIER) --release-version "$$release_version" --base-version "$$version" \
-		--repo $(IMAGE_REPO) --deb-dir $(DEB_DIR) || exit 1; \
+		--repo $(IMAGE_REPO) --deb-dir $(DEB_DIR) \
+		--provider-type $(DEB_PROVIDER_TYPE) || exit 1
+	@bash $(CURDIR)/scripts/archive-artifacts.sh \
+		--deb-dir $(DEB_DIR) \
+		--archive-root $(RELEASE_ARCHIVE_ROOT) \
+		--project $(PROJECT_NAME) || exit 1
+	@version=$$(tr -d '[:space:]' < VERSION); \
 	git tag -a "v$$version" -m "release $$version" || exit 1; \
 	git push origin "v$$version" || exit 1; \
 	remote=$$(git ls-remote --tags origin "refs/tags/v$$version" 2>/dev/null | head -1); \
@@ -855,6 +904,26 @@ deb-clean:
 	rm -rf $(DEB_BUILD_DIR)
 	rm -f $(DEB_DIR)/agent-cluster-*.deb
 	@echo "removed $(DEB_BUILD_DIR) and $(DEB_DIR)/*.deb"
+
+# Archive the packages already in DEB_DIR. Separate from `deb` on purpose: a
+# development build carries a timestamped version, so archiving every one of them
+# would accumulate a directory per build. A release archives, and an operator who
+# wants a development build kept can ask for it.
+#
+# ARCHIVE_DIR has no default, so this target refuses to run without one.
+#
+# The project name is passed as the root only: the script appends
+# {project}/{version}/{commit} itself, so passing the project directory here as
+# well would nest it twice.
+archive:
+	@bash $(CURDIR)/scripts/archive-artifacts.sh \
+		--deb-dir $(DEB_DIR) \
+		--archive-root "$(ARCHIVE_DIR)" \
+		--project $(PROJECT_NAME)
+
+# Build the whole release set and archive it in one step, for a development build
+# that must be kept.
+deb-archive: deb-all archive
 
 # Builds the server image. The context is the project directory and .dockerignore
 # keeps the 183 MB .tmp tree, the databases and the TLS private keys out of it.

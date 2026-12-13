@@ -63,12 +63,15 @@ Options:
   --repo <name>          Image repository name. Default: agent-cluster-server
   --deb-dir <path>       Directory holding the built packages. Default: .tmp/deb
   --arch <arch>          Package architecture. Default: amd64
+  --provider-type <t>    Also require the Provider package for this type, for
+                         example topsailai. Omitted: no Provider is expected, so
+                         a release that ships one must pass it explicitly.
   -h, --help             Print this help and exit 0.
 
 Examples:
   verify-release-artifacts.sh --release-version 0.1.0-1 --base-version 0.1.0
   verify-release-artifacts.sh --release-version 0.1.0-2 --base-version 0.1.0 \
-      --deb-dir /srv/artifacts/deb
+      --deb-dir /srv/artifacts/deb --provider-type topsailai
 
 Exit status:
   0  every artifact describes the release consistently
@@ -82,6 +85,11 @@ BASE_VERSION=""
 IMAGE_REPO="agent-cluster-server"
 DEB_DIR=".tmp/deb"
 ARCH="amd64"
+# Empty means "no Provider package is expected". A release that ships one passes
+# --provider-type, so the check is opt-in rather than silently skipped: a caller
+# that forgets the flag gets the old behaviour, and the release target always
+# passes it.
+PROVIDER_TYPE=""
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -90,6 +98,7 @@ while [ "$#" -gt 0 ]; do
         --repo) IMAGE_REPO="${2:-}"; shift 2 ;;
         --deb-dir) DEB_DIR="${2:-}"; shift 2 ;;
         --arch) ARCH="${2:-}"; shift 2 ;;
+        --provider-type) PROVIDER_TYPE="${2:-}"; shift 2 ;;
         -h | --help) usage; exit 0 ;;
         *)
             echo "ERROR: unknown argument '$1'; run with --help for the accepted arguments" >&2
@@ -149,6 +158,37 @@ if [ "${package_version}" != "${RELEASE_VERSION}" ]; then
     exit 1
 fi
 
+# The Provider package is checked only when the caller names a type, because a
+# release that ships no Provider is a valid release. When it is named, the same
+# exactly-one rule applies: two candidates for one Provider type is the state
+# where `dpkg -i *.deb` installs whichever file the shell expands last.
+#
+# This check exists because `deb` deliberately excludes the Provider, so a release
+# that forgot to build it would otherwise pass verification and tag a release whose
+# Provider package does not exist. The failure is silent without this: the tag is
+# created, the release is announced, and the missing artifact is discovered later.
+if [ -n "${PROVIDER_TYPE}" ]; then
+    shopt -s nullglob
+    provider_packages=("${DEB_DIR}/agent-cluster-provider-${PROVIDER_TYPE}_${RELEASE_VERSION}"*"_${ARCH}.deb")
+    shopt -u nullglob
+
+    if [ "${#provider_packages[@]}" -eq 0 ]; then
+        echo "ERROR: no Provider package for type ${PROVIDER_TYPE} named ${RELEASE_VERSION} was produced in ${DEB_DIR}; build it with 'make deb-provider' or 'make deb-all'" >&2
+        exit 1
+    fi
+    if [ "${#provider_packages[@]}" -gt 1 ]; then
+        echo "ERROR: ${#provider_packages[@]} Provider packages for type ${PROVIDER_TYPE} match ${RELEASE_VERSION} in ${DEB_DIR}; a release must name exactly one artifact" >&2
+        printf '  %s\n' "${provider_packages[@]}" >&2
+        exit 1
+    fi
+    provider_package="${provider_packages[0]}"
+    provider_version=$(dpkg-deb -f "${provider_package}" Version)
+    if [ "${provider_version}" != "${RELEASE_VERSION}" ]; then
+        echo "ERROR: package ${provider_package} reports Version ${provider_version}, expected ${RELEASE_VERSION}" >&2
+        exit 1
+    fi
+fi
+
 image="${IMAGE_REPO}:${RELEASE_VERSION}"
 
 # The image's existence and its label are two separate facts, and the previous
@@ -174,4 +214,8 @@ if [ "${image_label}" != "${BASE_VERSION}" ]; then
     exit 1
 fi
 
-echo "package ${package} carries ${RELEASE_VERSION}; image ${image} is tagged ${RELEASE_VERSION} and labels product version ${BASE_VERSION}"
+if [ -n "${PROVIDER_TYPE}" ]; then
+    echo "package ${package} carries ${RELEASE_VERSION}; provider package ${provider_package} carries ${RELEASE_VERSION}; image ${image} is tagged ${RELEASE_VERSION} and labels product version ${BASE_VERSION}"
+else
+    echo "package ${package} carries ${RELEASE_VERSION}; image ${image} is tagged ${RELEASE_VERSION} and labels product version ${BASE_VERSION}"
+fi
