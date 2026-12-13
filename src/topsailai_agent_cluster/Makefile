@@ -208,6 +208,29 @@ DEB_ADAPTERS :=
 # specific Provider, and a site that runs a different Provider must not receive
 # this one by accident.
 DEB_PROVIDER_TYPE ?= topsailai
+# The ac_tool plugin package. It is part of this repository and ships inside this
+# product, so its release is this release: it has no version of its own and its
+# VERSION file is a symlink to the module VERSION. It is built by its own
+# Makefile, which drives the host-level `dev-tools deb-build-cython-py3`
+# packager, so this repository does not reimplement a Cython packaging path.
+#
+# It is a separate target rather than a step inside `deb` for the same reason the
+# Provider is: `deb` is the set every Endpoint deployment needs, and a plugin is
+# an optional capability. `deb-all` is the release set, so the plugin belongs
+# there.
+PLUGIN_DIR := $(abspath $(CURDIR)/../topsailai_plugins/ac_tool)
+PLUGIN_PACKAGE := topsailai-plugin-ac-tool
+# The plugin's own output directory, deliberately not DEB_DIR. Its `build-deb`
+# begins by removing its output directory recursively, so pointing it at DEB_DIR
+# would delete the five role packages this run had just built. The package is
+# copied into DEB_DIR afterwards instead.
+PLUGIN_OUTPUT_DIR ?= $(PLUGIN_DIR)/build/output
+# The plugin's version scheme follows the same opt-in as `deb`: a release
+# revision is a deliberate act, so a development build is the default and the
+# release form is reachable only through DEB_REVISION plus the release marker.
+PLUGIN_VERSION_SCHEME := $(if $(DEB_REVISION),semver-release,semver-dev)
+PLUGIN_RELEASE_REQUESTED := $(if $(DEB_REVISION),1,)
+PLUGIN_REVISION_ARG := $(if $(DEB_REVISION),REVISION=$(DEB_REVISION),)
 # Site identifier that suffixes a config package name. Two sites build config
 # packages with identical names and versions but different contents, so without
 # this suffix dpkg cannot tell them apart and accepts the wrong one silently.
@@ -240,7 +263,7 @@ DEB_SITE_ARGS = $(call deb_arg,--site,$(DEB_SITE)) \
         test-live-smoke-modes \
         test-clean \
         bdd integration \
-        deb deb-all deb-version-guard deb-node deb-server deb-endpoint deb-config-server deb-config-endpoint deb-provider \
+        deb deb-all deb-version-guard deb-node deb-server deb-endpoint deb-config-server deb-config-endpoint deb-provider deb-plugin \
         deb-inspect deb-clean archive deb-archive clean release-check release \
         image image-build image-run image-stop image-inspect image-clean \
         server-start server-stop server-restart server-status \
@@ -286,7 +309,8 @@ help:
 	@echo ""
 	@echo "Package (Debian)"
 	@echo "  deb               build every package into $(DEB_DIR)/"
-	@echo "  deb-all           build every package including the optional Provider"
+	@echo "  deb-all           build the whole release set: every package, the"
+	@echo "                    optional Provider and the ac_tool plugin"
 	@echo "  deb-node          build the controller package only"
 	@echo "  deb-server        build the server binary package only"
 	@echo "  deb-endpoint      build the endpoint binary package only"
@@ -294,6 +318,8 @@ help:
 	@echo "  deb-config-endpoint build the endpoint site configuration package only"
 	@echo "  deb-provider      build the optional Provider CLI package only"
 	@echo "                    (DEB_PROVIDER_TYPE, default $(DEB_PROVIDER_TYPE))"
+	@echo "  deb-plugin        build the ac_tool plugin package only"
+	@echo "                    (PLUGIN_DIR, default $(PLUGIN_DIR))"
 	@echo "  deb-inspect       list the packages and their control fields"
 	@echo "  deb-clean         remove the package output and staging trees"
 	@echo "  archive           copy the built packages to ARCHIVE_DIR (no default)"
@@ -712,16 +738,92 @@ deb-provider: deb-version-guard
 	@mkdir -p $(DEB_DIR)
 	@bash $(DEB_BUILDER) --role provider --provider-type $(DEB_PROVIDER_TYPE) --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS)
 
-# Builds the whole release set, including the optional Provider package. `deb`
-# stays Provider-free on purpose (see deb-provider above), so a release that
-# ships a Provider needs a target that names both. It is an aggregate rather than
-# a widened `deb`, because widening `deb` would make every Endpoint deployment
-# depend on one Provider again.
+# Builds the ac_tool plugin package. It is deliberately not part of `deb`, for
+# the same reason the Provider is not: `deb` is the set every Endpoint
+# deployment needs, and a plugin is an optional capability that a site enables
+# explicitly. `deb-all` is the release set, so the plugin belongs there.
 #
-# The Provider is built second, never first: `deb` begins by removing
-# $(DEB_DIR)/agent-cluster-*.deb, and the Provider package name matches that glob,
-# so a Provider built before `deb` would be deleted by `deb` itself.
-deb-all: deb deb-provider
+# The package is built by the plugin's own Makefile, which drives the host-level
+# `dev-tools deb-build-cython-py3` packager. This repository does not
+# reimplement that packaging path: a second implementation would be a second
+# answer to how a Cython plugin is packaged, and the two would disagree the
+# first time only one of them was edited.
+#
+# The plugin builds into its own output directory and the package is copied into
+# DEB_DIR afterwards, because its `build-deb` removes its output directory
+# recursively before building. Pointing it at DEB_DIR would delete the role
+# packages this run had just produced, and the failure would look like a missing
+# package rather than a deleted one.
+#
+# The version scheme is passed explicitly so the plugin package carries the same
+# version as the role packages. A development build gets the development form,
+# and a release gets `<VERSION>-<REVISION>`. Without this the plugin would always
+# build a development version, and the archive refuses a directory holding two
+# versions while a release whose plugin names a development build cannot be
+# installed as a set.
+#
+# The copied package is verified against the version the role packages carry, so
+# a plugin that silently built a different version stops the release here rather
+# than at the archive or, worse, after the tag exists.
+deb-plugin: deb-version-guard
+	@[ -n "$(DEB_DIR)" ] || { echo "DEB_DIR is empty; refusing to build" >&2; exit 1; }
+	@[ -n "$(PLUGIN_DIR)" ] || { echo "PLUGIN_DIR is empty; refusing to build" >&2; exit 1; }
+	@[ -d "$(PLUGIN_DIR)" ] || { echo "ERROR: the ac_tool plugin directory [$(PLUGIN_DIR)] does not exist; the release set cannot include a package that is not in this repository" >&2; exit 1; }
+	@mkdir -p $(DEB_DIR)
+	@$(MAKE) --no-print-directory -C $(PLUGIN_DIR) build-deb \
+		OUTPUT_DIR=$(PLUGIN_OUTPUT_DIR) \
+		VERSION_SCHEME=$(PLUGIN_VERSION_SCHEME) \
+		RELEASE_REQUESTED=$(PLUGIN_RELEASE_REQUESTED) \
+		$(PLUGIN_REVISION_ARG)
+	@# A plugin package left by an earlier build is removed before the copy, so
+	@# exactly one plugin package is present afterwards whatever the entry point.
+	@# `deb-clean` also removes it, but `make deb-all` can be run without a clean,
+	@# and a stale package carrying an older version would then abort the archive
+	@# on its mixed-version check.
+	@rm -f $(DEB_DIR)/$(PLUGIN_PACKAGE)-*.deb
+	@# Exactly one package must be produced. A glob that matches two files is the
+	@# state where `dpkg -i *.deb` installs whichever the shell expands last, so an
+	@# ambiguous match is refused rather than resolved by picking the first.
+	@shopt -s nullglob; \
+	built=($(PLUGIN_OUTPUT_DIR)/$(PLUGIN_PACKAGE)-*.deb); \
+	if [ "$${#built[@]}" -eq 0 ]; then \
+		echo "ERROR: the plugin build produced no $(PLUGIN_PACKAGE) package in $(PLUGIN_OUTPUT_DIR)" >&2; exit 1; \
+	fi; \
+	if [ "$${#built[@]}" -gt 1 ]; then \
+		echo "ERROR: $${#built[@]} $(PLUGIN_PACKAGE) packages in $(PLUGIN_OUTPUT_DIR); a release must name exactly one artifact" >&2; \
+		printf '  %s\n' "$${built[@]}" >&2; exit 1; \
+	fi; \
+	cp -p "$${built[0]}" $(DEB_DIR)/ || exit 1; \
+	echo "plugin package: $(DEB_DIR)/$$(basename "$${built[0]}")"
+	@# The copied package must carry the version the role packages carry. The
+	@# expected value is the pinned one when `deb` resolved it, and otherwise the
+	@# version this build would produce, so the check works from either entry point.
+	@expected="$(DEB_VERSION_PINNED)"; \
+	if [ -z "$$expected" ]; then \
+		expected=$$(bash $(DEB_BUILDER) --print-version $(call deb_arg,--revision,$(DEB_REVISION))) || exit 1; \
+	fi; \
+	actual=$$(dpkg-deb -f $(DEB_DIR)/$(PLUGIN_PACKAGE)-*.deb Version 2>/dev/null); \
+	if [ "$$actual" != "$$expected" ]; then \
+		echo "ERROR: the plugin package carries version [$$actual] but the role packages carry [$$expected]; a release set must carry one version" >&2; \
+		exit 1; \
+	fi; \
+	echo "plugin package version matches the release set: $$actual"
+
+# Builds the whole release set: every role package, the optional Provider package
+# and the ac_tool plugin package. `deb` stays Provider-free and plugin-free on
+# purpose (see deb-provider and deb-plugin above), so a release that ships them
+# needs a target that names all three. It is an aggregate rather than a widened
+# `deb`, because widening `deb` would make every Endpoint deployment depend on
+# one Provider and one plugin again.
+#
+# The Provider and the plugin are built after `deb`, never before: `deb` begins
+# by removing $(DEB_DIR)/agent-cluster-*.deb, and the Provider package name
+# matches that glob, so a Provider built before `deb` would be deleted by `deb`
+# itself. The plugin package name does not match that glob, which is exactly why
+# `deb-clean` removes it separately: a plugin package left by an earlier build
+# would otherwise survive into this run and abort the archive on its
+# mixed-version check.
+deb-all: deb deb-provider deb-plugin
 
 # Verifies the mechanical half of the release conditions, and refuses when any of
 # them fails. It is a pre-tag gate: the tag must NOT exist yet, because the release
@@ -898,12 +1000,22 @@ deb-inspect:
 # the two are independent overrides. Both are guarded against an empty value: an
 # empty override would turn the removal into a path relative to the filesystem
 # root, which is never what the caller meant.
+#
+# The plugin package is removed by its own name, because it does not match the
+# `agent-cluster-*` glob. Leaving it behind is not cosmetic: it would survive into
+# the next build, and the archive refuses a directory holding two versions, so a
+# stale plugin package would abort a later release at the archive step. The
+# plugin's own output directory is cleared as well, so a package built there by an
+# earlier run cannot be copied into DEB_DIR by a later one.
 deb-clean:
 	@[ -n "$(DEB_DIR)" ] || { echo "DEB_DIR is empty; refusing to clean" >&2; exit 1; }
 	@[ -n "$(DEB_BUILD_DIR)" ] || { echo "DEB_BUILD_DIR is empty; refusing to clean" >&2; exit 1; }
+	@[ -n "$(PLUGIN_OUTPUT_DIR)" ] || { echo "PLUGIN_OUTPUT_DIR is empty; refusing to clean" >&2; exit 1; }
 	rm -rf $(DEB_BUILD_DIR)
 	rm -f $(DEB_DIR)/agent-cluster-*.deb
-	@echo "removed $(DEB_BUILD_DIR) and $(DEB_DIR)/*.deb"
+	rm -f $(DEB_DIR)/$(PLUGIN_PACKAGE)-*.deb
+	rm -rf $(PLUGIN_OUTPUT_DIR)
+	@echo "removed $(DEB_BUILD_DIR), $(DEB_DIR)/*.deb and $(PLUGIN_OUTPUT_DIR)"
 
 # Archive the packages already in DEB_DIR. Separate from `deb` on purpose: a
 # development build carries a timestamped version, so archiving every one of them

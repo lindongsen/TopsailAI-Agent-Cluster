@@ -257,6 +257,19 @@ payload_path_for() {
                 printf '%s' "opt/agent-cluster/providers/${provider_type}/agent-cluster-provider-${provider_type}"
             fi
             ;;
+        topsailai-plugin-ac-tool)
+            # The compiled extension module, which is the file that actually
+            # carries the plugin's behaviour. The package also ships README.md and
+            # __init__.py, but neither identifies the build: the .so is what a
+            # rebuild changes, so it is the payload whose md5 makes two packages
+            # from different commits distinguishable.
+            #
+            # The path has no `opt/` prefix, unlike the role packages: this plugin
+            # installs under /topsailai, which is the documented fallback root in
+            # the core library, not under /opt/agent-cluster. Measured from the
+            # package itself with `dpkg-deb -c`.
+            printf '%s' 'topsailai/plugins/ac_tool/plugin_ac_tool/ac_tool.so'
+            ;;
         *)
             printf '%s' ''
             ;;

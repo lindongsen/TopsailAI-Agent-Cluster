@@ -189,6 +189,48 @@ if [ -n "${PROVIDER_TYPE}" ]; then
     fi
 fi
 
+# The ac_tool plugin package is checked unconditionally, unlike the Provider.
+#
+# The Provider is optional because a site may run a different one, so a release
+# that ships none is valid and the check is opt-in. The plugin is not optional in
+# the same way: it lives in this repository and the release set is defined to
+# include it, so a release without it is an incomplete release rather than a
+# different one. Making this check opt-in would let a release that forgot
+# `deb-plugin` pass verification and tag a release whose plugin package does not
+# exist, and the omission would be discovered only when a node tried to install
+# the set.
+PLUGIN_PACKAGE="topsailai-plugin-ac-tool"
+# The plugin package is named `<package>-<version>.deb`, not the
+# `<package>_<version>_<arch>.deb` form the role packages use: it is built by the
+# host-level Cython packager, which names its artifact after the package and the
+# version only. The glob therefore matches the hyphenated form, and the version is
+# read from the control file rather than parsed out of the filename.
+#
+# The `*` sits outside the quotes, as it does for the server and Provider globs
+# above. A fully quoted pattern is a literal path, so `nullglob` never applies and
+# the array always holds one entry: the "no package was produced" branch below
+# would be unreachable, and a missing package would surface as a dpkg error about
+# a file that does not exist instead of the message naming the target to run.
+shopt -s nullglob
+plugin_packages=("${DEB_DIR}/${PLUGIN_PACKAGE}-${RELEASE_VERSION}"*.deb)
+shopt -u nullglob
+
+if [ "${#plugin_packages[@]}" -eq 0 ]; then
+    echo "ERROR: no ${PLUGIN_PACKAGE} package named ${RELEASE_VERSION} was produced in ${DEB_DIR}; build it with 'make deb-plugin' or 'make deb-all'" >&2
+    exit 1
+fi
+if [ "${#plugin_packages[@]}" -gt 1 ]; then
+    echo "ERROR: ${#plugin_packages[@]} ${PLUGIN_PACKAGE} packages match ${RELEASE_VERSION} in ${DEB_DIR}; a release must name exactly one artifact" >&2
+    printf '  %s\n' "${plugin_packages[@]}" >&2
+    exit 1
+fi
+plugin_package="${plugin_packages[0]}"
+plugin_version=$(dpkg-deb -f "${plugin_package}" Version)
+if [ "${plugin_version}" != "${RELEASE_VERSION}" ]; then
+    echo "ERROR: package ${plugin_package} reports Version ${plugin_version}, expected ${RELEASE_VERSION}" >&2
+    exit 1
+fi
+
 image="${IMAGE_REPO}:${RELEASE_VERSION}"
 
 # The image's existence and its label are two separate facts, and the previous
@@ -215,7 +257,7 @@ if [ "${image_label}" != "${BASE_VERSION}" ]; then
 fi
 
 if [ -n "${PROVIDER_TYPE}" ]; then
-    echo "package ${package} carries ${RELEASE_VERSION}; provider package ${provider_package} carries ${RELEASE_VERSION}; image ${image} is tagged ${RELEASE_VERSION} and labels product version ${BASE_VERSION}"
+    echo "package ${package} carries ${RELEASE_VERSION}; provider package ${provider_package} carries ${RELEASE_VERSION}; plugin package ${plugin_package} carries ${RELEASE_VERSION}; image ${image} is tagged ${RELEASE_VERSION} and labels product version ${BASE_VERSION}"
 else
-    echo "package ${package} carries ${RELEASE_VERSION}; image ${image} is tagged ${RELEASE_VERSION} and labels product version ${BASE_VERSION}"
+    echo "package ${package} carries ${RELEASE_VERSION}; plugin package ${plugin_package} carries ${RELEASE_VERSION}; image ${image} is tagged ${RELEASE_VERSION} and labels product version ${BASE_VERSION}"
 fi

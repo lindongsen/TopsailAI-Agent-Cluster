@@ -237,7 +237,20 @@ function default_revision() {
     # a `.git` directory, because this project is a subdirectory of the repository
     # and `.git` lives at the repository root. A `.git` test here is always false,
     # which silently disables the probe and makes every build look like a snapshot.
-    commit_time=$(TZ=UTC git -C "${PROJECT_DIR}" log -1 --date=format-local:%Y%m%d%H%M%S --format=%cd 2>/dev/null) || commit_time=""
+    # `--date=format` renders the commit's own recorded time zone, so the value
+    # is the same on every builder whatever its TZ. `--date=format-local` renders
+    # the commit instant in the builder's zone instead: under TZ=UTC it produced
+    # 20261213085717 for a commit recorded at 20261213165717 +0800, so the same
+    # commit yielded two versions depending on which packager built it.
+    #
+    # That difference is not cosmetic here. The ac_tool plugin package is built by
+    # the host-level `dev-tools deb-build-cython-py3`, which derives its stamp with
+    # `--date=format`, and the release set must carry one version: the archive
+    # refuses a directory holding two, and a plugin package naming a different
+    # version than the role packages cannot be installed as a set. The shared
+    # packager is not owned by this repository, so this side adopts its derivation
+    # rather than the reverse.
+    commit_time=$(git -C "${PROJECT_DIR}" log -1 --date=format:%Y%m%d%H%M%S --format=%cd 2>/dev/null) || commit_time=""
     short_commit=$(git -C "${PROJECT_DIR}" rev-parse --short HEAD 2>/dev/null) || short_commit=""
     if [ -z "${commit_time}" ] || [ -z "${short_commit}" ]; then
         echo "ERROR: cannot derive the development revision; git reports no commit" >&2

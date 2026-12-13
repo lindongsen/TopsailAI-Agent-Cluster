@@ -466,7 +466,14 @@ func TestPlainDebRefusesAReleaseRevision(t *testing.T) {
 
 	// `release` sets the marker, which is what lets it through. Without this the
 	// guard would block the one target allowed to pass it.
-	if !strings.Contains(makefile, "deb DEB_REVISION=$(REVISION) DEB_RELEASE_REQUESTED=1") {
+	//
+	// The assertion names the pairing rather than the target it is passed to.
+	// `release` calls `deb-all` so the release set includes the optional Provider
+	// and the ac_tool plugin, and an assertion pinned to `deb` failed on a
+	// Makefile that was correct: the marker was set, on the aggregate target.
+	// What the guard needs is that a release revision is always accompanied by
+	// the marker, so that is what is asserted.
+	if !strings.Contains(makefile, "DEB_REVISION=$(REVISION) DEB_RELEASE_REQUESTED=1") {
 		t.Fatal("the release target does not set the marker, so the guard blocks the only target allowed to supply a release revision")
 	}
 
