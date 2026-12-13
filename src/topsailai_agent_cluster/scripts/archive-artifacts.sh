@@ -248,6 +248,15 @@ payload_path_for() {
         agent-cluster-node)
             printf '%s' 'opt/agent-cluster/agent-clusterctl'
             ;;
+        agent-cluster-provider-*)
+            # The Provider package name carries its type as a suffix, so the
+            # payload path is derived rather than matched literally. A future
+            # agent-cluster-provider-<type> resolves without touching this case.
+            provider_type=${pkg#agent-cluster-provider-}
+            if [ -n "$provider_type" ]; then
+                printf '%s' "opt/agent-cluster/providers/${provider_type}/agent-cluster-provider-${provider_type}"
+            fi
+            ;;
         *)
             printf '%s' ''
             ;;
