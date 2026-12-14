@@ -39,6 +39,12 @@ DEB_BUILDER := scripts/make-deb.sh
 # comparison are different kinds of version. That is how the defect survived
 # review, so the check now has a seam a test can run.
 RELEASE_VERIFIER := scripts/verify-release-artifacts.sh
+# Decides whether a release may proceed and creates its tag exactly once. It is a
+# script for the same reason RELEASE_VERIFIER is: the guard used to be an inline
+# recipe condition, where no test could execute it, and the condition never read
+# the revision its own message told the operator to pass. A script gives the
+# decision a seam a test can run.
+RELEASE_TAG_SCRIPT := scripts/release-tag.sh
 # Archive root. Deliberately no default: a silent default turns "forgot to pass
 # it" into "archived somewhere nobody knows", which is the same as not
 # archiving. An empty value fails instead.
@@ -173,10 +179,12 @@ CLI_TEST_PKGS := ./internal/client ./internal/tui ./src/main/agent-cluster-cli
 #   make deb-config-endpoint DEB_SITE=ai-dev DEB_CONFIG=conf/site/node.conf \
 #        DEB_CERT=... DEB_KEY=... DEB_CA=...
 #
-# The defaults build a config package from the example configuration and the
-# development certificates, which is enough to exercise the packaging path
-# locally. DEB_SITE has no default because a config package name must name its
-# site; the builder refuses a config build without it.
+# A config package is never built from the example configuration. The builder
+# refuses a config build with no --config, because a package built from
+# conf/node.<role>.conf.example installs a loopback configuration over the site's
+# real one; DEB_ALLOW_EXAMPLE_CONFIG=1 opts a local, non-deployed check into the
+# template explicitly. DEB_SITE has no default because a config package name must
+# name its site; the builder refuses a config build without it.
 # The product version comes from the VERSION file and nowhere else, so this is
 # not a site value. It exists only so a user-supplied value can be recognised and
 # refused with a message that names the real source, rather than being silently
@@ -197,7 +205,34 @@ DEB_REVISION :=
 # cannot produce a release package beside a development image.
 DEB_RELEASE_REQUESTED :=
 DEB_ARCH :=
+# Site configuration each config package is built from. A config package carries
+# one site's addresses and TLS identity, so building it from the example template
+# produces a package that installs a loopback configuration over the real one.
+# That happened once: `make release` passed no configuration, the builder fell
+# back to conf/node.<role>.conf.example, and installing the package replaced
+# the node's node.conf with ENDPOINT_ID=local-endpoint and
+# CHANNEL_ADDRESS=wss://127.0.0.1:53943. The cluster dropped to online(3)|
+# offline(1) and was restored from a backup. The fallback is therefore no longer
+# silent: the builder refuses a config package with no --config, and these
+# variables are how a caller supplies one.
+#
+# Two role variables rather than one, because `deb` builds both config roles in a
+# single run and one file cannot satisfy both: the builder compares the file's own
+# ROLE against the role being packaged and refuses a mismatch, so a single
+# DEB_CONFIG makes the second role fail. Measured: `make deb DEB_CONFIG=<endpoint
+# file>` exits 2 at deb-config-server with "declares ROLE=endpoint but the package
+# is built for server".
+#
+# DEB_CONFIG is kept as the single-role form, so `make deb-config-endpoint
+# DEB_CONFIG=...` still works; it applies to whichever role is being built.
 DEB_CONFIG :=
+DEB_CONFIG_SERVER :=
+DEB_CONFIG_ENDPOINT :=
+# Opts a local build into the example template on purpose. It exists so the
+# documented local packaging path still works, and it is deliberately a separate
+# variable rather than an empty DEB_CONFIG: an unset variable must never mean
+# "ship the loopback template", because that is the defect this replaces.
+DEB_ALLOW_EXAMPLE_CONFIG :=
 DEB_CERT :=
 DEB_KEY :=
 DEB_CA :=
@@ -208,6 +243,29 @@ DEB_ADAPTERS :=
 # specific Provider, and a site that runs a different Provider must not receive
 # this one by accident.
 DEB_PROVIDER_TYPE ?= topsailai
+# The ac_tool plugin package. It is part of this repository and ships inside this
+# product, so its release is this release: it has no version of its own and its
+# VERSION file is a symlink to the module VERSION. It is built by its own
+# Makefile, which drives the host-level `dev-tools deb-build-cython-py3`
+# packager, so this repository does not reimplement a Cython packaging path.
+#
+# It is a separate target rather than a step inside `deb` for the same reason the
+# Provider is: `deb` is the set every Endpoint deployment needs, and a plugin is
+# an optional capability. `deb-all` is the release set, so the plugin belongs
+# there.
+PLUGIN_DIR := $(abspath $(CURDIR)/../topsailai_plugins/ac_tool)
+PLUGIN_PACKAGE := topsailai-plugin-ac-tool
+# The plugin's own output directory, deliberately not DEB_DIR. Its `build-deb`
+# begins by removing its output directory recursively, so pointing it at DEB_DIR
+# would delete the five role packages this run had just built. The package is
+# copied into DEB_DIR afterwards instead.
+PLUGIN_OUTPUT_DIR ?= $(PLUGIN_DIR)/build/output
+# The plugin's version scheme follows the same opt-in as `deb`: a release
+# revision is a deliberate act, so a development build is the default and the
+# release form is reachable only through DEB_REVISION plus the release marker.
+PLUGIN_VERSION_SCHEME := $(if $(DEB_REVISION),semver-release,semver-dev)
+PLUGIN_RELEASE_REQUESTED := $(if $(DEB_REVISION),1,)
+PLUGIN_REVISION_ARG := $(if $(DEB_REVISION),REVISION=$(DEB_REVISION),)
 # Site identifier that suffixes a config package name. Two sites build config
 # packages with identical names and versions but different contents, so without
 # this suffix dpkg cannot tell them apart and accepts the wrong one silently.
@@ -223,11 +281,26 @@ deb_arg = $(if $(strip $(2)),$(1) $(2))
 DEB_COMMON_ARGS = $(call deb_arg,--version,$(DEB_VERSION_PINNED)) \
                   $(call deb_arg,--revision,$(DEB_REVISION)) \
                   $(call deb_arg,--arch,$(DEB_ARCH))
+# Selects the configuration for one config role. The role-specific variable wins
+# and DEB_CONFIG is the fallback, so a single-role build keeps working while a
+# whole-set build can supply one file per role.
+#
+# The argument is the uppercase role name, because the variable it selects is
+# spelled DEB_CONFIG_SERVER and DEB_CONFIG_ENDPOINT. Passing the lowercase role
+# would build the name DEB_CONFIG_server, which is a different and always-empty
+# variable, so the lookup would silently fall through to DEB_CONFIG and the
+# per-role file would never be read.
+deb_config_for_role = $(if $(strip $(DEB_CONFIG_$(1))),$(DEB_CONFIG_$(1)),$(DEB_CONFIG))
+# The site arguments are a function of the config role rather than a plain
+# variable, because the two config packages in one `deb` run need different
+# configuration files. A plain variable would hand the same file to both, and the
+# builder refuses the second role for declaring the first role's ROLE.
 DEB_SITE_ARGS = $(call deb_arg,--site,$(DEB_SITE)) \
-                $(call deb_arg,--config,$(DEB_CONFIG)) \
+                $(call deb_arg,--config,$(call deb_config_for_role,$(1))) \
                 $(call deb_arg,--cert,$(DEB_CERT)) \
                 $(call deb_arg,--key,$(DEB_KEY)) \
-                $(call deb_arg,--ca,$(DEB_CA))
+                $(call deb_arg,--ca,$(DEB_CA)) \
+                $(if $(strip $(DEB_ALLOW_EXAMPLE_CONFIG)),--allow-example-config)
 
 .DEFAULT_GOAL := build
 
@@ -240,7 +313,7 @@ DEB_SITE_ARGS = $(call deb_arg,--site,$(DEB_SITE)) \
         test-live-smoke-modes \
         test-clean \
         bdd integration \
-        deb deb-all deb-version-guard deb-node deb-server deb-endpoint deb-config-server deb-config-endpoint deb-provider \
+        deb deb-all deb-version-guard deb-config-guard-server deb-config-guard-endpoint deb-node deb-server deb-endpoint deb-config-server deb-config-endpoint deb-provider deb-plugin \
         deb-inspect deb-clean archive deb-archive clean release-check release \
         image image-build image-run image-stop image-inspect image-clean \
         server-start server-stop server-restart server-status \
@@ -286,7 +359,8 @@ help:
 	@echo ""
 	@echo "Package (Debian)"
 	@echo "  deb               build every package into $(DEB_DIR)/"
-	@echo "  deb-all           build every package including the optional Provider"
+	@echo "  deb-all           build the whole release set: every package, the"
+	@echo "                    optional Provider and the ac_tool plugin"
 	@echo "  deb-node          build the controller package only"
 	@echo "  deb-server        build the server binary package only"
 	@echo "  deb-endpoint      build the endpoint binary package only"
@@ -294,6 +368,8 @@ help:
 	@echo "  deb-config-endpoint build the endpoint site configuration package only"
 	@echo "  deb-provider      build the optional Provider CLI package only"
 	@echo "                    (DEB_PROVIDER_TYPE, default $(DEB_PROVIDER_TYPE))"
+	@echo "  deb-plugin        build the ac_tool plugin package only"
+	@echo "                    (PLUGIN_DIR, default $(PLUGIN_DIR))"
 	@echo "  deb-inspect       list the packages and their control fields"
 	@echo "  deb-clean         remove the package output and staging trees"
 	@echo "  archive           copy the built packages to ARCHIVE_DIR (no default)"
@@ -308,6 +384,11 @@ help:
 	@echo "               DEB_KEY DEB_CA DEB_ADAPTERS"
 	@echo "  Config package: DEB_SITE is required and suffixes the package name,"
 	@echo "                  so two sites produce distinguishable artifacts"
+	@echo "                  DEB_CONFIG_SERVER / DEB_CONFIG_ENDPOINT supply one"
+	@echo "                  site file per role; DEB_CONFIG is the single-role"
+	@echo "                  form. A config package is never built from the"
+	@echo "                  example template: pass DEB_ALLOW_EXAMPLE_CONFIG=1"
+	@echo "                  only for a local check that is not deployed"
 	@echo "  Output paths: DEB_DIR (default $(DEB_DIR))"
 	@echo "                DEB_BUILD_DIR (default $(DEB_BUILD_DIR))"
 	@echo "                override either to write outside the source tree,"
@@ -675,6 +756,22 @@ fmt-check:
 deb-version-guard:
 	@[ -z "$(DEB_VERSION)" ] || { echo "DEB_VERSION is not a site value; the product version comes from the VERSION file, so change that file and commit it" >&2; exit 1; }
 
+# Refuses a config build with no site configuration before any binary is built.
+#
+# The builder refuses the same case, but it is reached only after the large
+# binaries have been compiled, so a release would spend minutes building and then
+# fail at the last step. This guard makes the mistake visible while it is still
+# cheap to correct, and it names the variable to set.
+#
+# One guard per role, because the two config packages need different files: a
+# single check would pass as soon as either file was supplied and leave the other
+# role to fail later.
+deb-config-guard-server:
+	@[ -n "$(strip $(call deb_config_for_role,SERVER))" ] || [ -n "$(strip $(DEB_ALLOW_EXAMPLE_CONFIG))" ] || { echo "no server site configuration; a config package carries one site's addresses and TLS identity, so pass DEB_CONFIG_SERVER=<site server node.conf> (or DEB_CONFIG for a single-role build), or DEB_ALLOW_EXAMPLE_CONFIG=1 for a local packaging check that is not deployed" >&2; exit 1; }
+
+deb-config-guard-endpoint:
+	@[ -n "$(strip $(call deb_config_for_role,ENDPOINT))" ] || [ -n "$(strip $(DEB_ALLOW_EXAMPLE_CONFIG))" ] || { echo "no endpoint site configuration; a config package carries one site's addresses and TLS identity, so pass DEB_CONFIG_ENDPOINT=<site endpoint node.conf> (or DEB_CONFIG for a single-role build), or DEB_ALLOW_EXAMPLE_CONFIG=1 for a local packaging check that is not deployed" >&2; exit 1; }
+
 # Builds one package. The builder derives the version from the VERSION file and
 # the commit, so a package always identifies the commit it was built from.
 deb-node: deb-version-guard
@@ -693,13 +790,17 @@ deb-endpoint: deb-version-guard
 # TLS identity, so it is built per site and is not interchangeable between
 # machines. The binary packages stay generic, which is what keeps a private key out
 # of an artifact that is copied to every node.
-deb-config-server: deb-version-guard
+#
+# The role is passed into DEB_SITE_ARGS so each target reads its own configuration
+# variable. A shared plain variable would hand one file to both roles, and the
+# builder refuses the second role for declaring the first role's ROLE.
+deb-config-server: deb-version-guard deb-config-guard-server
 	@mkdir -p $(DEB_DIR)
-	@bash $(DEB_BUILDER) --role config --config-role server --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS) $(DEB_SITE_ARGS)
+	@bash $(DEB_BUILDER) --role config --config-role server --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS) $(call DEB_SITE_ARGS,SERVER)
 
-deb-config-endpoint: deb-version-guard
+deb-config-endpoint: deb-version-guard deb-config-guard-endpoint
 	@mkdir -p $(DEB_DIR)
-	@bash $(DEB_BUILDER) --role config --config-role endpoint --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS) $(DEB_SITE_ARGS) \
+	@bash $(DEB_BUILDER) --role config --config-role endpoint --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS) $(call DEB_SITE_ARGS,ENDPOINT) \
 		$(call deb_arg,--adapters,$(DEB_ADAPTERS))
 
 # Builds the optional Provider CLI package. It is deliberately not part of `deb`:
@@ -712,16 +813,92 @@ deb-provider: deb-version-guard
 	@mkdir -p $(DEB_DIR)
 	@bash $(DEB_BUILDER) --role provider --provider-type $(DEB_PROVIDER_TYPE) --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS)
 
-# Builds the whole release set, including the optional Provider package. `deb`
-# stays Provider-free on purpose (see deb-provider above), so a release that
-# ships a Provider needs a target that names both. It is an aggregate rather than
-# a widened `deb`, because widening `deb` would make every Endpoint deployment
-# depend on one Provider again.
+# Builds the ac_tool plugin package. It is deliberately not part of `deb`, for
+# the same reason the Provider is not: `deb` is the set every Endpoint
+# deployment needs, and a plugin is an optional capability that a site enables
+# explicitly. `deb-all` is the release set, so the plugin belongs there.
 #
-# The Provider is built second, never first: `deb` begins by removing
-# $(DEB_DIR)/agent-cluster-*.deb, and the Provider package name matches that glob,
-# so a Provider built before `deb` would be deleted by `deb` itself.
-deb-all: deb deb-provider
+# The package is built by the plugin's own Makefile, which drives the host-level
+# `dev-tools deb-build-cython-py3` packager. This repository does not
+# reimplement that packaging path: a second implementation would be a second
+# answer to how a Cython plugin is packaged, and the two would disagree the
+# first time only one of them was edited.
+#
+# The plugin builds into its own output directory and the package is copied into
+# DEB_DIR afterwards, because its `build-deb` removes its output directory
+# recursively before building. Pointing it at DEB_DIR would delete the role
+# packages this run had just produced, and the failure would look like a missing
+# package rather than a deleted one.
+#
+# The version scheme is passed explicitly so the plugin package carries the same
+# version as the role packages. A development build gets the development form,
+# and a release gets `<VERSION>-<REVISION>`. Without this the plugin would always
+# build a development version, and the archive refuses a directory holding two
+# versions while a release whose plugin names a development build cannot be
+# installed as a set.
+#
+# The copied package is verified against the version the role packages carry, so
+# a plugin that silently built a different version stops the release here rather
+# than at the archive or, worse, after the tag exists.
+deb-plugin: deb-version-guard
+	@[ -n "$(DEB_DIR)" ] || { echo "DEB_DIR is empty; refusing to build" >&2; exit 1; }
+	@[ -n "$(PLUGIN_DIR)" ] || { echo "PLUGIN_DIR is empty; refusing to build" >&2; exit 1; }
+	@[ -d "$(PLUGIN_DIR)" ] || { echo "ERROR: the ac_tool plugin directory [$(PLUGIN_DIR)] does not exist; the release set cannot include a package that is not in this repository" >&2; exit 1; }
+	@mkdir -p $(DEB_DIR)
+	@$(MAKE) --no-print-directory -C $(PLUGIN_DIR) build-deb \
+		OUTPUT_DIR=$(PLUGIN_OUTPUT_DIR) \
+		VERSION_SCHEME=$(PLUGIN_VERSION_SCHEME) \
+		RELEASE_REQUESTED=$(PLUGIN_RELEASE_REQUESTED) \
+		$(PLUGIN_REVISION_ARG)
+	@# A plugin package left by an earlier build is removed before the copy, so
+	@# exactly one plugin package is present afterwards whatever the entry point.
+	@# `deb-clean` also removes it, but `make deb-all` can be run without a clean,
+	@# and a stale package carrying an older version would then abort the archive
+	@# on its mixed-version check.
+	@rm -f $(DEB_DIR)/$(PLUGIN_PACKAGE)-*.deb
+	@# Exactly one package must be produced. A glob that matches two files is the
+	@# state where `dpkg -i *.deb` installs whichever the shell expands last, so an
+	@# ambiguous match is refused rather than resolved by picking the first.
+	@shopt -s nullglob; \
+	built=($(PLUGIN_OUTPUT_DIR)/$(PLUGIN_PACKAGE)-*.deb); \
+	if [ "$${#built[@]}" -eq 0 ]; then \
+		echo "ERROR: the plugin build produced no $(PLUGIN_PACKAGE) package in $(PLUGIN_OUTPUT_DIR)" >&2; exit 1; \
+	fi; \
+	if [ "$${#built[@]}" -gt 1 ]; then \
+		echo "ERROR: $${#built[@]} $(PLUGIN_PACKAGE) packages in $(PLUGIN_OUTPUT_DIR); a release must name exactly one artifact" >&2; \
+		printf '  %s\n' "$${built[@]}" >&2; exit 1; \
+	fi; \
+	cp -p "$${built[0]}" $(DEB_DIR)/ || exit 1; \
+	echo "plugin package: $(DEB_DIR)/$$(basename "$${built[0]}")"
+	@# The copied package must carry the version the role packages carry. The
+	@# expected value is the pinned one when `deb` resolved it, and otherwise the
+	@# version this build would produce, so the check works from either entry point.
+	@expected="$(DEB_VERSION_PINNED)"; \
+	if [ -z "$$expected" ]; then \
+		expected=$$(bash $(DEB_BUILDER) --print-version $(call deb_arg,--revision,$(DEB_REVISION))) || exit 1; \
+	fi; \
+	actual=$$(dpkg-deb -f $(DEB_DIR)/$(PLUGIN_PACKAGE)-*.deb Version 2>/dev/null); \
+	if [ "$$actual" != "$$expected" ]; then \
+		echo "ERROR: the plugin package carries version [$$actual] but the role packages carry [$$expected]; a release set must carry one version" >&2; \
+		exit 1; \
+	fi; \
+	echo "plugin package version matches the release set: $$actual"
+
+# Builds the whole release set: every role package, the optional Provider package
+# and the ac_tool plugin package. `deb` stays Provider-free and plugin-free on
+# purpose (see deb-provider and deb-plugin above), so a release that ships them
+# needs a target that names all three. It is an aggregate rather than a widened
+# `deb`, because widening `deb` would make every Endpoint deployment depend on
+# one Provider and one plugin again.
+#
+# The Provider and the plugin are built after `deb`, never before: `deb` begins
+# by removing $(DEB_DIR)/agent-cluster-*.deb, and the Provider package name
+# matches that glob, so a Provider built before `deb` would be deleted by `deb`
+# itself. The plugin package name does not match that glob, which is exactly why
+# `deb-clean` removes it separately: a plugin package left by an earlier build
+# would otherwise survive into this run and abort the archive on its
+# mixed-version check.
+deb-all: deb deb-provider deb-plugin
 
 # Verifies the mechanical half of the release conditions, and refuses when any of
 # them fails. It is a pre-tag gate: the tag must NOT exist yet, because the release
@@ -772,10 +949,8 @@ release-check:
 	if [ "$$committed" != "$$version" ]; then \
 		echo "ERROR: HEAD contains VERSION '$$committed' but the file says $$version" >&2; exit 1; \
 	fi; \
-	if git rev-parse -q --verify "refs/tags/v$$version" >/dev/null 2>&1; then \
-		echo "ERROR: tag v$$version already exists; a release is never retagged, so a repackaging of this version needs REVISION=2 and a new upstream version needs a new VERSION" >&2; exit 1; \
-	fi; \
-	echo "release conditions hold for $$version-$(REVISION); the tag v$$version does not exist yet"
+	bash $(RELEASE_TAG_SCRIPT) check --repo "$(CURDIR)" --version "$$version" --revision "$(REVISION)" || exit 1; \
+	echo "release conditions hold for $$version-$(REVISION)"
 
 # Builds, tags and pushes one authorised release, and does the whole chain in one
 # command. Running this target is the human approval: the script cannot verify who
@@ -816,6 +991,7 @@ release-check:
 REVISION ?= 1
 release:
 	@$(MAKE) --no-print-directory release-check
+	@$(MAKE) --no-print-directory deb-config-guard-server deb-config-guard-endpoint
 	@echo "releasing $(RELEASE_VERSION)-$(REVISION)"
 	@$(MAKE) --no-print-directory deb-clean
 	@$(MAKE) --no-print-directory deb-all DEB_REVISION=$(REVISION) DEB_RELEASE_REQUESTED=1 DEB_SITE=$(DEB_SITE)
@@ -830,13 +1006,7 @@ release:
 		--archive-root $(RELEASE_ARCHIVE_ROOT) \
 		--project $(PROJECT_NAME) || exit 1
 	@version=$$(tr -d '[:space:]' < VERSION); \
-	git tag -a "v$$version" -m "release $$version" || exit 1; \
-	git push origin "v$$version" || exit 1; \
-	remote=$$(git ls-remote --tags origin "refs/tags/v$$version" 2>/dev/null | head -1); \
-	if [ -z "$$remote" ]; then \
-		echo "ERROR: tag v$$version was created locally but is not on the remote" >&2; exit 1; \
-	fi; \
-	echo "tag v$$version pushed and verified on the remote"
+	bash $(RELEASE_TAG_SCRIPT) create --repo "$(CURDIR)" --version "$$version" --revision "$(REVISION)" || exit 1
 
 # Builds every package. Packages left by an earlier version are removed first: a
 # directory holding two versions of the same package is what `dpkg -i *.deb`
@@ -862,6 +1032,7 @@ deb:
 	@[ -n "$(DEB_SITE)" ] || { echo "DEB_SITE is empty; a config package name carries its site, so pass DEB_SITE=<site>" >&2; exit 1; }
 	@[ -z "$(DEB_VERSION)" ] || { echo "DEB_VERSION is not a site value; the product version comes from the VERSION file, so change that file and commit it" >&2; exit 1; }
 	@[ -z "$(DEB_REVISION)" ] || [ "$(DEB_RELEASE_REQUESTED)" = "1" ] || { echo "DEB_REVISION decides a release, so it is not a site value; run 'make release REVISION=$(DEB_REVISION)' instead" >&2; exit 1; }
+	@$(MAKE) --no-print-directory deb-config-guard-server deb-config-guard-endpoint
 	@rm -f $(DEB_DIR)/agent-cluster-*.deb
 	@version=$$(bash $(DEB_BUILDER) --print-version $(call deb_arg,--revision,$(DEB_REVISION))) || exit 1; \
 	echo "building version $$version"; \
@@ -898,12 +1069,22 @@ deb-inspect:
 # the two are independent overrides. Both are guarded against an empty value: an
 # empty override would turn the removal into a path relative to the filesystem
 # root, which is never what the caller meant.
+#
+# The plugin package is removed by its own name, because it does not match the
+# `agent-cluster-*` glob. Leaving it behind is not cosmetic: it would survive into
+# the next build, and the archive refuses a directory holding two versions, so a
+# stale plugin package would abort a later release at the archive step. The
+# plugin's own output directory is cleared as well, so a package built there by an
+# earlier run cannot be copied into DEB_DIR by a later one.
 deb-clean:
 	@[ -n "$(DEB_DIR)" ] || { echo "DEB_DIR is empty; refusing to clean" >&2; exit 1; }
 	@[ -n "$(DEB_BUILD_DIR)" ] || { echo "DEB_BUILD_DIR is empty; refusing to clean" >&2; exit 1; }
+	@[ -n "$(PLUGIN_OUTPUT_DIR)" ] || { echo "PLUGIN_OUTPUT_DIR is empty; refusing to clean" >&2; exit 1; }
 	rm -rf $(DEB_BUILD_DIR)
 	rm -f $(DEB_DIR)/agent-cluster-*.deb
-	@echo "removed $(DEB_BUILD_DIR) and $(DEB_DIR)/*.deb"
+	rm -f $(DEB_DIR)/$(PLUGIN_PACKAGE)-*.deb
+	rm -rf $(PLUGIN_OUTPUT_DIR)
+	@echo "removed $(DEB_BUILD_DIR), $(DEB_DIR)/*.deb and $(PLUGIN_OUTPUT_DIR)"
 
 # Archive the packages already in DEB_DIR. Separate from `deb` on purpose: a
 # development build carries a timestamped version, so archiving every one of them

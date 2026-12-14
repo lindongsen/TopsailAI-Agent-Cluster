@@ -94,6 +94,17 @@ func runVerifier(t *testing.T, releaseVersion, baseVersion, packageVersion, imag
 		t.Fatalf("cannot create the stub package: %v", err)
 	}
 
+	// The plugin package is part of the release set, so the fixture must contain
+	// it: the verifier checks it unconditionally, and a fixture holding only the
+	// role packages would fail on a missing plugin before reaching the image
+	// verdict each of these cases is about. Its name is the hyphenated form the
+	// Cython packager produces, with no `_<arch>` suffix, which is also why the
+	// verifier reads its version from the control file instead of the filename.
+	pluginPath := filepath.Join(debDir, "topsailai-plugin-ac-tool-"+releaseVersion+".deb")
+	if err := os.WriteFile(pluginPath, []byte("stub plugin package\n"), 0o644); err != nil {
+		t.Fatalf("cannot create the stub plugin package: %v", err)
+	}
+
 	stubDir := stubTools(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), verifierRunTimeout)

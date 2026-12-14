@@ -74,23 +74,33 @@ BASE_VERSION := $(shell cat $(VERSION_FILE) 2>/dev/null)
 COMMIT_SHORT := $(shell git -C $(PROJECT_HOME) rev-parse --short HEAD 2>/dev/null)
 COMMIT_TIME  := $(shell TZ=UTC git -C $(PROJECT_HOME) show -s --format=%cd --date=format:%Y%m%d%H%M%S HEAD 2>/dev/null)
 
-# The scheme a development build must use, forwarded as -s. The packager
-# prefers this over build/build.yaml, so a build never modifies a tracked file
-# to select its own behaviour. An unknown name is rejected by the packager.
+# The version scheme, forwarded as -s. The packager prefers it over
+# build/build.yaml, so a build never modifies a tracked file to select its own
+# behaviour. An unknown name is rejected by the packager.
 #
-# Locked with `override` on purpose: `make build-deb VERSION_SCHEME=semver-release`
-# must not turn a development build into a release. The release path is the
-# Agent Cluster `make release`, and nothing here.
-override VERSION_SCHEME := semver-dev
+# It is a parameter rather than a constant because the Agent Cluster release
+# builds this package beside five role packages, and all six must carry one
+# version: the archive refuses a directory holding two versions, and a release
+# whose plugin package names a development build cannot be installed as a set.
+# A bare `make build-deb` still produces a development package, which is what a
+# standalone build must produce.
+#
+# The release form is not reachable by naming the scheme alone. It requires
+# RELEASE_REQUESTED=1 and a positive REVISION, the same opt-in the Agent Cluster
+# `deb` target uses, so `make build-deb VERSION_SCHEME=semver-release` is refused
+# instead of silently turning a development build into a release.
+VERSION_SCHEME ?= semver-dev
+RELEASE_REQUESTED :=
 
-# The version a development build must produce, derived here from the version
-# source and the commit. Locked for the same reason: a caller-supplied
+# The version this build must produce, derived here from the version source and
+# the commit for a development build, or from the revision for a release build.
+# Locked with `override` for the same reason as before: a caller-supplied
 # expectation would make the guard compare the artifact against the caller's own
 # claim, which proves nothing about what was built.
-override EXPECTED_VERSION := $(BASE_VERSION)-0.dev$(COMMIT_TIME).$(COMMIT_SHORT)
+override EXPECTED_VERSION := $(if $(filter semver-release,$(VERSION_SCHEME)),$(BASE_VERSION)-$(REVISION),$(BASE_VERSION)-0.dev$(COMMIT_TIME).$(COMMIT_SHORT))
 
-# The release revision. It is shown by `version` and never used by a build here,
-# because this plugin is not released on its own.
+# The release revision. It is packaging metadata, never a plugin version: this
+# plugin has no version of its own and is released only with the Agent Cluster.
 REVISION ?= 1
 RELEASE_VERSION = $(BASE_VERSION)-$(REVISION)
 
@@ -162,11 +172,40 @@ fi; \
 echo "==> Version contract satisfied: $$actual"
 endef
 
-.PHONY: build-deb version verify-version verify-version-source verify-deb-version test clean release help
+.PHONY: build-deb version verify-version verify-version-source verify-deb-version verify-release-request test clean release help
+
+# Refuses a release build that nobody asked for, and refuses a release revision
+# that dpkg would reject. The Agent Cluster `deb` target carries the same two
+# refusals, so a release built from either entry point is authorised the same
+# way: an explicit request plus a positive integer revision.
+#
+# The scheme alone is not enough. `make build-deb VERSION_SCHEME=semver-release`
+# would otherwise produce a package claiming to be a release of a version no
+# human approved, and the artifact would look identical to an authorised one.
+verify-release-request:
+	@case "$(VERSION_SCHEME)" in \
+		semver-dev|semver-release|timestamp) ;; \
+		*) echo "ERROR: unknown VERSION_SCHEME [$(VERSION_SCHEME)]; accepted: semver-dev, semver-release, timestamp" >&2; exit 1 ;; \
+	esac; \
+	if [ "$(VERSION_SCHEME)" = "semver-release" ]; then \
+		if [ "$(RELEASE_REQUESTED)" != "1" ]; then \
+			echo "ERROR: VERSION_SCHEME=semver-release needs RELEASE_REQUESTED=1." >&2; \
+			echo "       A release package is built by the Agent Cluster release path, which passes that marker; naming the scheme alone must not turn a development build into a release." >&2; \
+			exit 1; \
+		fi; \
+		case "$(REVISION)" in \
+			''|*[!0-9]*) echo "ERROR: REVISION [$(REVISION)] is not a positive integer" >&2; exit 1 ;; \
+			0) echo "ERROR: REVISION must be 1 or greater; 0 is reserved for development builds" >&2; exit 1 ;; \
+		esac; \
+	fi
 
 ## Build the ac_tool deb package
-build-deb: verify-version
+build-deb: verify-version verify-release-request
 	@echo "==> Building ac_tool deb package (install target: $(PLUGIN_HOME))..."
+	@# Refuse an empty output directory before removing anything. The removal
+	@# below is recursive, and an empty value would make it a path relative to
+	@# the filesystem root, which is never what the caller meant.
+	@[ -n "$(OUTPUT_DIR)" ] || { echo "OUTPUT_DIR is empty; refusing to build" >&2; exit 1; }
 	@# Clear the output directory before building. The artifact guard reads "the
 	@# newest deb in OUTPUT_DIR", so a package left by an earlier build can be
 	@# read instead of the one just produced. Measured 2026-12-12: this folder
@@ -176,7 +215,9 @@ build-deb: verify-version
 	@rm -rf $(OUTPUT_DIR)
 	@mkdir -p $(OUTPUT_DIR)
 	@# The scheme is passed as -s, which the packager prefers over build.yaml, so
-	@# no build has to modify a tracked file to select its own behaviour.
+	@# no build has to modify a tracked file to select its own behaviour. REVISION
+	@# is exported because the packager reads it from the environment for the
+	@# release form, and it is ignored by the development form.
 	@REVISION=$(REVISION) $(DEV_TOOLS) deb-build-cython-py3 -p $(PROJECT_HOME) -o $(OUTPUT_DIR) -s $(VERSION_SCHEME) || exit 1; \
 	$(call VERIFY_DEB_VERSION,)
 	@echo "==> Done. deb packages are in $(OUTPUT_DIR)/"

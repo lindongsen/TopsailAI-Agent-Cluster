@@ -398,16 +398,24 @@ func TestMakefileRequiresAnExplicitReleaseTarget(t *testing.T) {
 	// approval. A release that needs the operator to remember a follow-up
 	// command is a release that will be half-done, so the tag is created here
 	// rather than printed as a next step.
-	if !strings.Contains(makefile, "\tgit tag -a \"v$$version\"") {
+	//
+	// The tag step lives in scripts/release-tag.sh, for the reason stated at the
+	// top of verify-release-artifacts.sh: an inline recipe condition has no seam a
+	// test can run, and the condition that used to live here never read the
+	// revision its own message told the operator to pass. The recipe must still
+	// invoke it, and the script must still create, push and verify the tag, so the
+	// property is asserted on both sides rather than dropped.
+	if !strings.Contains(makefile, "bash $(RELEASE_TAG_SCRIPT) create") {
 		t.Fatal("the release target does not create the tag, so a release leaves the tag local and has published nothing")
 	}
-	if !strings.Contains(makefile, "\tgit push origin \"v$$version\"") {
-		t.Fatal("the release target does not push the tag, so the release is invisible to every other checkout and to CI")
+	tagScript, err := os.ReadFile(filepath.Join("..", "..", "scripts", "release-tag.sh"))
+	if err != nil {
+		t.Fatalf("cannot read scripts/release-tag.sh: %v", err)
 	}
-	// The push is verified rather than assumed, because a push can report
-	// success for a ref that never landed.
-	if !strings.Contains(makefile, "git ls-remote --tags origin") {
-		t.Fatal("the release target does not verify the tag reached the remote")
+	for _, want := range []string{`git -C "$REPO" tag -a "$TAG"`, `git -C "$REPO" push "$REMOTE" "$TAG"`, "ls-remote --tags"} {
+		if !strings.Contains(string(tagScript), want) {
+			t.Fatalf("scripts/release-tag.sh does not contain %q, so the release publishes no verified tag", want)
+		}
 	}
 
 	// Both artifacts are verified before the tag is created. A tag names a
@@ -466,7 +474,14 @@ func TestPlainDebRefusesAReleaseRevision(t *testing.T) {
 
 	// `release` sets the marker, which is what lets it through. Without this the
 	// guard would block the one target allowed to pass it.
-	if !strings.Contains(makefile, "deb DEB_REVISION=$(REVISION) DEB_RELEASE_REQUESTED=1") {
+	//
+	// The assertion names the pairing rather than the target it is passed to.
+	// `release` calls `deb-all` so the release set includes the optional Provider
+	// and the ac_tool plugin, and an assertion pinned to `deb` failed on a
+	// Makefile that was correct: the marker was set, on the aggregate target.
+	// What the guard needs is that a release revision is always accompanied by
+	// the marker, so that is what is asserted.
+	if !strings.Contains(makefile, "DEB_REVISION=$(REVISION) DEB_RELEASE_REQUESTED=1") {
 		t.Fatal("the release target does not set the marker, so the guard blocks the only target allowed to supply a release revision")
 	}
 
@@ -524,12 +539,27 @@ func TestPlainDebRefusesASuppliedProductVersion(t *testing.T) {
 
 	// Every package target depends on the guard. `deb` alone is not enough,
 	// because each single-package target is a public entry point.
+	//
+	// The dependency list is matched by prefix rather than by the whole line,
+	// because the config targets carry a second guard that refuses a missing
+	// site configuration. Requiring the exact line would make this test fail
+	// for a correct Makefile and invite weakening the config guard instead.
 	for _, target := range []string{
 		"deb-node", "deb-server", "deb-endpoint",
 		"deb-config-server", "deb-config-endpoint", "deb-provider",
 	} {
-		if !strings.Contains(makefile, target+": deb-version-guard\n") {
+		if !strings.Contains(makefile, target+": deb-version-guard") {
 			t.Fatalf("%s does not depend on the version guard, so it accepts a supplied product version", target)
+		}
+	}
+
+	// The config targets additionally depend on the guard that refuses a
+	// missing site configuration, so a config package can never be built from
+	// the example template by accident.
+	for _, target := range []string{"deb-config-server", "deb-config-endpoint"} {
+		role := strings.TrimPrefix(target, "deb-config-")
+		if !strings.Contains(makefile, target+": deb-version-guard deb-config-guard-"+role) {
+			t.Fatalf("%s does not depend on the %s config guard, so it can silently package the example template", target, role)
 		}
 	}
 
@@ -572,12 +602,26 @@ func TestReleaseCheckRefusesAnExistingTag(t *testing.T) {
 		t.Fatal("release-check still requires HEAD to be tagged, so it can only pass after the release it was meant to guard")
 	}
 
-	// The new shape asks whether the tag exists and refuses when it does.
-	if !strings.Contains(makefile, `git rev-parse -q --verify "refs/tags/v$$version"`) {
-		t.Fatal("release-check does not test whether the tag already exists, so a retag can pass the gate")
+	// The gate asks whether the tag exists and refuses when it does, and it does
+	// so through scripts/release-tag.sh. The decision moved into a script because
+	// the inline condition it replaced never read $(REVISION): it refused
+	// REVISION=2 exactly as it refused REVISION=1 while its message told the
+	// operator to pass REVISION=2, so the remedy it named was unreachable. A
+	// recipe-text assertion cannot see that, which is why the property is now
+	// asserted by executing the decision (release_tag_test.go) and the recipe is
+	// only required to invoke it.
+	if !strings.Contains(makefile, "bash $(RELEASE_TAG_SCRIPT) check") {
+		t.Fatal("release-check does not run the tag guard, so a retag can pass the gate")
 	}
-	if !strings.Contains(makefile, "a release is never retagged") {
-		t.Fatal("release-check does not explain why an existing tag is refused, so the refusal reads as a bug")
+	tagScript, err := os.ReadFile(filepath.Join("..", "..", "scripts", "release-tag.sh"))
+	if err != nil {
+		t.Fatalf("cannot read scripts/release-tag.sh: %v", err)
+	}
+	if !strings.Contains(string(tagScript), `refs/tags/${TAG}`) {
+		t.Fatal("the tag guard does not test whether the tag already exists, so a retag can pass the gate")
+	}
+	if !strings.Contains(string(tagScript), "a release is never retagged") {
+		t.Fatal("the tag guard does not explain why an existing tag is refused, so the refusal reads as a bug")
 	}
 
 	// The VERSION change must be committed, and that is a different question

@@ -100,10 +100,22 @@ func TestReleaseRecipeKeepsMakeAndGitOnSeparateLines(t *testing.T) {
 	// The tag must still be created and pushed by the release, so the split must
 	// not have dropped them. A rehearsal-safe recipe that never tags has released
 	// nothing.
+	//
+	// The tag step is a script call now, so the recipe is asserted to invoke it and
+	// the script is asserted to do the work. Asserting only the recipe would pass
+	// for a script that creates nothing; asserting only the script would pass for a
+	// recipe that never calls it.
 	joined := strings.Join(recipe, "\n")
-	for _, want := range []string{"git tag -a", "git push origin"} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("the release recipe no longer contains %q, so the release publishes no tag", want)
+	if !strings.Contains(joined, "bash $(RELEASE_TAG_SCRIPT) create") {
+		t.Fatal("the release recipe no longer creates the tag, so the release publishes no tag")
+	}
+	tagScript, err := os.ReadFile(filepath.Join("..", "..", "scripts", "release-tag.sh"))
+	if err != nil {
+		t.Fatalf("cannot read scripts/release-tag.sh: %v", err)
+	}
+	for _, want := range []string{`git -C "$REPO" tag -a "$TAG"`, `git -C "$REPO" push "$REMOTE" "$TAG"`} {
+		if !strings.Contains(string(tagScript), want) {
+			t.Fatalf("scripts/release-tag.sh does not contain %q, so the release publishes no tag", want)
 		}
 	}
 }
