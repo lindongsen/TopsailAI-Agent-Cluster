@@ -57,9 +57,18 @@ approval is a prepared release nobody authorised; approval without a committed `
 to tag.
 
 ```text
-make deb DEB_SITE=<site>
+make deb DEB_SITE=<site> \
+     DEB_CONFIG_SERVER=<site server node.conf> \
+     DEB_CONFIG_ENDPOINT=<site endpoint node.conf>
 make image-build
 ```
+
+A config package carries one site's addresses and TLS identity, so it is never built from the
+example template. The builder refuses a config package with no `--config`, and `make deb` refuses
+before compiling anything, because a package built from `conf/node.<role>.conf.example` installs a
+loopback configuration over the site's real one. Each config role needs its own file: the builder
+compares the file's `ROLE` against the role being packaged, so one file cannot serve both. For a
+local packaging check that is not deployed, pass `DEB_ALLOW_EXAMPLE_CONFIG=1` instead.
 
 Both produce a development build by default, whatever the tree state. A development build carries
 `0.x.y-0.dev<commit-time>.<short-commit>`, takes no `v0.x.y` tag, and does not move `latest`. A clean

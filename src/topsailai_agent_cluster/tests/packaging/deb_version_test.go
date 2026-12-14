@@ -531,12 +531,27 @@ func TestPlainDebRefusesASuppliedProductVersion(t *testing.T) {
 
 	// Every package target depends on the guard. `deb` alone is not enough,
 	// because each single-package target is a public entry point.
+	//
+	// The dependency list is matched by prefix rather than by the whole line,
+	// because the config targets carry a second guard that refuses a missing
+	// site configuration. Requiring the exact line would make this test fail
+	// for a correct Makefile and invite weakening the config guard instead.
 	for _, target := range []string{
 		"deb-node", "deb-server", "deb-endpoint",
 		"deb-config-server", "deb-config-endpoint", "deb-provider",
 	} {
-		if !strings.Contains(makefile, target+": deb-version-guard\n") {
+		if !strings.Contains(makefile, target+": deb-version-guard") {
 			t.Fatalf("%s does not depend on the version guard, so it accepts a supplied product version", target)
+		}
+	}
+
+	// The config targets additionally depend on the guard that refuses a
+	// missing site configuration, so a config package can never be built from
+	// the example template by accident.
+	for _, target := range []string{"deb-config-server", "deb-config-endpoint"} {
+		role := strings.TrimPrefix(target, "deb-config-")
+		if !strings.Contains(makefile, target+": deb-version-guard deb-config-guard-"+role) {
+			t.Fatalf("%s does not depend on the %s config guard, so it can silently package the example template", target, role)
 		}
 	}
 

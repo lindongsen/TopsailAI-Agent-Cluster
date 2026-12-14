@@ -168,6 +168,10 @@ func buildDebPackagesOnce() (map[string]*debPackage, error) {
 	if err != nil {
 		return nil, err
 	}
+	serverSiteConfig, err := writeServerSiteConfig(work)
+	if err != nil {
+		return nil, err
+	}
 
 	packages := make(map[string]*debPackage, 5)
 	// The binary packages carry no site data, so they are built without a
@@ -222,8 +226,14 @@ func buildDebPackagesOnce() (map[string]*debPackage, error) {
 				"--ca", filepath.Join(certs, "ca.pem"),
 			)
 		}
-		if build.configRole == "endpoint" {
+		// Each config package carries the site file for its own role. The
+		// builder refuses a file whose ROLE does not match the package, so one
+		// file cannot serve both roles; a real release supplies one per role.
+		switch build.configRole {
+		case "endpoint":
 			args = append(args, "--config", siteConfig)
+		case "server":
+			args = append(args, "--config", serverSiteConfig)
 		}
 		command := exec.Command("bash", args...)
 		command.Dir = root
@@ -257,6 +267,27 @@ func writeSiteConfig(work string) (string, error) {
 		"",
 	}, "\n")
 	path := filepath.Join(work, "site.endpoint.conf")
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// writeServerSiteConfig writes a server site configuration.
+//
+// A server config package needs its own file rather than the endpoint one: the
+// builder compares the file's ROLE against the role being packaged and refuses a
+// mismatch, so one file cannot serve both roles. The fixture therefore supplies
+// one per role, which is also what a real release does.
+func writeServerSiteConfig(work string) (string, error) {
+	body := strings.Join([]string{
+		"ROLE=server",
+		"SERVER_ID=deb-test",
+		"LISTEN_ADDRESS=127.0.0.1:53680",
+		"CHANNEL_LISTEN_ADDRESS=127.0.0.1:53943",
+		"",
+	}, "\n")
+	path := filepath.Join(work, "site.server.conf")
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		return "", err
 	}

@@ -173,10 +173,12 @@ CLI_TEST_PKGS := ./internal/client ./internal/tui ./src/main/agent-cluster-cli
 #   make deb-config-endpoint DEB_SITE=ai-dev DEB_CONFIG=conf/site/node.conf \
 #        DEB_CERT=... DEB_KEY=... DEB_CA=...
 #
-# The defaults build a config package from the example configuration and the
-# development certificates, which is enough to exercise the packaging path
-# locally. DEB_SITE has no default because a config package name must name its
-# site; the builder refuses a config build without it.
+# A config package is never built from the example configuration. The builder
+# refuses a config build with no --config, because a package built from
+# conf/node.<role>.conf.example installs a loopback configuration over the site's
+# real one; DEB_ALLOW_EXAMPLE_CONFIG=1 opts a local, non-deployed check into the
+# template explicitly. DEB_SITE has no default because a config package name must
+# name its site; the builder refuses a config build without it.
 # The product version comes from the VERSION file and nowhere else, so this is
 # not a site value. It exists only so a user-supplied value can be recognised and
 # refused with a message that names the real source, rather than being silently
@@ -197,7 +199,34 @@ DEB_REVISION :=
 # cannot produce a release package beside a development image.
 DEB_RELEASE_REQUESTED :=
 DEB_ARCH :=
+# Site configuration each config package is built from. A config package carries
+# one site's addresses and TLS identity, so building it from the example template
+# produces a package that installs a loopback configuration over the real one.
+# That happened once: `make release` passed no configuration, the builder fell
+# back to conf/node.<role>.conf.example, and installing the package replaced
+# the node's node.conf with ENDPOINT_ID=local-endpoint and
+# CHANNEL_ADDRESS=wss://127.0.0.1:53943. The cluster dropped to online(3)|
+# offline(1) and was restored from a backup. The fallback is therefore no longer
+# silent: the builder refuses a config package with no --config, and these
+# variables are how a caller supplies one.
+#
+# Two role variables rather than one, because `deb` builds both config roles in a
+# single run and one file cannot satisfy both: the builder compares the file's own
+# ROLE against the role being packaged and refuses a mismatch, so a single
+# DEB_CONFIG makes the second role fail. Measured: `make deb DEB_CONFIG=<endpoint
+# file>` exits 2 at deb-config-server with "declares ROLE=endpoint but the package
+# is built for server".
+#
+# DEB_CONFIG is kept as the single-role form, so `make deb-config-endpoint
+# DEB_CONFIG=...` still works; it applies to whichever role is being built.
 DEB_CONFIG :=
+DEB_CONFIG_SERVER :=
+DEB_CONFIG_ENDPOINT :=
+# Opts a local build into the example template on purpose. It exists so the
+# documented local packaging path still works, and it is deliberately a separate
+# variable rather than an empty DEB_CONFIG: an unset variable must never mean
+# "ship the loopback template", because that is the defect this replaces.
+DEB_ALLOW_EXAMPLE_CONFIG :=
 DEB_CERT :=
 DEB_KEY :=
 DEB_CA :=
@@ -246,11 +275,26 @@ deb_arg = $(if $(strip $(2)),$(1) $(2))
 DEB_COMMON_ARGS = $(call deb_arg,--version,$(DEB_VERSION_PINNED)) \
                   $(call deb_arg,--revision,$(DEB_REVISION)) \
                   $(call deb_arg,--arch,$(DEB_ARCH))
+# Selects the configuration for one config role. The role-specific variable wins
+# and DEB_CONFIG is the fallback, so a single-role build keeps working while a
+# whole-set build can supply one file per role.
+#
+# The argument is the uppercase role name, because the variable it selects is
+# spelled DEB_CONFIG_SERVER and DEB_CONFIG_ENDPOINT. Passing the lowercase role
+# would build the name DEB_CONFIG_server, which is a different and always-empty
+# variable, so the lookup would silently fall through to DEB_CONFIG and the
+# per-role file would never be read.
+deb_config_for_role = $(if $(strip $(DEB_CONFIG_$(1))),$(DEB_CONFIG_$(1)),$(DEB_CONFIG))
+# The site arguments are a function of the config role rather than a plain
+# variable, because the two config packages in one `deb` run need different
+# configuration files. A plain variable would hand the same file to both, and the
+# builder refuses the second role for declaring the first role's ROLE.
 DEB_SITE_ARGS = $(call deb_arg,--site,$(DEB_SITE)) \
-                $(call deb_arg,--config,$(DEB_CONFIG)) \
+                $(call deb_arg,--config,$(call deb_config_for_role,$(1))) \
                 $(call deb_arg,--cert,$(DEB_CERT)) \
                 $(call deb_arg,--key,$(DEB_KEY)) \
-                $(call deb_arg,--ca,$(DEB_CA))
+                $(call deb_arg,--ca,$(DEB_CA)) \
+                $(if $(strip $(DEB_ALLOW_EXAMPLE_CONFIG)),--allow-example-config)
 
 .DEFAULT_GOAL := build
 
@@ -263,7 +307,7 @@ DEB_SITE_ARGS = $(call deb_arg,--site,$(DEB_SITE)) \
         test-live-smoke-modes \
         test-clean \
         bdd integration \
-        deb deb-all deb-version-guard deb-node deb-server deb-endpoint deb-config-server deb-config-endpoint deb-provider deb-plugin \
+        deb deb-all deb-version-guard deb-config-guard-server deb-config-guard-endpoint deb-node deb-server deb-endpoint deb-config-server deb-config-endpoint deb-provider deb-plugin \
         deb-inspect deb-clean archive deb-archive clean release-check release \
         image image-build image-run image-stop image-inspect image-clean \
         server-start server-stop server-restart server-status \
@@ -334,6 +378,11 @@ help:
 	@echo "               DEB_KEY DEB_CA DEB_ADAPTERS"
 	@echo "  Config package: DEB_SITE is required and suffixes the package name,"
 	@echo "                  so two sites produce distinguishable artifacts"
+	@echo "                  DEB_CONFIG_SERVER / DEB_CONFIG_ENDPOINT supply one"
+	@echo "                  site file per role; DEB_CONFIG is the single-role"
+	@echo "                  form. A config package is never built from the"
+	@echo "                  example template: pass DEB_ALLOW_EXAMPLE_CONFIG=1"
+	@echo "                  only for a local check that is not deployed"
 	@echo "  Output paths: DEB_DIR (default $(DEB_DIR))"
 	@echo "                DEB_BUILD_DIR (default $(DEB_BUILD_DIR))"
 	@echo "                override either to write outside the source tree,"
@@ -701,6 +750,22 @@ fmt-check:
 deb-version-guard:
 	@[ -z "$(DEB_VERSION)" ] || { echo "DEB_VERSION is not a site value; the product version comes from the VERSION file, so change that file and commit it" >&2; exit 1; }
 
+# Refuses a config build with no site configuration before any binary is built.
+#
+# The builder refuses the same case, but it is reached only after the large
+# binaries have been compiled, so a release would spend minutes building and then
+# fail at the last step. This guard makes the mistake visible while it is still
+# cheap to correct, and it names the variable to set.
+#
+# One guard per role, because the two config packages need different files: a
+# single check would pass as soon as either file was supplied and leave the other
+# role to fail later.
+deb-config-guard-server:
+	@[ -n "$(strip $(call deb_config_for_role,SERVER))" ] || [ -n "$(strip $(DEB_ALLOW_EXAMPLE_CONFIG))" ] || { echo "no server site configuration; a config package carries one site's addresses and TLS identity, so pass DEB_CONFIG_SERVER=<site server node.conf> (or DEB_CONFIG for a single-role build), or DEB_ALLOW_EXAMPLE_CONFIG=1 for a local packaging check that is not deployed" >&2; exit 1; }
+
+deb-config-guard-endpoint:
+	@[ -n "$(strip $(call deb_config_for_role,ENDPOINT))" ] || [ -n "$(strip $(DEB_ALLOW_EXAMPLE_CONFIG))" ] || { echo "no endpoint site configuration; a config package carries one site's addresses and TLS identity, so pass DEB_CONFIG_ENDPOINT=<site endpoint node.conf> (or DEB_CONFIG for a single-role build), or DEB_ALLOW_EXAMPLE_CONFIG=1 for a local packaging check that is not deployed" >&2; exit 1; }
+
 # Builds one package. The builder derives the version from the VERSION file and
 # the commit, so a package always identifies the commit it was built from.
 deb-node: deb-version-guard
@@ -719,13 +784,17 @@ deb-endpoint: deb-version-guard
 # TLS identity, so it is built per site and is not interchangeable between
 # machines. The binary packages stay generic, which is what keeps a private key out
 # of an artifact that is copied to every node.
-deb-config-server: deb-version-guard
+#
+# The role is passed into DEB_SITE_ARGS so each target reads its own configuration
+# variable. A shared plain variable would hand one file to both roles, and the
+# builder refuses the second role for declaring the first role's ROLE.
+deb-config-server: deb-version-guard deb-config-guard-server
 	@mkdir -p $(DEB_DIR)
-	@bash $(DEB_BUILDER) --role config --config-role server --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS) $(DEB_SITE_ARGS)
+	@bash $(DEB_BUILDER) --role config --config-role server --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS) $(call DEB_SITE_ARGS,SERVER)
 
-deb-config-endpoint: deb-version-guard
+deb-config-endpoint: deb-version-guard deb-config-guard-endpoint
 	@mkdir -p $(DEB_DIR)
-	@bash $(DEB_BUILDER) --role config --config-role endpoint --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS) $(DEB_SITE_ARGS) \
+	@bash $(DEB_BUILDER) --role config --config-role endpoint --dest $(DEB_DIR) --build-dir $(DEB_BUILD_DIR) $(DEB_COMMON_ARGS) $(call DEB_SITE_ARGS,ENDPOINT) \
 		$(call deb_arg,--adapters,$(DEB_ADAPTERS))
 
 # Builds the optional Provider CLI package. It is deliberately not part of `deb`:
@@ -918,6 +987,7 @@ release-check:
 REVISION ?= 1
 release:
 	@$(MAKE) --no-print-directory release-check
+	@$(MAKE) --no-print-directory deb-config-guard-server deb-config-guard-endpoint
 	@echo "releasing $(RELEASE_VERSION)-$(REVISION)"
 	@$(MAKE) --no-print-directory deb-clean
 	@$(MAKE) --no-print-directory deb-all DEB_REVISION=$(REVISION) DEB_RELEASE_REQUESTED=1 DEB_SITE=$(DEB_SITE)
@@ -964,6 +1034,7 @@ deb:
 	@[ -n "$(DEB_SITE)" ] || { echo "DEB_SITE is empty; a config package name carries its site, so pass DEB_SITE=<site>" >&2; exit 1; }
 	@[ -z "$(DEB_VERSION)" ] || { echo "DEB_VERSION is not a site value; the product version comes from the VERSION file, so change that file and commit it" >&2; exit 1; }
 	@[ -z "$(DEB_REVISION)" ] || [ "$(DEB_RELEASE_REQUESTED)" = "1" ] || { echo "DEB_REVISION decides a release, so it is not a site value; run 'make release REVISION=$(DEB_REVISION)' instead" >&2; exit 1; }
+	@$(MAKE) --no-print-directory deb-config-guard-server deb-config-guard-endpoint
 	@rm -f $(DEB_DIR)/agent-cluster-*.deb
 	@version=$$(bash $(DEB_BUILDER) --print-version $(call deb_arg,--revision,$(DEB_REVISION))) || exit 1; \
 	echo "building version $$version"; \

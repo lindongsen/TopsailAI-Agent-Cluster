@@ -56,9 +56,14 @@
 #   --revision  package revision (default: a development revision derived from
 #               the commit; pass 1 only for an authorised release)
 #   --arch      target architecture (default: dpkg --print-architecture)
-#   --config    role configuration template (default: conf/node.<role>.conf.example)
+#   --config    site configuration a config package is built from (required for
+#               --role config; there is no default, because the example template
+#               installs a loopback configuration over the site's real one)
 #   --config-role  role a config package configures: server or endpoint (required
-#               for --role config; it also selects the default template)
+#               for --role config)
+#   --allow-example-config  build a config package from conf/node.<role>.conf.example
+#               on purpose, for a local packaging check. Without it a config build
+#               with no --config is refused.
 #   --site      site identifier that suffixes a config package name, so two sites
 #               produce distinguishable artifacts (required for --role config)
 #   --cert      leaf certificate to embed (default: development certificate)
@@ -99,9 +104,17 @@ VERSION=""
 REVISION=""
 ARCH=""
 CONFIG=""
+# A config package carries one site's addresses and TLS identity, so building it
+# from the example template installs a loopback configuration over the site's real
+# one. That happened once: a release passed no configuration, the template was used
+# silently, and installing the package replaced the node's node.conf with
+# ENDPOINT_ID=local-endpoint and CHANNEL_ADDRESS=wss://127.0.0.1:53943, dropping
+# the cluster to online(3)|offline(1). The fallback is therefore opt-in: a config
+# build with no --config is refused unless the caller asks for the example on
+# purpose, so an unset variable can never mean "ship the loopback template".
+ALLOW_EXAMPLE_CONFIG=""
 # A config package is built per site, so the role it configures cannot be inferred
-# from the package name. --config-role names it explicitly and also selects the
-# default template.
+# from the package name. --config-role names it explicitly.
 CONFIG_ROLE=""
 # A config package carries one site's identity, so two sites build packages with
 # identical names and versions but different contents. dpkg cannot tell them
@@ -145,6 +158,7 @@ while [ $# -gt 0 ]; do
         --revision) REVISION="${2:-}"; shift 2 ;;
         --arch) ARCH="${2:-}"; shift 2 ;;
         --config) CONFIG="${2:-}"; shift 2 ;;
+        --allow-example-config) ALLOW_EXAMPLE_CONFIG=1; shift ;;
         --config-role) CONFIG_ROLE="${2:-}"; shift 2 ;;
         --site) SITE="${2:-}"; shift 2 ;;
         --cert) CERT="${2:-}"; shift 2 ;;
@@ -883,10 +897,44 @@ function build_role_package() {
 # packages stay generic, and it also keeps a private key out of an artifact that
 # is copied to every node.
 function build_config_package() {
+    # A config package is the only artifact that carries site data, so it must be
+    # built from the site's own configuration. Falling back to the example template
+    # is what shipped a loopback configuration to a real cluster: the package
+    # installed cleanly, dpkg reported "Installing new version of config file", and
+    # the node's node.conf became ENDPOINT_ID=local-endpoint with
+    # CHANNEL_ADDRESS=wss://127.0.0.1:53943. Nothing failed at build time, and the
+    # only warning was a line about 127.0.0.1 buried in make output.
+    #
+    # The fallback is therefore opt-in. An unset --config is refused rather than
+    # read as "use the example", because the two cases are indistinguishable at the
+    # call site and only one of them is safe. --allow-example-config states the
+    # intent explicitly, so a local packaging check still works while a release
+    # cannot silently ship the template.
     local template="${CONFIG}"
-    [ -n "${template}" ] ||
+    if [ -z "${template}" ]; then
+        if [ -z "${ALLOW_EXAMPLE_CONFIG}" ]; then
+            die "--config is required for --role config; a config package carries one site's addresses and TLS identity, and building it from conf/node.${EFFECTIVE_ROLE}.conf.example would install a loopback configuration over the site's real one. Pass --config <site node.conf>, or --allow-example-config for a local packaging check that is not deployed"
+        fi
         template="${PROJECT_DIR}/conf/node.${EFFECTIVE_ROLE}.conf.example"
+        warn "building the ${EFFECTIVE_ROLE} config package from the example template because --allow-example-config was given; this package must not be installed on a real node"
+    fi
     [ -f "${template}" ] || die "missing configuration template ${template}"
+    # An explicit --config can still name the example template, or a copy of it, and
+    # that path is indistinguishable from a real site file at the call site: the
+    # build exits 0 and the package installs a loopback configuration. Measured:
+    # `--config conf/node.endpoint.conf.example` exited 0 and produced a package
+    # whose node.conf was byte-identical to the template, with only a warning. The
+    # check is therefore on the content, not only on the path, so a renamed copy is
+    # refused too. --allow-example-config remains the one way to say "I meant this".
+    if [ -z "${ALLOW_EXAMPLE_CONFIG}" ]; then
+        local example="${PROJECT_DIR}/conf/node.${EFFECTIVE_ROLE}.conf.example"
+        if [ "${template}" = "${example}" ]; then
+            die "--config names the example template ${example}; a config package built from it installs a loopback configuration over the site's real one. Pass the site's own node.conf, or --allow-example-config for a local packaging check that is not deployed"
+        fi
+        if [ -f "${example}" ] && cmp -s "${template}" "${example}"; then
+            die "--config ${template} is byte-identical to the example template ${example}; a config package built from it installs a loopback configuration over the site's real one. Pass the site's own node.conf, or --allow-example-config for a local packaging check that is not deployed"
+        fi
+    fi
     warn_placeholders "${template}"
     # The configuration file decides which role the launcher starts, because
     # agent-clusterctl reads ROLE from it and nothing else. A config package built

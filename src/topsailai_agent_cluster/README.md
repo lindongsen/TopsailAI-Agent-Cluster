@@ -109,12 +109,21 @@ make deb DEB_DIR=/srv/artifacts/deb DEB_BUILD_DIR=/var/tmp/agent-cluster-build
 ```
 
 A real deployment supplies its own site configuration and TLS material to the config package,
-because the default build uses the example configuration and the development certificates. The site
-identifier is required, because it suffixes the package name:
+because the development certificates are not a site identity. The site identifier is required,
+because it suffixes the package name:
 
 ```bash
 make deb-config-endpoint DEB_SITE=ai-dev DEB_CONFIG=conf/site/node.conf \
      DEB_CERT=site/node.pem DEB_KEY=site/node-key.pem
+```
+
+A config package is built from a site configuration and never from the example template. The
+builder refuses a config package with no `--config`, because a package built from
+`conf/node.<role>.conf.example` installs a loopback configuration over the site's real one. For a
+local packaging check that is not deployed, opt in explicitly:
+
+```bash
+make deb-config-endpoint DEB_SITE=local-check DEB_ALLOW_EXAMPLE_CONFIG=1
 ```
 
 The site arguments apply only to the config packages. The binary packages ignore them, so a binary
@@ -122,12 +131,18 @@ built once can be reused for every machine while each site rebuilds only its own
 
 One `make deb` run resolves the version once and pins it for every package, so the set is always
 internally consistent: each package depends on the exact controller version that was built beside
-it. Pass `DEB_VERSION` to label a release explicitly, and `DEB_SITE` because the set includes a
-config package:
+it. `DEB_SITE` is required because the set includes config packages, and each config role needs its
+own file: one file cannot serve both, because the builder compares the file's `ROLE` against the
+role being packaged and refuses a mismatch.
 
 ```bash
-make deb DEB_VERSION=1.0.0 DEB_SITE=ai-dev
+make deb DEB_SITE=ai-dev \
+     DEB_CONFIG_SERVER=conf/site/server.conf \
+     DEB_CONFIG_ENDPOINT=conf/site/endpoint.conf
 ```
+
+`DEB_CONFIG` remains the single-role form, so `make deb-config-endpoint DEB_CONFIG=...` still works.
+The product version comes from the `VERSION` file and is never passed as a variable.
 
 Install on the target node. The binary package pulls its config package, so both are named
 explicitly here to make the pairing visible:
