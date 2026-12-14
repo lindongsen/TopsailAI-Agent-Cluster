@@ -47,10 +47,19 @@ func topsailaiDescriptor(control controlCatalog, platform platformCapabilities) 
 			MaxRecords:     10_000,
 		},
 		Concurrency: concurrencyLimits{
-			Total:     8,
+			// Total is at least the sum of the class limits, so no class can be
+			// starved by the shared total channel. The sum is Discovery 1 +
+			// Mutation 1 + Follow 8 = 10, so Total is 10.
+			//
+			// Follow is 8 because a follow holds its slot for the whole stream
+			// lifetime, so this value is how many tails one Endpoint can serve at
+			// once. It was 4 while the Endpoint declared 8, and the effective limit
+			// is the minimum of the two, so the pool was smaller than either
+			// declaration suggested.
+			Total:     10,
 			Discovery: 1,
 			Mutation:  1,
-			Follow:    4,
+			Follow:    8,
 		},
 	}
 }

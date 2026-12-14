@@ -2957,3 +2957,26 @@ behaviour on code that is correct. The tempting repair is to weaken the assertio
 happens to be unique today, which restores the same defect one edit later. This is the recorded
 lesson about a substring match not being an identity match, applied to the scope of the search rather
 than to the token: matching the right text in the wrong place is still a wrong match.
+
+## A limit stated at one layer can be narrowed by a lower layer
+
+Trigger: `logf` and the automatic tail after `send` kept ending with `follow ended: adapter_busy`.
+The Endpoint stated `maxConcurrentFollows = 8` (`internal/endpoint/service.go:116`), which reads as the
+follow capacity of one machine. The real bound was two: the adapter declared
+`Follow: 2` (`src/main/agent-cluster-endpoint/adapter_factory.go:82`), the Provider advertised
+`Follow: 4` (`providers/topsailai/src/descriptor.go:62`), and `effectiveConcurrency` takes the
+minimum. Measured at the moment of the refusals: two live Provider follow children under the Endpoint
+process, both for one session, which is exactly the pool size.
+
+Action: when a capacity refusal names a class, compute the effective bound as the minimum across every
+layer that declares one, and state which layer won. Read the narrowing function rather than the
+nearest constant, because the nearest constant is usually the most generous one and therefore the
+least true. Then check how long a slot is held: a slot held for the whole lifetime of a stream is a
+different resource from a slot held for one call, and the two must not be reasoned about with the same
+number.
+
+Why this prevents recurrence: the generous constant is the one that appears in the Endpoint's own
+source and in its documentation, so every capacity estimate starts from a number four times too large.
+The narrowing happens in a different package, through a `min` over three inputs, so nothing at the
+refusal site names the value that actually refused. The failure is also self-concealing: the refusal is
+correct behaviour for a full pool, so the code is right and only the operator's expectation is wrong.

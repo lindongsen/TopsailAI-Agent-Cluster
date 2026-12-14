@@ -345,6 +345,13 @@ func (h *Handler) outputFollow(w http.ResponseWriter, r *http.Request) {
 		record := map[string]any{"type": "chunk"}
 		if event.End != nil {
 			record = map[string]any{"type": "end", "error_code": event.End.ErrorCode, "observed_at_ms": event.End.ObservedAtMS, "truncated": event.End.Truncated}
+			// The Endpoint's own reason is added only when it stated one, so a
+			// clean end keeps the exact wire shape it had before this field
+			// existed. A consumer branches on error_code, and an always-present
+			// empty key would change every terminal record for no information.
+			if event.End.Message != "" {
+				record["message"] = event.End.Message
+			}
 		} else if event.Chunk != nil {
 			record["lines"] = event.Chunk.Lines
 			record["observed_at_ms"] = event.Chunk.ObservedAtMS

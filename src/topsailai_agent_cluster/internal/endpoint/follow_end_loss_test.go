@@ -101,7 +101,7 @@ func newFollowEndLossService(t *testing.T, executor CommandExecutor) (*Service, 
 func TestSendFollowEndRecordsLossWhenChannelOffline(t *testing.T) {
 	service, transport, logs := newFollowEndLossService(t, coverageExecutor{})
 
-	service.sendFollowEnd(context.Background(), "req-lost", "cancelled", false)
+	service.sendFollowEnd(context.Background(), "req-lost", "cancelled", "", false)
 
 	if got := transport.count(channel.FrameOutputEnd); got != 0 {
 		t.Fatalf("end frames=%d, want none while offline", got)
@@ -137,7 +137,7 @@ func TestSendFollowEndRecordsErrorForNonOfflineFailure(t *testing.T) {
 	var logs bytes.Buffer
 	service.logger = slog.New(slog.NewTextHandler(&logs, nil))
 
-	service.sendFollowEnd(context.Background(), "req-broken", "provider_error", false)
+	service.sendFollowEnd(context.Background(), "req-broken", "provider_error", "", false)
 
 	output := logs.String()
 	if !strings.Contains(output, "level=ERROR") {
@@ -157,7 +157,7 @@ func TestSendFollowEndRecordsErrorForNonOfflineFailure(t *testing.T) {
 func TestSendFollowEndIsNotReplayedAfterReconnect(t *testing.T) {
 	service, transport, logs := newFollowEndLossService(t, coverageExecutor{})
 
-	service.sendFollowEnd(context.Background(), "req-gone", "cancelled", false)
+	service.sendFollowEnd(context.Background(), "req-gone", "cancelled", "", false)
 	if !strings.Contains(logs.String(), "output follow terminal frame lost") {
 		t.Fatalf("log=%q, want the loss recorded while offline", logs.String())
 	}
@@ -252,7 +252,7 @@ func TestSendFollowEndWithoutLoggerDoesNotPanic(t *testing.T) {
 		t.Fatal("test requires a Service without a logger")
 	}
 
-	service.sendFollowEnd(context.Background(), "req-nolog", "cancelled", false)
+	service.sendFollowEnd(context.Background(), "req-nolog", "cancelled", "", false)
 
 	if got := transport.count(channel.FrameOutputEnd); got != 0 {
 		t.Fatalf("end frames=%d, want none while offline", got)

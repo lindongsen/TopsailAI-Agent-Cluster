@@ -3,6 +3,7 @@ package endpoint
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -31,7 +32,7 @@ const followWriteTimeout = 10 * time.Second
 func (s *Service) startFollow(ctx context.Context, frame channel.Frame) {
 	requestID := frame.RequestID
 	if frame.OutputFollowRequest == nil {
-		s.sendFollowEnd(ctx, requestID, "invalid_request", false)
+		s.sendFollowEnd(ctx, requestID, "invalid_request", "", false)
 		return
 	}
 	// The policy check runs before the follower is consulted, so a refused caller
@@ -39,20 +40,24 @@ func (s *Service) startFollow(ctx context.Context, frame channel.Frame) {
 	// with a terminal frame rather than a snapshot, because the consumer is
 	// waiting for a stream and a snapshot would look like a complete one.
 	if err := s.permitOperation(frame, protocol.OperationOutputFollow); err != nil {
-		s.sendFollowEnd(ctx, requestID, s.refuseFrame(ctx, frame, protocol.OperationOutputFollow, err), false)
+		s.sendFollowEnd(ctx, requestID, s.refuseFrame(ctx, frame, protocol.OperationOutputFollow, err), "", false)
 		return
 	}
 	follower, ok := s.executor.(OutputFollower)
 	if !ok {
 		// The adapter cannot stream. Reporting unsupported is honest; degrading
 		// the request into a snapshot would show a stream that never updates.
-		s.sendFollowEnd(ctx, requestID, "unsupported", false)
+		s.sendFollowEnd(ctx, requestID, "unsupported", "", false)
 		return
 	}
 	select {
 	case s.followSlots <- struct{}{}:
 	default:
-		s.sendFollowEnd(ctx, requestID, "too_many_follows", false)
+		// The Endpoint's own pool is full, so the message names that pool's size.
+		// A bare code left the operator unable to tell which bound refused, and the
+		// Endpoint pool and the adapter pool are different numbers.
+		s.sendFollowEnd(ctx, requestID, "too_many_follows",
+			fmt.Sprintf("this Endpoint already streams %d follows, its limit", maxConcurrentFollows), false)
 		return
 	}
 	followCtx, cancel := context.WithCancel(ctx)
@@ -61,7 +66,7 @@ func (s *Service) startFollow(ctx context.Context, frame channel.Frame) {
 		s.followMu.Unlock()
 		cancel()
 		<-s.followSlots
-		s.sendFollowEnd(ctx, requestID, "duplicate_request", false)
+		s.sendFollowEnd(ctx, requestID, "duplicate_request", "", false)
 		return
 	}
 	s.activeFollows[requestID] = cancel
@@ -102,6 +107,10 @@ func (s *Service) runFollow(ctx context.Context, requestID string, follower Outp
 		})
 	})
 	code := ""
+	// message carries the human-readable reason when the Endpoint can state one.
+	// It is display text only: code stays the classification, so a consumer must
+	// never branch on the message.
+	message := ""
 	// A Provider-reported code is the classification when this Endpoint
 	// recognises it. It is extracted once so the switch does not have to call the
 	// extractor twice, and so an unrecognised code falls through to the sentinel
@@ -162,7 +171,13 @@ func (s *Service) runFollow(ctx context.Context, requestID string, follower Outp
 		// follow may succeed unchanged once the competing invocation finishes.
 		// This case must precede the default, because the default is what
 		// misreported it.
+		//
+		// The adapter's own error names the limit that refused, so the message
+		// carries it verbatim instead of restating a number here. A second copy of
+		// the pool size in this package is exactly how the Endpoint and the Adapter
+		// came to disagree about it.
 		code = protocol.AdapterBusy
+		message = err.Error()
 		s.logFollowFailure(requestID, request, code, err)
 	case errors.Is(err, adapter.ErrOutputLimit):
 		// A local byte budget stopped the stream, so the provider was not at
@@ -176,7 +191,7 @@ func (s *Service) runFollow(ctx context.Context, requestID string, follower Outp
 		code = "provider_error"
 		s.logFollowFailure(requestID, request, code, err)
 	}
-	s.sendFollowEnd(ctx, requestID, code, truncated)
+	s.sendFollowEnd(ctx, requestID, code, message, truncated)
 }
 
 // providerStreamCode extracts the Provider's own error code from a stream failure.
@@ -244,8 +259,8 @@ func (s *Service) sendFollowFrame(ctx context.Context, frame channel.Frame) erro
 // A lost terminal frame is a contract event, not routine noise, so it is
 // recorded with the request ID and the code that was never delivered. Logging it
 // as a deferred retry would be false, because no retry exists.
-func (s *Service) sendFollowEnd(ctx context.Context, requestID, code string, truncated bool) {
-	end := protocol.OutputEnd{ErrorCode: code, ObservedAtMS: time.Now().UnixMilli(), Truncated: truncated}
+func (s *Service) sendFollowEnd(ctx context.Context, requestID, code, message string, truncated bool) {
+	end := protocol.OutputEnd{ErrorCode: code, Message: message, ObservedAtMS: time.Now().UnixMilli(), Truncated: truncated}
 	if err := s.sendFollowFrame(ctx, channel.Frame{
 		Type:            channel.FrameOutputEnd,
 		ProtocolVersion: channel.ProtocolVersion,

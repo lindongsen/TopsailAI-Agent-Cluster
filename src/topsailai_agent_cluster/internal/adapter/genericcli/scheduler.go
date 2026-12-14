@@ -74,7 +74,25 @@ func newScheduler(limits providercli.ConcurrencyLimits, readLimit int) (*schedul
 	}, nil
 }
 
+// classLimit reports the effective slot count for one class.
+//
+// The effective limit is the minimum of the Endpoint, Adapter and Provider
+// declarations, and the channel capacity is that minimum by construction, so
+// cap() is the value that actually refused rather than a second copy that could
+// drift from it. A refusal that named only the class left the operator unable to
+// tell a two-slot pool from an eight-slot one, which is how a capacity refusal
+// read as a provider fault.
+func (s *scheduler) classLimit(class invocationClass) int {
+	if slots, ok := s.classes[class]; ok {
+		return cap(slots)
+	}
+	return 0
+}
+
 // acquire reserves total and class capacity without waiting.
+//
+// A refusal names the bound that refused it, because the effective limit is the
+// minimum of three declarations and the caller cannot see which one won.
 func (s *scheduler) acquire(class invocationClass) (func(), error) {
 	classSlots, ok := s.classes[class]
 	if !ok {
@@ -83,13 +101,13 @@ func (s *scheduler) acquire(class invocationClass) (func(), error) {
 	select {
 	case s.total <- struct{}{}:
 	default:
-		return nil, fmt.Errorf("%w: total", ErrCapacity)
+		return nil, fmt.Errorf("%w: total limit %d", ErrCapacity, cap(s.total))
 	}
 	select {
 	case classSlots <- struct{}{}:
 	default:
 		<-s.total
-		return nil, fmt.Errorf("%w: %s", ErrCapacity, class)
+		return nil, fmt.Errorf("%w: %s limit %d", ErrCapacity, class, cap(classSlots))
 	}
 	var once sync.Once
 	return func() {
@@ -171,7 +189,10 @@ func (s *scheduler) acquireWithinBudget(ctx context.Context, class invocationCla
 		case <-ctx.Done():
 			return nil, fmt.Errorf("%w: %w", err, ctx.Err())
 		case <-budgetTimer.C:
-			return nil, fmt.Errorf("%w: %s after %s", ErrCapacity, class, budget)
+			// The limit is named because the operator waited for a slot and the
+			// only useful next fact is how many slots exist. Without it the
+			// message reported a duration and left the pool size invisible.
+			return nil, fmt.Errorf("%w: %s limit %d after %s", ErrCapacity, class, s.classLimit(class), budget)
 		case <-ticker.C:
 			release, retryErr := s.acquire(class)
 			if retryErr == nil {

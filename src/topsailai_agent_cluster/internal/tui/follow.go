@@ -129,6 +129,22 @@ func renderFollowTerminal(buffer *bytes.Buffer, record protocol.OutputFollowReco
 	// An error code needs a look, so the message is red.
 	buffer.WriteString(renderFollowStatus("follow ended: "+sanitizeInlineText(record.ErrorCode), ansiRed, color, jsonMode))
 	buffer.WriteByte('\n')
+	// The Endpoint's own reason is printed when it stated one, because the code
+	// alone cannot say which bound refused. It is dim: the code above already
+	// carries the classification, and this line only explains it.
+	if record.Message != "" {
+		buffer.WriteString(renderFollowStatus(sanitizeInlineText(record.Message), ansiDim, color, jsonMode))
+		buffer.WriteByte('\n')
+	}
+	// A capacity refusal is expected behaviour rather than a fault, so the
+	// operator is told the one action that works instead of being left to retry
+	// blindly. The stream is deliberately not degraded into a snapshot here: a
+	// snapshot presented as a stream looks complete while missing everything
+	// written after it, and the operator asked to watch a stream.
+	if record.ErrorCode == protocol.AdapterBusy {
+		buffer.WriteString(renderFollowStatus("the follow pool is full; `logs -n <lines>` shows a bounded snapshot now, and `logf` works once a stream ends", ansiDim, color, jsonMode))
+		buffer.WriteByte('\n')
+	}
 }
 
 // FollowLogs streams output records until the stream ends or ctx is cancelled.

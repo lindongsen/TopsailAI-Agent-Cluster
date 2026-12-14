@@ -105,7 +105,21 @@ const inventoryRetryDelay = 5 * time.Second
 // delivery. A follow beyond this bound is rejected instead of queued, because a
 // queued follow would silently start late and the operator would believe the
 // stream began when it did not.
+//
+// This constant is the single source of truth for the follow pool size. The
+// Endpoint's own slot channel and the Generic CLI Adapter's follow class both
+// derive from it, because two independent declarations drifted once already: the
+// Endpoint declared eight while the Adapter declared two, the effective limit was
+// the minimum, and every capacity estimate started from a number four times too
+// large. A follow is held for the whole stream lifetime, so the pool size is the
+// number of tails one Endpoint can serve at once, not a per-call bound.
 const maxConcurrentFollows = 8
+
+// MaxConcurrentFollows exposes the follow pool size to the Endpoint's own
+// composition root, so the Adapter's follow class is sized from this constant
+// instead of restating it. It is exported for that one purpose: a second literal
+// in the adapter factory is exactly the drift this constant exists to prevent.
+const MaxConcurrentFollows = maxConcurrentFollows
 
 // maxConcurrentEventsStreams bounds how many events streams one Endpoint serves at
 // once. It is a separate pool from maxConcurrentFollows so the two capabilities

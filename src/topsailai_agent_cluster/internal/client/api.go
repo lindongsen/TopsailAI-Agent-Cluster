@@ -378,6 +378,7 @@ func (c *APIClient) FollowOutputRequest(ctx context.Context, request protocol.Ou
 				ObservedAtMS int64    `json:"observed_at_ms"`
 				Truncated    bool     `json:"truncated"`
 				ErrorCode    string   `json:"error_code"`
+				Message      string   `json:"message"`
 			}
 			if err := decoder.Decode(&record); err != nil {
 				// A stream that stops without an end record is reported as
@@ -394,6 +395,10 @@ func (c *APIClient) FollowOutputRequest(ctx context.Context, request protocol.Ou
 			if record.Type == "end" {
 				chunk.End = true
 				chunk.ErrorCode = record.ErrorCode
+				// The Endpoint's own reason travels with the terminal record so a
+				// consumer can explain a refusal it did not classify itself. It is
+				// display text only; ErrorCode stays the classification.
+				chunk.Message = record.Message
 			}
 			select {
 			case records <- chunk:

@@ -273,8 +273,17 @@ type OutputChunk struct {
 // request, so a consumer that stops receiving chunks without it must treat the
 // stream as interrupted rather than complete. ErrorCode is empty for a normal
 // termination.
+//
+// Message carries the human-readable reason behind ErrorCode when the Endpoint
+// can state one, and it is empty otherwise. It exists because a bare code is not
+// actionable: `adapter_busy` told the operator that capacity was unavailable but
+// not how much capacity exists, so a two-slot pool and an eight-slot pool read
+// identically and the natural conclusion was a provider fault. The field is
+// advisory display text, never a classification: consumers must keep branching on
+// ErrorCode, because Message is wording the Endpoint is free to change.
 type OutputEnd struct {
 	ErrorCode    string `json:"error_code,omitempty"`
+	Message      string `json:"message,omitempty"`
 	ObservedAtMS int64  `json:"observed_at_ms"`
 	Truncated    bool   `json:"truncated,omitempty"`
 }
@@ -286,12 +295,18 @@ type OutputEnd struct {
 // rather than complete. The type lives in the protocol package because both the
 // API client and the terminal surfaces consume it, and the terminal package must
 // not depend on the HTTP client.
+//
+// Message is the human-readable reason that accompanies ErrorCode on a terminal
+// record, and it is empty when the Endpoint stated none. It is display text only:
+// ErrorCode remains the classification, so a consumer must never branch on
+// Message.
 type OutputFollowRecord struct {
 	Lines        []string
 	ObservedAtMS int64
 	Truncated    bool
 	End          bool
 	ErrorCode    string
+	Message      string
 }
 
 // CanonicalHash computes a versioned digest of the immutable intent fields.

@@ -8,6 +8,7 @@ import (
 
 	"topsailai_agent_cluster/internal/adapter"
 	"topsailai_agent_cluster/internal/adapter/genericcli"
+	endpointservice "topsailai_agent_cluster/internal/endpoint"
 	"topsailai_agent_cluster/internal/protocol"
 	"topsailai_agent_cluster/internal/providercli"
 	endpointstorage "topsailai_agent_cluster/internal/storage/endpoint"
@@ -66,8 +67,20 @@ const adapterProviderType = "genericcli"
 // its own channel, so a class can only be refused by the shared total channel when
 // Total is smaller than the sum; keeping Total at or above the sum is what makes
 // "one class can never starve another" structural rather than probabilistic. The
-// sum here is Discovery 2 + Read 4 + Mutation 1 + Follow 2 = 9, so Total is 9.
-var genericCLIConcurrency = providercli.ConcurrencyLimits{Total: 9, Discovery: 2, Mutation: 1, Follow: 2}
+// sum here is Discovery 2 + Read 4 + Mutation 1 + Follow 8 = 15, so Total is 15.
+//
+// Follow is sized from endpointservice.MaxConcurrentFollows rather than restated,
+// because the two declarations drifted once: the Endpoint declared eight while this
+// factory declared two, effectiveConcurrency took the minimum, and the pool was
+// really two slots while every capacity estimate started from eight. A follow holds
+// its slot for the whole stream lifetime, so this number is how many tails one
+// Endpoint can serve at once.
+var genericCLIConcurrency = providercli.ConcurrencyLimits{
+	Total:     15,
+	Discovery: 2,
+	Mutation:  1,
+	Follow:    endpointservice.MaxConcurrentFollows,
+}
 
 // genericCLIReadConcurrency bounds concurrent operator reads for one Adapter
 // instance. It is Endpoint-local scheduling policy rather than a Provider
