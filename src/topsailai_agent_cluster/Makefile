@@ -39,6 +39,12 @@ DEB_BUILDER := scripts/make-deb.sh
 # comparison are different kinds of version. That is how the defect survived
 # review, so the check now has a seam a test can run.
 RELEASE_VERIFIER := scripts/verify-release-artifacts.sh
+# Decides whether a release may proceed and creates its tag exactly once. It is a
+# script for the same reason RELEASE_VERIFIER is: the guard used to be an inline
+# recipe condition, where no test could execute it, and the condition never read
+# the revision its own message told the operator to pass. A script gives the
+# decision a seam a test can run.
+RELEASE_TAG_SCRIPT := scripts/release-tag.sh
 # Archive root. Deliberately no default: a silent default turns "forgot to pass
 # it" into "archived somewhere nobody knows", which is the same as not
 # archiving. An empty value fails instead.
@@ -943,10 +949,8 @@ release-check:
 	if [ "$$committed" != "$$version" ]; then \
 		echo "ERROR: HEAD contains VERSION '$$committed' but the file says $$version" >&2; exit 1; \
 	fi; \
-	if git rev-parse -q --verify "refs/tags/v$$version" >/dev/null 2>&1; then \
-		echo "ERROR: tag v$$version already exists; a release is never retagged, so a repackaging of this version needs REVISION=2 and a new upstream version needs a new VERSION" >&2; exit 1; \
-	fi; \
-	echo "release conditions hold for $$version-$(REVISION); the tag v$$version does not exist yet"
+	bash $(RELEASE_TAG_SCRIPT) check --repo "$(CURDIR)" --version "$$version" --revision "$(REVISION)" || exit 1; \
+	echo "release conditions hold for $$version-$(REVISION)"
 
 # Builds, tags and pushes one authorised release, and does the whole chain in one
 # command. Running this target is the human approval: the script cannot verify who
@@ -1002,13 +1006,7 @@ release:
 		--archive-root $(RELEASE_ARCHIVE_ROOT) \
 		--project $(PROJECT_NAME) || exit 1
 	@version=$$(tr -d '[:space:]' < VERSION); \
-	git tag -a "v$$version" -m "release $$version" || exit 1; \
-	git push origin "v$$version" || exit 1; \
-	remote=$$(git ls-remote --tags origin "refs/tags/v$$version" 2>/dev/null | head -1); \
-	if [ -z "$$remote" ]; then \
-		echo "ERROR: tag v$$version was created locally but is not on the remote" >&2; exit 1; \
-	fi; \
-	echo "tag v$$version pushed and verified on the remote"
+	bash $(RELEASE_TAG_SCRIPT) create --repo "$(CURDIR)" --version "$$version" --revision "$(REVISION)" || exit 1
 
 # Builds every package. Packages left by an earlier version are removed first: a
 # directory holding two versions of the same package is what `dpkg -i *.deb`
