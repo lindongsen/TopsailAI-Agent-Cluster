@@ -366,6 +366,21 @@ request the caller never made, so write `--` when the payload really begins with
 | `model set` | `model set <endpoint> <model-profile-id-or-name>` | `--yes` |
 | `project add` | `project add <endpoint> <folder> [name]` | `--yes` |
 | `project remove` | `project remove <endpoint> <project-id>` | `--yes` |
+### Graceful shutdown with `/exit`
+
+`stop` sends SIGTERM and terminates the process immediately. For a graceful shutdown, send the `/exit` command to the agent instead:
+
+```bash
+agent-cluster-cli send <endpoint> <resource> /exit <generation> --yes
+```
+
+The agent receives `/exit` as a normal input message and exits cleanly, allowing it to finish any pending work, close files, and release resources. Use this when the agent has completed its task and should shut down gracefully rather than being force-terminated.
+
+**When to use each:**
+- `/exit` via `send`: graceful shutdown of a completed or idle agent
+- `stop`: force termination of a running or unresponsive agent
+
+**Verification:** After sending `/exit`, check the session state with `list --json`. The session should transition to `stopped` or disappear from the list. If it remains `running`, the agent may not have processed the `/exit` command yet, or it may be ignoring it.
 
 ### Launching an agent non-interactively
 
