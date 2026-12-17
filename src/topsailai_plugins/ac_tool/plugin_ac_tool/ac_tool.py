@@ -546,7 +546,7 @@ def execute_ac_command(
         }
 
 
-def list_agent_records(**kwargs) -> dict[str, Any]:
+def list_agent_records(*args, **kwargs) -> dict[str, Any]:
     """List all agent records currently tracked in memory.
 
     This tool returns the in-memory agent records created by successful start
@@ -567,9 +567,9 @@ def list_agent_records(**kwargs) -> dict[str, Any]:
                 - status: str, current status ("running")
             - count: int, number of records
 
-    Extra keyword arguments are accepted and ignored: the tool takes no
-    parameters, but a caller that passes arguments by mistake must still get
-    the record list instead of a TypeError.
+    Extra positional and keyword arguments are accepted and ignored: the tool
+    takes no parameters, but a caller that passes arguments by mistake must
+    still get the record list instead of a TypeError.
 
     Examples:
         # List all tracked agents.
