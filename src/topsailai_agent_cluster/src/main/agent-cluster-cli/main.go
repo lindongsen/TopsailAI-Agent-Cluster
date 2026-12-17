@@ -995,6 +995,9 @@ func takesSeparateValue(next string) bool {
 	if next == "--" {
 		return false
 	}
+	if next == "-" {
+		return true
+	}
 	if !strings.HasPrefix(next, "-") {
 		return true
 	}

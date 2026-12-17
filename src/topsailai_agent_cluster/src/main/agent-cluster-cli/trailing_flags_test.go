@@ -44,6 +44,11 @@ func TestHoistTrailingFlags(t *testing.T) {
 			want: []string{"--lines", "50", "send", "ep", "res", "probe"},
 		},
 		{
+			name: "stdin sentinel stays with value taking option",
+			args: []string{"start", "ep", "res", "--task", "-", "--yes"},
+			want: []string{"--task", "-", "--yes", "start", "ep", "res"},
+		},
+		{
 			name: "attached value form",
 			args: []string{"send", "ep", "res", "probe", "--max-bytes=1024"},
 			want: []string{"--max-bytes=1024", "send", "ep", "res", "probe"},
