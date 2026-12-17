@@ -30,6 +30,36 @@ from .agent_records import (
 # path with AGENT_CLUSTER_CLI_PATH when the deployment root differs.
 DEFAULT_CLI_PATH = "/opt/agent-cluster/bin/agent-cluster-cli"
 
+# Blacklist of denied command+option patterns. Each entry is a tuple of
+# (command, option) where command is the CLI subcommand (e.g. "logs") and
+# option is the denied flag (e.g. "-f" or "--follow"). A command is denied
+# when the command word appears in argv AND any of its denied options also
+# appears. Adding a new denied command is one entry here; no code change is
+# needed. The check runs before the CLI binary is launched, so a denied
+# command never reaches the child process.
+DENY_PATTERNS: list[tuple[str, str]] = [
+    ("logs", "-f"),
+    ("logs", "--follow"),
+    ("events", "-f"),
+    ("events", "--follow"),
+]
+
+
+def _check_blacklist(argv: list[str]) -> str | None:
+    """Return an error message when argv matches a denied pattern, else None.
+
+    The check is data-driven: it scans DENY_PATTERNS and reports the first
+    match. A command is denied only when both the command word and the denied
+    option appear in argv, so `logs -n 100` is allowed while `logs -f` is not.
+    """
+    for command, option in DENY_PATTERNS:
+        if command in argv and option in argv:
+            return (
+                f"command '{command}' with option '{option}' is blacklisted; "
+                f"follow/streaming commands are not allowed through this tool"
+            )
+    return None
+
 # Environment variable keys that contain tokens (never print these)
 TOKEN_ENV_KEYS = {
     "AGENT_CLUSTER_CLI_ENDPOINT_TOKENS",
@@ -388,6 +418,19 @@ def execute_ac_command(
             "stdout": "",
             "stderr": "",
             "error": f"invalid-argv: {argv_error}",
+        }
+
+    # Refuse a blacklisted command before the CLI binary is launched. The
+    # check is data-driven (DENY_PATTERNS), so adding a new denied command is
+    # one entry in that list, not a new if-statement here.
+    blacklist_error = _check_blacklist(resolved_argv)
+    if blacklist_error:
+        return {
+            "success": False,
+            "exit_code": -1,
+            "stdout": "",
+            "stderr": "",
+            "error": f"blacklisted-command: {blacklist_error}",
         }
 
     # Validate the stdin payload before the CLI runs. An empty string is a
