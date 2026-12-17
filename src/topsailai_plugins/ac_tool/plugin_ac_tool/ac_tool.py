@@ -9,7 +9,7 @@ Env:
     bin/agent-cluster-cli entry inside that deployment root; set this variable
     when the deployment root differs.
 '''
-
+import json
 import os
 import subprocess
 from typing import Any
@@ -18,6 +18,11 @@ from topsailai.utils import env_tool
 from topsailai.tools.tool_utils.parameter import (
     resolve_finite_int,
     resolve_json_container,
+)
+from .agent_records import (
+    get_store,
+    extract_session_id_from_provider_response,
+    extract_resource_id_from_provider_response,
 )
 
 # Agent Cluster installs under /opt/agent-cluster/ by default; the CLI is the
@@ -88,6 +93,170 @@ def _resolve_argv(argv: Any) -> tuple[list[str] | None, str | None]:
         resolved.append(item)
     return resolved, None
 
+def _detect_command_type(argv: list[str]) -> str | None:
+    """Detect the command type from argv.
+
+    Returns "start", "stop", or None for other commands.
+    """
+    if not argv:
+        return None
+    # The command is typically the first non-flag argument.
+    # Skip global flags like --json, --yes, etc.
+    for arg in argv:
+        if arg.startswith("-"):
+            continue
+        # Found the first non-flag argument; this is the command.
+        cmd = arg.lower()
+        if cmd in ("start", "stop"):
+            return cmd
+        # Other commands like list, info, btw, etc. are not tracked.
+        return None
+    return None
+
+
+def _ensure_json_flag(argv: list[str]) -> list[str]:
+    """Ensure --json is present in argv for start/stop commands.
+
+    This allows reliable parsing of the receipt for record management.
+    """
+    if "--json" in argv:
+        return argv
+    # Add --json at the end; the CLI accepts global flags anywhere.
+    return argv + ["--json"]
+
+
+def _parse_receipt_from_output(stdout: str) -> dict[str, Any] | None:
+    """Parse the JSON receipt from CLI stdout.
+
+    Returns the parsed receipt dict, or None if parsing fails.
+    """
+    if not stdout:
+        return None
+    try:
+        # The CLI with --json outputs indented JSON.
+        # Try to parse the entire output as JSON.
+        data = json.loads(stdout)
+        if isinstance(data, dict):
+            return data
+    except (json.JSONDecodeError, TypeError, ValueError):
+        pass
+    return None
+
+
+def _record_agent_start(
+    argv: list[str],
+    receipt: dict[str, Any],
+    stdin_text: str | None = None,
+) -> None:
+    """Record an agent after a successful start command.
+
+    Extracts session_id, resource_id, task, endpoint, and project_workspace
+    from the argv and receipt, then stores the record.
+    """
+    # Extract endpoint and task from argv.
+    # The start command format is: start <endpoint> <resource_id> [flags...]
+    # or: start <endpoint> --profile <profile> --task <task> [flags...]
+    endpoint = None
+    resource_id = None
+    task = None
+    project_workspace = None
+
+    # Parse argv to extract endpoint and other parameters.
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "start":
+            # Next non-flag argument is the endpoint.
+            i += 1
+            while i < len(argv) and argv[i].startswith("-"):
+                i += 1
+            if i < len(argv):
+                endpoint = argv[i]
+        elif arg == "--task" and i + 1 < len(argv):
+            task = argv[i + 1]
+            i += 1
+        elif arg == "--project-workspace" and i + 1 < len(argv):
+            project_workspace = argv[i + 1]
+            i += 1
+        elif arg == "--resource-id" and i + 1 < len(argv):
+            resource_id = argv[i + 1]
+            i += 1
+        i += 1
+
+    # If task is not in argv, it might be in stdin_text (when "-" sentinel is used).
+    if task is None and stdin_text:
+        task = stdin_text
+
+    # Extract session_id and resource_id from the receipt's provider_response.
+    provider_response = receipt.get("provider_response")
+    session_id_from_receipt = extract_session_id_from_provider_response(provider_response)
+    resource_id_from_receipt = extract_resource_id_from_provider_response(provider_response)
+
+    # Prefer resource_id from receipt over argv.
+    if resource_id_from_receipt:
+        resource_id = resource_id_from_receipt
+
+    # Extract command_id from the receipt.
+    command_id = receipt.get("command_id")
+
+    # Record the agent.
+    store = get_store()
+    store.record_start(
+        session_id=session_id_from_receipt,
+        resource_id=resource_id,
+        task=task or "",
+        endpoint=endpoint,
+        project_workspace=project_workspace,
+        command_id=command_id,
+    )
+
+
+def _clear_agent_on_stop(
+    argv: list[str],
+    receipt: dict[str, Any],
+) -> bool:
+    """Clear an agent record after a successful stop command with exit confirmation.
+
+    Returns True if a record was cleared, False otherwise.
+    """
+    # Check if exit is confirmed.
+    exit_confirmed = receipt.get("exit_confirmed", False)
+    if not exit_confirmed:
+        return False
+
+    # Extract resource_id from argv or receipt.
+    resource_id = None
+    for i, arg in enumerate(argv):
+        if arg == "--resource-id" and i + 1 < len(argv):
+            resource_id = argv[i + 1]
+            break
+
+    # Try to extract from receipt's provider_response.
+    provider_response = receipt.get("provider_response")
+    resource_id_from_receipt = extract_resource_id_from_provider_response(provider_response)
+    if resource_id_from_receipt:
+        resource_id = resource_id_from_receipt
+
+    # Also try session_id from argv (for stop commands that use session_id).
+    session_id = None
+    for i, arg in enumerate(argv):
+        # The stop command format is: stop <resource_id> --generation <gen> --yes
+        # or: stop --session-id <sid> --generation <gen> --yes
+        if arg == "--session-id" and i + 1 < len(argv):
+            session_id = argv[i + 1]
+            break
+
+    # If no resource_id or session_id, try to extract from the command's target.
+    # The stop command typically has the resource_id as a positional argument.
+    if not resource_id and not session_id:
+        # Look for a positional argument that looks like a resource_id (res_xxx).
+        for arg in argv:
+            if arg.startswith("res_"):
+                resource_id = arg
+                break
+
+    store = get_store()
+    return store.clear_on_stop(resource_id=resource_id, session_id=session_id)
 
 def execute_ac_command(
         argv: list[str],
@@ -248,6 +417,12 @@ def execute_ac_command(
                 ),
             }
 
+    # Detect if this is a start/stop command for record management.
+    # The record management only works when the caller explicitly adds --json,
+    # so we don't modify the argv here. This preserves the existing behavior
+    # where argv is passed through verbatim.
+    command_type = _detect_command_type(resolved_argv)
+
     # Build the full command as a list: the CLI path plus one element per
     # argument. No shell is involved, so nothing is re-split, globbed, or
     # expanded, and each argument arrives exactly as the caller wrote it.
@@ -289,7 +464,18 @@ def execute_ac_command(
         # Sanitize output to remove any tokens
         stdout_clean = _sanitize_output(result.stdout)
         stderr_clean = _sanitize_output(result.stderr)
-        
+
+        # For start/stop commands, parse the receipt and update the agent records.
+        # This is best-effort: if parsing fails, the command still succeeds and the
+        # caller gets the output; only the record management is affected.
+        if command_type in ("start", "stop") and result.returncode == 0:
+            receipt = _parse_receipt_from_output(stdout_clean)
+            if receipt:
+                if command_type == "start":
+                    _record_agent_start(resolved_argv, receipt, stdin_text)
+                elif command_type == "stop":
+                    _clear_agent_on_stop(resolved_argv, receipt)
+
         return {
             "success": result.returncode == 0,
             "exit_code": result.returncode,
@@ -317,9 +503,59 @@ def execute_ac_command(
         }
 
 
+def list_agent_records() -> dict[str, Any]:
+    """List all agent records currently tracked in memory.
+
+    This tool returns the in-memory agent records created by successful start
+    commands. Records are cleared when a stop command confirms the agent has
+    exited. The records are process-local and not persisted to disk.
+
+    Returns:
+        dict with keys:
+            - success: bool, always true (this tool never fails)
+            - records: list of agent records, each with:
+                - session_id: str or None, provider session ID
+                - resource_id: str or None, cluster resource ID
+                - task: str, task text sent to the agent
+                - endpoint: str or None, endpoint ID
+                - project_workspace: str or None, project workspace path
+                - command_id: str or None, command ID from the start receipt
+                - started_at_ms: int, Unix timestamp in milliseconds
+                - status: str, current status ("running")
+            - count: int, number of records
+
+    Examples:
+        # List all tracked agents.
+        list_agent_records()
+    """
+    store = get_store()
+    records = store.list_records()
+
+    # Convert records to dicts for JSON serialization.
+    record_dicts = []
+    for record in records:
+        record_dicts.append({
+            "session_id": record.session_id,
+            "resource_id": record.resource_id,
+            "task": record.task,
+            "endpoint": record.endpoint,
+            "project_workspace": record.project_workspace,
+            "command_id": record.command_id,
+            "started_at_ms": record.started_at_ms,
+            "status": record.status,
+        })
+
+    return {
+        "success": True,
+        "records": record_dicts,
+        "count": len(record_dicts),
+    }
+
+
 # Export the tool for the plugin loader
 TOOLS = dict(
     execute_ac_command=execute_ac_command,
+    list_agent_records=list_agent_records,
 )
 
 # Typed schema for the loader. Without this the loader falls back to an
@@ -356,6 +592,19 @@ TOOLS_INFO = {
                     },
                 },
                 "required": ["argv"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "list_agent_records": {
+        "type": "function",
+        "function": {
+            "name": "list_agent_records",
+            "description": list_agent_records.__doc__,
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
                 "additionalProperties": False,
             },
         },
