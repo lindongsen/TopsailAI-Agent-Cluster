@@ -5,9 +5,7 @@ programming_language: python
 
 # ac_tool
 
-A TopsailAI plugin that lets an agent run Agent Cluster commands. It exposes one
-tool, `execute_ac_command`, which runs the `agent-cluster-cli` binary and returns
-its output as a dictionary.
+A TopsailAI plugin that lets an agent run Agent Cluster commands. It exposes `execute_ac_command`, which runs the `agent-cluster-cli` binary and returns its output as a dictionary, and `list_agent_records`, which lists process-local lifecycle records for agents started through that command tool.
 
 The plugin is a thin wrapper. It does not implement any cluster behaviour: every
 command, option, confirmation rule and error message belongs to the CLI. This
@@ -18,9 +16,11 @@ still needs to know what the CLI accepts.
 
 | Item | Value |
 |---|---|
-| Tool name | `execute_ac_command` |
-| Parameters | `argv` (required, array of strings), `timeout` (integer, default 120), `stdin_text` (string, optional) |
-| Returns | `success`, `exit_code`, `stdout`, `stderr`, `error` |
+| Command tool | `execute_ac_command` |
+| Command parameters | `argv` (required, array of strings), `timeout` (integer, default 120), `stdin_text` (string, optional) |
+| Command return | `success`, `exit_code`, `stdout`, `stderr`, `error` |
+| Record tool | `list_agent_records` |
+| Record lifecycle | Successful starts are recorded in process memory; confirmed exits remove the matching record |
 | Enabled by default | No, `FLAG_TOOL_ENABLED = False` |
 
 The tool is disabled by default, like `ssh_tool`. A tool that runs cluster
@@ -303,6 +303,14 @@ patterns are replaced with a redaction marker. This is a safety net, not a
 guarantee, because the CLI is not expected to print credentials in the first
 place.
 
+## Agent record lifecycle
+
+A successful `start` through `execute_ac_command` creates a process-local record whether the caller selected ordinary or JSON output. Ordinary output is not rewritten: ac_tool reads the rendered `command_id`, queries the matching durable receipt as JSON for bookkeeping, and still returns the original output to the caller.
+
+`list_agent_records` reads the module-level store in `plugin_ac_tool/agent_records.py`. Each record includes the available provider session ID, Cluster resource ID, task, Endpoint, folder, command ID, and start time. The store is in memory only and is not authoritative Cluster inventory.
+
+A later `stop` through `execute_ac_command` removes a matching record only after exit is confirmed. The match may use either the provider session ID or Cluster resource ID. When a graceful stop returns before confirmation, ac_tool performs a bounded fresh inventory check; a terminal row, a missing row, or an unverified row without a live generation confirms cleanup, while a live or uncertain result retains the record.
+
 ## Configuration
 
 The CLI reads its Server address and token from
@@ -378,29 +386,27 @@ for input, because the plugin closes stdin when no text is supplied.
 ## Tests
 
 ```bash
-PYTHONPATH=/TopsailAI/src:. python3 -m pytest tests/unit/test_ac_tool_argv.py -q --color=no
+make test
 ```
 
-The suite covers argv validation, verbatim delivery of spaces, newlines, quotes
-and shell metacharacters, rejection of a plain command string, the schema
-declaration, and the docstring assertions that keep the agent-visible
-description accurate.
+The suite covers argv validation and verbatim delivery, tool schemas, lifecycle receipt parsing, ordinary start tracking, stop cleanup, in-memory identity matching, and version and packaging rules.
 
 ## Layout
 
 ```text
 ac_tool/
-├── Makefile                # build-deb / version / verify-* / test / clean / help
-├── VERSION                 # symlink to the Agent Cluster VERSION file
+├── Makefile
+├── VERSION
 ├── build/
-│   ├── build.yaml          # one package block, read by dev-tools
-│   └── data/template/      # control, postinst and prerm templates
+├── docs/
+│   ├── Contract.md
+│   └── PRD.md
 ├── plugin_ac_tool/
 │   ├── __init__.py
-│   └── ac_tool.py          # execute_ac_command, TOOLS, TOOLS_INFO
+│   ├── ac_tool.py
+│   ├── agent_lifecycle.py
+│   └── agent_records.py
 └── tests/unit/
-    ├── test_ac_tool_argv.py
-    └── test_ac_tool_version.py
 ```
 
 The Python source directory is named `plugin_ac_tool`, never `src`. Two plugins

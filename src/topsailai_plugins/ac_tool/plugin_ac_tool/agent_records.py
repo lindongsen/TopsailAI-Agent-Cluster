@@ -43,9 +43,8 @@ class AgentRecord:
 class AgentRecordStore:
     """Thread-safe in-memory store for agent records.
 
-    This store is process-local and not persisted to disk. Records are keyed by
-    resource_id (preferred) or session_id (fallback). The store is designed to be
-    used as a module-level singleton.
+    This store is process-local and not persisted to disk. A record may be
+    addressed by either its Cluster resource ID or its provider session ID.
     """
 
     def __init__(self) -> None:
@@ -63,19 +62,9 @@ class AgentRecordStore:
         project_workspace: str | None,
         command_id: str | None,
     ) -> AgentRecord:
-        """Record a successfully started agent.
-
-        Args:
-            session_id: Provider session ID (may be None if not extractable).
-            resource_id: Cluster resource ID (preferred key).
-            task: Task text sent to the agent.
-            endpoint: Endpoint ID.
-            project_workspace: Project workspace path.
-            command_id: Command ID from the start receipt.
-
-        Returns:
-            The created AgentRecord.
-        """
+        """Record a successfully started agent."""
+        if not resource_id and not session_id:
+            raise ValueError("an agent record requires a resource_id or session_id")
         record = AgentRecord(
             session_id=session_id,
             resource_id=resource_id,
@@ -97,39 +86,19 @@ class AgentRecordStore:
         resource_id: str | None = None,
         session_id: str | None = None,
     ) -> bool:
-        """Clear a record after a successful stop with exit confirmation.
-
-        Args:
-            resource_id: Cluster resource ID (preferred).
-            session_id: Provider session ID (fallback).
-
-        Returns:
-            True if a record was found and cleared, False otherwise.
-        """
-        key = None
-        if resource_id:
-            key = self._key_from_ids(resource_id, None)
-        elif session_id:
-            key = self._key_from_ids(None, session_id)
-
-        if key is None:
-            return False
-
+        """Clear a record after a successful stop with exit confirmation."""
         with self._lock:
-            if key in self._records:
-                del self._records[key]
-                return True
-            return False
+            key = self._matching_key(resource_id=resource_id, session_id=session_id)
+            if key is None:
+                return False
+            del self._records[key]
+            return True
 
     def list_records(self) -> list[AgentRecord]:
-        """Return all records, sorted by started_at_ms descending.
-
-        Returns:
-            List of AgentRecord objects.
-        """
+        """Return all records, sorted by started_at_ms descending."""
         with self._lock:
             records = list(self._records.values())
-        return sorted(records, key=lambda r: r.started_at_ms, reverse=True)
+        return sorted(records, key=lambda record: record.started_at_ms, reverse=True)
 
     def get_record(
         self,
@@ -137,50 +106,37 @@ class AgentRecordStore:
         resource_id: str | None = None,
         session_id: str | None = None,
     ) -> AgentRecord | None:
-        """Get a specific record by resource_id or session_id.
-
-        Args:
-            resource_id: Cluster resource ID (preferred).
-            session_id: Provider session ID (fallback).
-
-        Returns:
-            The AgentRecord if found, None otherwise.
-        """
-        key = None
-        if resource_id:
-            key = self._key_from_ids(resource_id, None)
-        elif session_id:
-            key = self._key_from_ids(None, session_id)
-
-        if key is None:
-            return None
-
+        """Get a specific record by resource_id or session_id."""
         with self._lock:
-            return self._records.get(key)
+            key = self._matching_key(resource_id=resource_id, session_id=session_id)
+            if key is None:
+                return None
+            return self._records[key]
 
     def clear_all(self) -> None:
         """Clear all records (for testing)."""
         with self._lock:
             self._records.clear()
 
-    def _key_for(self, record: AgentRecord) -> str:
-        """Compute the storage key for a record."""
-        return self._key_from_ids(record.resource_id, record.session_id)
-
-    def _key_from_ids(
+    def _matching_key(
         self,
+        *,
         resource_id: str | None,
         session_id: str | None,
     ) -> str | None:
-        """Compute a storage key from resource_id or session_id.
-
-        Prefers resource_id; falls back to session_id. Returns None if both are absent.
-        """
-        if resource_id:
-            return f"res:{resource_id}"
-        if session_id:
-            return f"session:{session_id}"
+        """Find one record matching either supplied lifecycle identity."""
+        for key, record in self._records.items():
+            resource_matches = resource_id and record.resource_id == resource_id
+            session_matches = session_id and record.session_id == session_id
+            if resource_matches or session_matches:
+                return key
         return None
+
+    def _key_for(self, record: AgentRecord) -> str:
+        """Compute the stable storage key for a record."""
+        if record.resource_id:
+            return f"res:{record.resource_id}"
+        return f"session:{record.session_id}"
 
 
 def extract_session_id_from_provider_response(provider_response: str | None) -> str | None:

@@ -12,6 +12,7 @@ Env:
 import json
 import os
 import subprocess
+import time
 from typing import Any
 from topsailai.logger import logger
 from topsailai.utils import env_tool
@@ -19,10 +20,18 @@ from topsailai.tools.tool_utils.parameter import (
     resolve_finite_int,
     resolve_json_container,
 )
+from .agent_lifecycle import (
+    clear_agent_on_stop as _clear_agent_on_stop,
+    command_id_from_output,
+    command_positionals,
+    detect_command_type as _detect_command_type,
+    parse_receipt_from_output as _parse_receipt_from_output,
+    record_agent_start as _record_agent_start,
+    status_options,
+)
 from .agent_records import (
-    get_store,
     extract_session_id_from_provider_response,
-    extract_resource_id_from_provider_response,
+    get_store,
 )
 
 # Agent Cluster installs under /opt/agent-cluster/ by default; the CLI is the
@@ -123,170 +132,126 @@ def _resolve_argv(argv: Any) -> tuple[list[str] | None, str | None]:
         resolved.append(item)
     return resolved, None
 
-def _detect_command_type(argv: list[str]) -> str | None:
-    """Detect the command type from argv.
-
-    Returns "start", "stop", or None for other commands.
-    """
-    if not argv:
+def _read_tracking_receipt(
+    cli_path: str,
+    argv: list[str],
+    stdout: str,
+    timeout: int,
+) -> dict[str, Any] | None:
+    """Read one structured receipt without changing the caller's output mode."""
+    receipt = _parse_receipt_from_output(stdout)
+    if receipt is not None:
+        return receipt
+    command_id = command_id_from_output(stdout)
+    if not command_id:
         return None
-    # The command is typically the first non-flag argument.
-    # Skip global flags like --json, --yes, etc.
-    for arg in argv:
-        if arg.startswith("-"):
-            continue
-        # Found the first non-flag argument; this is the command.
-        cmd = arg.lower()
-        if cmd in ("start", "stop"):
-            return cmd
-        # Other commands like list, info, btw, etc. are not tracked.
+    status_command = [
+        cli_path,
+        *status_options(argv),
+        "--json",
+        "status",
+        command_id,
+    ]
+    try:
+        result = subprocess.run(
+            status_command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+            env=os.environ.copy(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        logger.exception("Failed to read the Agent Cluster receipt for tracking")
         return None
-    return None
+    if result.returncode != 0:
+        logger.warning(
+            "Agent Cluster tracking status failed for command %s: %s",
+            command_id,
+            _sanitize_output(result.stderr).strip(),
+        )
+        return None
+    return _parse_receipt_from_output(_sanitize_output(result.stdout))
 
 
-def _ensure_json_flag(argv: list[str]) -> list[str]:
-    """Ensure --json is present in argv for start/stop commands.
-
-    This allows reliable parsing of the receipt for record management.
-    """
-    if "--json" in argv:
-        return argv
-    # Add --json at the end; the CLI accepts global flags anywhere.
-    return argv + ["--json"]
 
 
-def _parse_receipt_from_output(stdout: str) -> dict[str, Any] | None:
-    """Parse the JSON receipt from CLI stdout.
-
-    Returns the parsed receipt dict, or None if parsing fails.
-    """
-    if not stdout:
+def _session_exit_confirmed(
+    cli_path: str,
+    argv: list[str],
+    session_id: str,
+    timeout: int,
+) -> bool | None:
+    """Return whether fresh inventory proves one provider session has exited."""
+    positionals = command_positionals(argv, "stop")
+    if not positionals:
+        return None
+    command = [
+        cli_path,
+        *status_options(argv),
+        "--json",
+        "refresh",
+        positionals[0],
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+            env=os.environ.copy(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        logger.exception("Failed to refresh Agent Cluster inventory after stop")
+        return None
+    if result.returncode != 0:
         return None
     try:
-        # The CLI with --json outputs indented JSON.
-        # Try to parse the entire output as JSON.
-        data = json.loads(stdout)
-        if isinstance(data, dict):
-            return data
+        rows = json.loads(_sanitize_output(result.stdout))
     except (json.JSONDecodeError, TypeError, ValueError):
-        pass
-    return None
+        return None
+    if not isinstance(rows, list):
+        return None
 
-
-def _record_agent_start(
-    argv: list[str],
-    receipt: dict[str, Any],
-    stdin_text: str | None = None,
-) -> None:
-    """Record an agent after a successful start command.
-
-    Extracts session_id, resource_id, task, endpoint, and project_workspace
-    from the argv and receipt, then stores the record.
-    """
-    # Extract endpoint and task from argv.
-    # The start command format is: start <endpoint> <resource_id> [flags...]
-    # or: start <endpoint> --profile <profile> --task <task> [flags...]
-    endpoint = None
-    resource_id = None
-    task = None
-    project_workspace = None
-
-    # Parse argv to extract endpoint and other parameters.
-    i = 0
-    while i < len(argv):
-        arg = argv[i]
-        if arg == "start":
-            # Next non-flag argument is the endpoint.
-            i += 1
-            while i < len(argv) and argv[i].startswith("-"):
-                i += 1
-            if i < len(argv):
-                endpoint = argv[i]
-        elif arg == "--task" and i + 1 < len(argv):
-            task = argv[i + 1]
-            i += 1
-        elif arg == "--project-workspace" and i + 1 < len(argv):
-            project_workspace = argv[i + 1]
-            i += 1
-        elif arg == "--resource-id" and i + 1 < len(argv):
-            resource_id = argv[i + 1]
-            i += 1
-        i += 1
-
-    # If task is not in argv, it might be in stdin_text (when "-" sentinel is used).
-    if task is None and stdin_text:
-        task = stdin_text
-
-    # Extract session_id and resource_id from the receipt's provider_response.
-    provider_response = receipt.get("provider_response")
-    session_id_from_receipt = extract_session_id_from_provider_response(provider_response)
-    resource_id_from_receipt = extract_resource_id_from_provider_response(provider_response)
-
-    # Prefer resource_id from receipt over argv.
-    if resource_id_from_receipt:
-        resource_id = resource_id_from_receipt
-
-    # Extract command_id from the receipt.
-    command_id = receipt.get("command_id")
-
-    # Record the agent.
-    store = get_store()
-    store.record_start(
-        session_id=session_id_from_receipt,
-        resource_id=resource_id,
-        task=task or "",
-        endpoint=endpoint,
-        project_workspace=project_workspace,
-        command_id=command_id,
+    matching_rows = [
+        row for row in rows
+        if isinstance(row, dict) and row.get("provider_session_id") == session_id
+    ]
+    if not matching_rows:
+        return True
+    return all(
+        row.get("state") in {"stopped", "completed", "failed", "error"}
+        or (row.get("unverified") is True and not row.get("provider_generation"))
+        for row in matching_rows
     )
 
 
-def _clear_agent_on_stop(
+def _reconcile_agent_stop(
+    cli_path: str,
     argv: list[str],
     receipt: dict[str, Any],
+    timeout: int,
 ) -> bool:
-    """Clear an agent record after a successful stop command with exit confirmation.
-
-    Returns True if a record was cleared, False otherwise.
-    """
-    # Check if exit is confirmed.
-    exit_confirmed = receipt.get("exit_confirmed", False)
-    if not exit_confirmed:
+    """Clear a stop record after receipt or bounded inventory confirms exit."""
+    if _clear_agent_on_stop(argv, receipt):
+        return True
+    session_id = extract_session_id_from_provider_response(receipt.get("provider_response"))
+    if not session_id:
         return False
 
-    # Extract resource_id from argv or receipt.
-    resource_id = None
-    for i, arg in enumerate(argv):
-        if arg == "--resource-id" and i + 1 < len(argv):
-            resource_id = argv[i + 1]
-            break
-
-    # Try to extract from receipt's provider_response.
-    provider_response = receipt.get("provider_response")
-    resource_id_from_receipt = extract_resource_id_from_provider_response(provider_response)
-    if resource_id_from_receipt:
-        resource_id = resource_id_from_receipt
-
-    # Also try session_id from argv (for stop commands that use session_id).
-    session_id = None
-    for i, arg in enumerate(argv):
-        # The stop command format is: stop <resource_id> --generation <gen> --yes
-        # or: stop --session-id <sid> --generation <gen> --yes
-        if arg == "--session-id" and i + 1 < len(argv):
-            session_id = argv[i + 1]
-            break
-
-    # If no resource_id or session_id, try to extract from the command's target.
-    # The stop command typically has the resource_id as a positional argument.
-    if not resource_id and not session_id:
-        # Look for a positional argument that looks like a resource_id (res_xxx).
-        for arg in argv:
-            if arg.startswith("res_"):
-                resource_id = arg
-                break
-
-    store = get_store()
-    return store.clear_on_stop(resource_id=resource_id, session_id=session_id)
+    deadline = time.monotonic() + min(timeout, 10)
+    while True:
+        exit_confirmed = _session_exit_confirmed(cli_path, argv, session_id, timeout)
+        if exit_confirmed is True:
+            return get_store().clear_on_stop(session_id=session_id)
+        if exit_confirmed is None or time.monotonic() >= deadline:
+            return False
+        time.sleep(0.5)
 
 def execute_ac_command(
         argv: list[str],
@@ -460,10 +425,8 @@ def execute_ac_command(
                 ),
             }
 
-    # Detect if this is a start/stop command for record management.
-    # The record management only works when the caller explicitly adds --json,
-    # so we don't modify the argv here. This preserves the existing behavior
-    # where argv is passed through verbatim.
+    # Detect start and stop for record management without changing argv or the
+    # caller-selected CLI output mode.
     command_type = _detect_command_type(resolved_argv)
 
     # Build the full command as a list: the CLI path plus one element per
@@ -508,16 +471,26 @@ def execute_ac_command(
         stdout_clean = _sanitize_output(result.stdout)
         stderr_clean = _sanitize_output(result.stderr)
 
-        # For start/stop commands, parse the receipt and update the agent records.
-        # This is best-effort: if parsing fails, the command still succeeds and the
-        # caller gets the output; only the record management is affected.
+        # Preserve the caller's argv and output mode. Ordinary receipts expose
+        # the durable command ID, so read that command once as JSON for the
+        # process-local lifecycle bookkeeping.
         if command_type in ("start", "stop") and result.returncode == 0:
-            receipt = _parse_receipt_from_output(stdout_clean)
+            receipt = _read_tracking_receipt(
+                cli_path,
+                resolved_argv,
+                stdout_clean,
+                timeout,
+            )
             if receipt:
                 if command_type == "start":
                     _record_agent_start(resolved_argv, receipt, stdin_text)
-                elif command_type == "stop":
-                    _clear_agent_on_stop(resolved_argv, receipt)
+                else:
+                    _reconcile_agent_stop(
+                        cli_path,
+                        resolved_argv,
+                        receipt,
+                        timeout,
+                    )
 
         return {
             "success": result.returncode == 0,
