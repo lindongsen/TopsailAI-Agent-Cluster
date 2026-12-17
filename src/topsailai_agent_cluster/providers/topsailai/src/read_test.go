@@ -58,6 +58,32 @@ func fixedProvider(r commandRunner) *provider {
 	return &provider{runner: r, now: func() time.Time { return time.UnixMilli(1700000000123) }, platform: supportedPlatform}
 }
 func answer(document string) []runnerAnswer { return []runnerAnswer{{stdout: document}} }
+
+// llmStatsKey is the argv key of the control-channel statistics read one live
+// workspace row produces during discovery.
+//
+// It is built here rather than typed into each fixture so a selector change
+// updates every fixture with the read, and a fixture that answers it can only
+// answer the exact address the production builder emits.
+func llmStatsKey(sessionID string, pid int, isTask bool) string {
+	args := []string{"runtime", "control", llmStatsAction, "-s", sessionID, "-p", strconv.Itoa(pid)}
+	if isTask {
+		args = append(args, "--is-task")
+	}
+	return strings.Join(append(args, "-a", "{}", "--json"), "\x00")
+}
+
+// llmStatsAvailableDocument is one provider answer reporting a measured rate and
+// a measured p95 duration for the addressed row.
+const llmStatsAvailableDocument = `{"ok":true,"exit_code":0,"action":"control","delivery_state":"control_acknowledged","response":{"request_id":"r","status":"ok","result":{"state":"available","requests_per_minute":3,"request_duration_p95_sec":18.2}}}`
+
+// withLLMStats registers the statistics answer for one live row, so a fixture
+// that exercises some other property does not fail on the extra read discovery
+// now makes for the row it seeded.
+func withLLMStats(answers map[string][]runnerAnswer, sessionID string, pid int, isTask bool) map[string][]runnerAnswer {
+	answers[llmStatsKey(sessionID, pid, isTask)] = answer(llmStatsAvailableDocument)
+	return answers
+}
 func queryRequest(name string, target *target, payload string) request {
 	value := validRequest(functionQuery)
 	value.Query = &namedContract{Name: name, Version: "v1"}
@@ -76,7 +102,7 @@ func sessionTarget(t *testing.T) *target {
 
 func TestDiscoverEmitsStableProviderObservationWithoutClusterID(t *testing.T) {
 	doc := `{"items":[{"session_id":"s-1","filename":"row","pid":42,"process_generation":7,"state":"input","session_name":"demo","project_workspace":"/work"}],"total":1}`
-	r := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{"workspace\x00list\x00--json\x00--local\x00--include-runtime": answer(doc)}}
+	r := &scriptedRunner{t: t, answers: withLLMStats(map[string][]runnerAnswer{"workspace\x00list\x00--json\x00--local\x00--include-runtime": answer(doc)}, "s-1", 42, false)}
 	p := fixedProvider(r)
 	response := p.dispatch(context.Background(), validRequest(functionDiscover))
 	if !response.OK || response.Discovery == nil || len(response.Discovery.Observations) != 1 {
@@ -109,7 +135,7 @@ func TestDiscoverEmitsStableProviderObservationWithoutClusterID(t *testing.T) {
 // satisfy a "the attributes are present" check.
 func TestDiscoverEmitsBothDirectoryCandidates(t *testing.T) {
 	doc := `{"items":[{"session_id":"s-1","filename":"row","pid":42,"process_generation":7,"project_workspace":"/work/project","pwd":"/work/project/sub"}],"total":1}`
-	r := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{"workspace\x00list\x00--json\x00--local\x00--include-runtime": answer(doc)}}
+	r := &scriptedRunner{t: t, answers: withLLMStats(map[string][]runnerAnswer{"workspace\x00list\x00--json\x00--local\x00--include-runtime": answer(doc)}, "s-1", 42, false)}
 	response := fixedProvider(r).dispatch(context.Background(), validRequest(functionDiscover))
 	if !response.OK || response.Discovery == nil || len(response.Discovery.Observations) != 1 {
 		t.Fatalf("response=%+v", response)
@@ -511,7 +537,7 @@ func TestUnwrapContentKeepsExtraStepFields(t *testing.T) {
 func TestProviderDocumentsContainNoClusterIdentityField(t *testing.T) {
 	forbidden := []string{"launch_profile_id", "resource_id", "model_profile_id", "cluster_session_id", "command_id"}
 	document := `{"items":[{"session_id":"s-1","filename":"row","pid":42,"process_generation":7}],"total":1}`
-	got := fixedProvider(&scriptedRunner{t: t, answers: map[string][]runnerAnswer{"workspace\x00list\x00--json\x00--local\x00--include-runtime": answer(document)}}).dispatch(context.Background(), validRequest(functionDiscover))
+	got := fixedProvider(&scriptedRunner{t: t, answers: withLLMStats(map[string][]runnerAnswer{"workspace\x00list\x00--json\x00--local\x00--include-runtime": answer(document)}, "s-1", 42, false)}).dispatch(context.Background(), validRequest(functionDiscover))
 	encoded, err := json.Marshal(got)
 	if err != nil {
 		t.Fatal(err)

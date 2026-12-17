@@ -60,6 +60,7 @@ const (
 	columnState      = "state"
 	columnDrive      = "drive"
 	columnMessages   = "messages"
+	columnLLM        = "llm"
 	columnName       = "name"
 	columnID         = "id"
 	columnWorkspace  = "workspace"
@@ -106,6 +107,7 @@ var allColumns = []tableColumn{
 	{key: columnID, header: "SESSION_ID", cap: 36},
 	{key: columnDrive, header: "DRIVER", cap: 10},
 	{key: columnMessages, header: "MESSAGES", cap: 13},
+	{key: columnLLM, header: "LLM", cap: 14},
 	{key: columnWorkspace, header: "PROJECT_WORKSPACE", cap: workspaceColumnCap, grow: true, leftClip: true},
 	{key: columnEndpoint, header: "ENDPOINT", cap: 20},
 	{key: columnDataStatus, header: "DATA_STATUS", cap: 35, warn: true},
@@ -557,6 +559,7 @@ func tableCells(row SessionRow, location *time.Location) map[string]string {
 		columnState:      escapeCell(row.State),
 		columnDrive:      escapeCell(driveCell(row)),
 		columnMessages:   escapeCell(messagesCell(row)),
+		columnLLM:        escapeCell(llmActivityCell(row)),
 		columnName:       escapeCell(providerSessionDisplayName(row.ProviderDisplayName, row.ProviderSessionQualifier)),
 		columnID:         escapeCell(row.ProviderSessionID),
 		columnWorkspace:  escapeCell(row.ProviderProjectWorkspace),
@@ -766,6 +769,44 @@ func messagesCell(row SessionRow) string {
 		return "-"
 	}
 	return strconv.Itoa(row.Messages.Inbound) + "/" + strconv.Itoa(row.Messages.Outbound)
+}
+
+// llmActivityCell renders one session's LLM request activity compactly: the
+// per-minute request rate, then the p95 request duration in seconds.
+//
+// The two measurements are printed separately because either one can be absent on
+// its own: a tracker can have issued requests but completed no samples yet, so the
+// rate is real while the p95 has no value. Each present component is printed, and
+// the absent one is omitted rather than replaced by a zero, because zero is a
+// measurement nobody made. A summary with nothing measured renders as "-".
+//
+// The units are the cluster's own choice of presentation, never the provider's:
+// the contract carries milliseconds so a consumer never has to guess a unit, and
+// the cell prints seconds because that is what an operator reading a latency
+// thinks in. A millisecond value is printed to one decimal place, which keeps a
+// sub-second latency visible without widening the column.
+func llmActivityCell(row SessionRow) string {
+	if row.LLMActivity == nil {
+		return "-"
+	}
+	parts := make([]string, 0, 2)
+	if row.LLMActivity.RequestsPerMinute != nil {
+		parts = append(parts, strconv.Itoa(*row.LLMActivity.RequestsPerMinute)+"/m")
+	}
+	if row.LLMActivity.RequestP95MS != nil {
+		parts = append(parts, formatP95Seconds(*row.LLMActivity.RequestP95MS))
+	}
+	if len(parts) == 0 {
+		return "-"
+	}
+	return strings.Join(parts, " ")
+}
+
+// formatP95Seconds renders a millisecond duration as seconds with one decimal
+// place, so "18.2" means 18200 ms and a half-second latency is not rounded to
+// the same text as a zero one.
+func formatP95Seconds(milliseconds int64) string {
+	return strconv.FormatFloat(float64(milliseconds)/1000, 'f', 1, 64) + "s"
 }
 
 // dataStatus combines collection outcome and data freshness for table display.

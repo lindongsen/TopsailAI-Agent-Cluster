@@ -210,7 +210,7 @@ func TestInspectReadsAcrossHosts(t *testing.T) {
 func TestDiscoverAndAuthorityStayLocal(t *testing.T) {
 	t.Run("discover", func(t *testing.T) {
 		document := `{"items":[{"session_id":"s-1","filename":"row","pid":42,"process_generation":7}]}`
-		runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
+		runner := &scriptedRunner{t: t, answers: withLLMStats(map[string][]runnerAnswer{
 			discoverCall: answer(document),
 			// The unscoped read is answered as well, so a read that dropped
 			// --local still completes and the assertion below reports the
@@ -218,12 +218,21 @@ func TestDiscoverAndAuthorityStayLocal(t *testing.T) {
 			// with "unexpected CLI call", which names the argv but not the
 			// behaviour that broke.
 			inspectCall: answer(document),
-		}}
+		}, "s-1", 42, false)}
 		if response := fixedProvider(runner).dispatch(context.Background(), validRequest(functionDiscover)); !response.OK {
 			t.Fatalf("response=%+v", response)
 		}
-		if len(runner.calls) != 1 {
-			t.Fatalf("discover made %d calls: %v", len(runner.calls), runner.calls)
+		// Discovery also makes one control call per live row for its LLM
+		// activity, so the assertion counts the workspace reads: a second one
+		// would mean the inventory was fetched twice.
+		discoverReads := 0
+		for _, call := range runner.calls {
+			if len(call.args) > 1 && call.args[0] == "workspace" && call.args[1] == "list" {
+				discoverReads++
+			}
+		}
+		if discoverReads != 1 {
+			t.Fatalf("discover made %d workspace reads: %v", discoverReads, runner.calls)
 		}
 		assertLocalAuthorityRead(t, "discover", runner.calls[0].args)
 	})

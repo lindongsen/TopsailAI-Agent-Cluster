@@ -30,6 +30,13 @@ func (r InventoryReport) Validate() error {
 		if _, exists := seen[session.AdapterID]; !exists {
 			return fmt.Errorf("session references unknown adapter %q", session.AdapterID)
 		}
+		// A reported LLM summary that is present must be a measurement inside the
+		// accepted bounds. An out-of-range rate or duration is refused here rather
+		// than rendered, because a table showing an impossible number is worse than
+		// a table showing that the value was not measured.
+		if session.LLMActivity != nil && !session.LLMActivity.Valid() {
+			return fmt.Errorf("session %q has an invalid llm activity summary", session.ClusterSessionID)
+		}
 	}
 	return nil
 }

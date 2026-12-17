@@ -73,6 +73,13 @@ type Session struct {
 	// a different fact from a session with no messages, so a consumer must render
 	// absence as unknown rather than as zero.
 	Messages *MessageCounts `json:"messages,omitempty"`
+	// LLMActivity carries the LLM request rate and p95 duration the adapter
+	// reported in the same inventory report. It is a reported fact like Messages:
+	// `list` renders it from the Server's stored inventory without reading the
+	// provider. An absent value means the provider could not measure this session,
+	// which is a different fact from a session with no requests, so a consumer
+	// must render absence as unknown rather than as zero.
+	LLMActivity *LLMActivity `json:"llm_activity,omitempty"`
 }
 
 // DriveSummary describes the standard controller state of one session.

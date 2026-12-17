@@ -47,6 +47,11 @@ type SessionRow struct {
 	// report. It is populated from the persisted inventory only, so rendering a
 	// table never reads a provider.
 	Messages *protocol.MessageCounts `json:"messages,omitempty"`
+	// LLMActivity carries the LLM request activity reported in the inventory. A
+	// nil value means the provider did not measure it, which is not a rate of
+	// zero. It is populated from the persisted inventory only, so rendering a
+	// table never reads a provider.
+	LLMActivity *protocol.LLMActivity `json:"llm_activity,omitempty"`
 }
 
 // stateNoSessions is the placeholder state of a row that stands for an Endpoint
@@ -101,6 +106,7 @@ func ListRows(endpoints []protocol.Endpoint, reports map[string]protocol.Invento
 				CollectionStatus:         adapter.CollectionStatus,
 				Drive:                    session.Drive,
 				Messages:                 session.Messages,
+				LLMActivity:              session.LLMActivity,
 			})
 		}
 	}

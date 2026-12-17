@@ -28,7 +28,7 @@ const unattributedRowDocument = `{"items":[` +
 // assertion counts both observations, because a fix that merely stopped failing
 // would still have dropped the healthy row.
 func TestDiscoverAcceptsRowWithoutSessionID(t *testing.T) {
-	r := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{"workspace\x00list\x00--json\x00--local\x00--include-runtime": answer(unattributedRowDocument)}}
+	r := &scriptedRunner{t: t, answers: withLLMStats(map[string][]runnerAnswer{"workspace\x00list\x00--json\x00--local\x00--include-runtime": answer(unattributedRowDocument)}, "s-1", 2557392, false)}
 	p := fixedProvider(r)
 	response := p.dispatch(context.Background(), validRequest(functionDiscover))
 	if !response.OK || response.Discovery == nil {
@@ -215,9 +215,9 @@ func TestDiscoverSkipsAnUnmappableRow(t *testing.T) {
 		`{"session_id":"s-1","filename":"20261117162228.2557392.session.stdout","pid":2557392,"process_generation":7,"state":"input"},` +
 		`{"session_id":"s-2","filename":"","pid":4242,"state":"running"}` +
 		`],"total":2}`
-	runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
+	runner := &scriptedRunner{t: t, answers: withLLMStats(map[string][]runnerAnswer{
 		strings.Join([]string{"workspace", "list", "--json", "--local", "--include-runtime"}, "\x00"): answer(document),
-	}}
+	}, "s-1", 2557392, false)}
 	provider := newProvider(runner, controlCatalog{}, supportedPlatform, t.TempDir(), "")
 
 	result, err := provider.discover(context.Background())

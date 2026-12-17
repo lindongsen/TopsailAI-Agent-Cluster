@@ -143,6 +143,13 @@ type sessionAttributes struct {
 	// is a different fact from a session with no messages: an absent value renders
 	// as "-", while a measured zero renders as "0/0".
 	Messages *messageCountsFact `json:"messages,omitempty"`
+	// LLMActivity carries the LLM request statistics the provider read from the
+	// session's control channel during this discovery cycle. It is absent when
+	// the observation was unavailable (no live process, an unavailable state, a
+	// timeout or an unsupported action), which is a different fact from an agent
+	// that really issued zero requests: an absent value renders as "-", while a
+	// measured zero renders as a real number.
+	LLMActivity *llmActivityFact `json:"llm_activity,omitempty"`
 }
 
 type driveSummary struct {
@@ -181,7 +188,7 @@ func (p *provider) discover(ctx context.Context) (*discoveryResult, error) {
 	result := &discoveryResult{Observations: make([]providerObservation, 0, len(document.Items)), Complete: true}
 	seen := make(map[string]struct{}, len(document.Items))
 	for _, item := range document.Items {
-		observation, err := p.observation(item)
+		observation, err := p.observation(ctx, item, true)
 		if err != nil {
 			// One unmappable row must not discard the rows that did map. Returning
 			// the error aborted the whole inventory, so a single unattributable
@@ -243,7 +250,7 @@ func (p *provider) inspect(ctx context.Context, requested *target) (*inspectionR
 		if !matched {
 			continue
 		}
-		observation, observationErr := p.observation(item)
+		observation, observationErr := p.observation(ctx, item, false)
 		if observationErr != nil {
 			return nil, observationErr
 		}
@@ -269,7 +276,15 @@ func (p *provider) inspect(ctx context.Context, requested *target) (*inspectionR
 	return &inspectionResult{Found: false, Live: false}, nil
 }
 
-func (p *provider) observation(item workspaceItem) (providerObservation, error) {
+// observation maps one workspace row onto the standard session observation.
+//
+// withActivity reads the row's LLM request statistics through the control channel.
+// It is true only for periodic discovery, because discovery is the one path that
+// builds the persisted inventory. inspect passes false: liveness revalidation is a
+// separate, cheap read and must not spawn one statistics control call per row it
+// scans. The call happens only after the row mapped successfully, so an unmappable
+// row never spends a provider call on statistics it cannot report.
+func (p *provider) observation(ctx context.Context, item workspaceItem, withActivity bool) (providerObservation, error) {
 	key, err := providerSessionKey(item)
 	if err != nil {
 		return providerObservation{}, err
@@ -295,11 +310,20 @@ func (p *provider) observation(item workspaceItem) (providerObservation, error) 
 	if counts, countsErr := rowMessageCounts(item); countsErr == nil {
 		messages = &counts
 	}
+	// The activity read addresses a live process, so it runs only for a row whose
+	// liveness this host verified: a row with an empty generation is an unverified
+	// record whose control channel cannot be trusted to exist, and probing it would
+	// spend this row's call budget on an agent that may have already exited. Such a
+	// row keeps an absent summary, which is the honest answer rather than a zero.
+	var llmActivity *llmActivityFact
+	if withActivity && generation != "" {
+		llmActivity = p.llmActivity(ctx, item)
+	}
 	attributes, err := json.Marshal(sessionAttributes{
 		ProviderSessionID: item.SessionID, ProviderPID: item.PID,
 		ProviderDisplayName: item.SessionName, ProviderSessionQualifier: item.SessionQualifier,
 		ProviderProjectWorkspace: item.ProjectWorkspace, ProviderPwd: item.Pwd, ProviderAgentID: item.AgentID,
-		Drive: mapDrive(item.Driver, now), Messages: messages,
+		Drive: mapDrive(item.Driver, now), Messages: messages, LLMActivity: llmActivity,
 	})
 	if err != nil {
 		return providerObservation{}, err

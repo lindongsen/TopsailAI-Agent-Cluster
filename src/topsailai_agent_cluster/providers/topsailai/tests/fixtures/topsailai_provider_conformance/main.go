@@ -315,6 +315,29 @@ func control(args []string) {
 	if action == "" {
 		fail("missing control action")
 	}
+	if action == "get_llm_request_stats" {
+		// The statistics action answers in the nested envelope whose result is a
+		// JSON object, because that is the shape the Provider decodes for a
+		// control action. Reporting one measured rate and one measured p95 lets
+		// conformance prove the mapping carries both fields through.
+		emit(map[string]any{
+			"ok":             true,
+			"action":         action,
+			"session_id":     fixtureSessionID,
+			"delivery_state": "control_acknowledged",
+			"request_id":     "fixture-request",
+			"response": map[string]any{
+				"request_id": "fixture-request",
+				"status":     "ok",
+				"result": map[string]any{
+					"state":                    "available",
+					"requests_per_minute":      3,
+					"request_duration_p95_sec": 18.2,
+				},
+			},
+		})
+		return
+	}
 	if action == "call_instruction" {
 		if report, ok := instructionReport(payload); ok {
 			emit(map[string]any{

@@ -24,6 +24,7 @@ The Server remains a router and the Endpoint remains the local authority. A chan
 | `S-02` | Server and candidate Endpoint connection | bidirectional | bounded WebSocket handshake | `internal/channel` |
 | `S-03` | Operator request and shared peer write | request to transport | HTTP cancellation plus WebSocket write | Server channel service |
 | `S-04` | Operator and any installed binary | request to standard output | process argv and stdout | `internal/version` and each provider module |
+| `S-05` | TopsailAI Provider and Endpoint inventory | provider observation to standard inventory | Provider CLI stateless control action | `providers/topsailai` and `internal/protocol` |
 
 ## S-01 Established peer writes
 
@@ -147,6 +148,34 @@ The nine field names and their order are the contract. Adding a field is a contr
 change that requires a new decision; renaming or removing one breaks every consumer
 that parses the document. The human-readable layout is stable at six lines so a
 consumer may read the first line alone.
+
+## S-05 Session LLM activity summary
+
+### Exchanged semantics
+
+A Session resource may carry one optional LLM activity summary with two independent measured
+components — requests per minute and request p95 duration in milliseconds — and the observation
+time. The Provider fills it while it performs the periodic inventory collection; the Cluster
+forwards and validates it, and the operator list renders it.
+
+### Ownership
+
+The Provider owns the measurement, the Provider action it calls, and the unit conversion. The
+Cluster owns the normalized field names, the bounds and the presence rule. The summary never
+carries a Provider action name, Provider field name or raw Provider document.
+
+### Invariants
+
+- Absence and a measured zero are different facts. A missing, unavailable, timed-out or failed
+  measurement is an absent summary, never a zero.
+- A dormant or unverified session produces no measurement call.
+- The summary is an observation taken at collection time; a render never reads a live value.
+
+### Compatibility
+
+The summary is additive and optional inside the persisted inventory document, so an older
+Server or CLI that does not know the field renders the inventory unchanged and the field is
+simply unknown to it. There is no schema version bump and no migration.
 
 ## Failure principles
 

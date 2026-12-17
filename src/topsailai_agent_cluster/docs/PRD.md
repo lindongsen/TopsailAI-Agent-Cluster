@@ -42,6 +42,7 @@ Agent Cluster must bound channel writes, report slow and failed writes without e
 |---|---|---|---|
 | `PRD-M01` | Bounded and observable bidirectional channel writes and handshakes | active | `internal/channel` |
 | `PRD-M02` | One version document reported by every binary | active | `internal/version` and each provider module |
+| `PRD-M03` | Session list shows each agent's LLM activity from the periodic inventory | active | `internal/protocol`, `providers/topsailai`, `internal/tui` |
 
 ## PRD-M02 One version document reported by every binary
 
@@ -82,6 +83,34 @@ Acceptance criteria:
 - The answer exits zero with an empty standard error, before configuration
   validation, and after a positional argument.
 - A `-v` that is another option's value is not a version request.
+
+## PRD-M03 Session LLM activity in the operator list
+
+An operator looking at the session table wants to see whether an agent is busy with model
+requests right now and how slow those requests are. The session list therefore carries one
+optional LLM activity summary per session, collected by the Provider during the periodic
+inventory collection from the Provider's own read-only control action, and rendered as one
+compact column.
+
+The summary has two measured components: requests per minute and the p95 request duration in
+milliseconds. They are independent: a session may have a measured rate with no duration samples,
+and each component is absent on its own. The summary also carries the observation time.
+
+Acceptance criteria:
+
+- A session whose Provider reported measurements shows both components in the list, for example
+  `3/m 18.2s`.
+- A session with no measurement, an unavailable Provider answer, a timeout, or a failed read
+  shows `-` in the column, never `0/m 0s`. An unavailable answer and a measured zero are
+  different facts.
+- The list renders only the Server's persisted inventory; the column never triggers a per-render
+  or per-process Provider read.
+- Only a live session (a verified execution generation) is asked for its statistics; a dormant
+  or unverified session produces no Provider call.
+- The Provider-neutral protocol carries only the normalized summary; provider field names,
+  seconds-to-milliseconds conversion and action names stay inside the Provider project.
+- The column is not part of the brief column set, because the brief set is a fixed operator
+  contract.
 
 ## Priority
 

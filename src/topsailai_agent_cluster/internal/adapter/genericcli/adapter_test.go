@@ -85,6 +85,42 @@ func TestAdapterMapsDiscoveryAndRejectsUnknownAttributes(t *testing.T) {
 	}
 }
 
+// TestAdapterMapsTheProviderLLMActivitySummaryIntoTheSession proves the reported
+// summary reaches the standard Session unchanged, and that an absent one stays
+// absent. The provider's unit is already milliseconds by the time it reaches the
+// adapter, so the mapping copies the two components rather than converting them.
+func TestAdapterMapsTheProviderLLMActivitySummaryIntoTheSession(t *testing.T) {
+	provider := newFakeProvider(t)
+	provider.invoke = func(request providercli.Request) (providercli.Response, error) {
+		if request.Function == providercli.FunctionDescribe {
+			return describeResponse(request), nil
+		}
+		return response(request, &providercli.DiscoveryResult{Complete: true, Observations: []providercli.ProviderObservation{{ProviderResourceKey: "native", ResourceKind: protocol.ResourceSession, State: "running", ObservedAtMS: 10, Attributes: json.RawMessage(`{"provider_session_id":"s1","llm_activity":{"requests_per_minute":3,"request_p95_ms":18200,"observed_at_ms":10}}`)}}}), nil
+	}
+	binding := mustAdapter(t, provider)
+	result, err := binding.Discover(context.Background(), adapter.DiscoverRequest{TimeoutMS: 1000})
+	if err != nil || len(result.Sessions) != 1 {
+		t.Fatalf("discover = %+v, %v", result, err)
+	}
+	activity := result.Sessions[0].LLMActivity
+	if activity == nil || activity.RequestsPerMinute == nil || *activity.RequestsPerMinute != 3 || activity.RequestP95MS == nil || *activity.RequestP95MS != 18200 || activity.ObservedAtMS != 10 {
+		t.Fatalf("llm activity = %+v", activity)
+	}
+	provider.invoke = func(request providercli.Request) (providercli.Response, error) {
+		if request.Function == providercli.FunctionDescribe {
+			return describeResponse(request), nil
+		}
+		return response(request, &providercli.DiscoveryResult{Complete: true, Observations: []providercli.ProviderObservation{{ProviderResourceKey: "native", ResourceKind: protocol.ResourceSession, State: "running", ObservedAtMS: 10, Attributes: json.RawMessage(`{"provider_session_id":"s1"}`)}}}), nil
+	}
+	result, err = binding.Discover(context.Background(), adapter.DiscoverRequest{TimeoutMS: 1000})
+	if err != nil || len(result.Sessions) != 1 {
+		t.Fatalf("discover = %+v, %v", result, err)
+	}
+	if result.Sessions[0].LLMActivity != nil {
+		t.Fatalf("unmeasured session gained an activity summary: %+v", result.Sessions[0].LLMActivity)
+	}
+}
+
 func TestAdapterUsesLaunchProfileAndPreservesProviderFailure(t *testing.T) {
 	provider := newFakeProvider(t)
 	binding := mustAdapter(t, provider)

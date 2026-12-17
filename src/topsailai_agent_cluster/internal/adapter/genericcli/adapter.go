@@ -1134,7 +1134,7 @@ func (a *Adapter) mapSession(ctx context.Context, observation providercli.Provid
 		ProviderAgentID:          attributes.ProviderAgentID, ProviderGeneration: observation.ProviderGeneration,
 		AdapterID: a.config.AdapterID, State: observation.State, StateReason: observation.StateReason,
 		ObservedAtMS: observation.ObservedAtMS, Drive: attributes.Drive,
-		Messages: attributes.Messages,
+		Messages: attributes.Messages, LLMActivity: attributes.LLMActivity,
 	}, nil
 }
 
@@ -1152,6 +1152,11 @@ type sessionAttributes struct {
 	// absent value must stay absent: rendering it as zero would state a
 	// measurement nobody made.
 	Messages *protocol.MessageCounts `json:"messages,omitempty"`
+	// LLMActivity carries the LLM request activity the provider reported in the
+	// same discovery document. It is absent when the provider could not measure
+	// the session, and an absent value must stay absent: rendering it as zero
+	// would state a measurement nobody made.
+	LLMActivity *protocol.LLMActivity `json:"llm_activity,omitempty"`
 }
 
 // providerContractKind names one of the four contract lists a Provider CLI

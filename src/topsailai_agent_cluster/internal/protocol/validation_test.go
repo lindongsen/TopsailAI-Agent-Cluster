@@ -6,6 +6,62 @@ func validInventory() InventoryReport {
 	return InventoryReport{SchemaVersion: "v1", SourceGeneration: "g1", SnapshotRevision: 1, ObservedAtMS: 1, ReportComplete: true, CollectionStatus: CollectionSucceeded, Adapters: []AdapterSummary{{AdapterID: "a1", ProviderType: "test", DataKnown: true}}, Sessions: []Session{{ClusterSessionID: "s1", AdapterID: "a1"}}}
 }
 
+// TestLLMActivityAcceptsMeasuredComponentsAndRejectsAnEmptyOne proves each
+// component is an independent measurement and that the bounds are enforced.
+//
+// A rate and a p95 can be present in any combination, because one tracker can
+// have issued requests while completing no sample, and a p95 of zero is a real
+// measurement. Only a summary that measured neither component is not an
+// observation, and it must be refused rather than rendered.
+func TestLLMActivityAcceptsMeasuredComponentsAndRejectsAnEmptyOne(t *testing.T) {
+	rate := func(value int) *int { return &value }
+	p95 := func(value int64) *int64 { return &value }
+	valid := []LLMActivity{
+		{RequestsPerMinute: rate(0), ObservedAtMS: 1},
+		{RequestsPerMinute: rate(3), RequestP95MS: p95(18200), ObservedAtMS: 1},
+		{RequestP95MS: p95(0), ObservedAtMS: 1},
+		{RequestsPerMinute: rate(MaxRequestsPerMinute), RequestP95MS: p95(MaxRequestP95MS), ObservedAtMS: 1},
+	}
+	for _, activity := range valid {
+		if !activity.Valid() {
+			t.Errorf("valid summary refused: %+v", activity)
+		}
+	}
+	invalid := []LLMActivity{
+		{ObservedAtMS: 1},
+		{RequestsPerMinute: rate(3)},
+		{RequestsPerMinute: rate(-1), ObservedAtMS: 1},
+		{RequestsPerMinute: rate(MaxRequestsPerMinute + 1), ObservedAtMS: 1},
+		{RequestP95MS: p95(-1), ObservedAtMS: 1},
+		{RequestP95MS: p95(MaxRequestP95MS + 1), ObservedAtMS: 1},
+	}
+	for _, activity := range invalid {
+		if activity.Valid() {
+			t.Errorf("invalid summary accepted: %+v", activity)
+		}
+	}
+}
+
+// TestInventoryValidationRejectsAnInvalidLLMActivitySummary proves the inventory
+// validator refuses a summary that could not have been a measurement, and that an
+// absent summary stays valid. An absent summary is the provider saying it did not
+// measure this session, which is a normal answer rather than a defect.
+func TestInventoryValidationRejectsAnInvalidLLMActivitySummary(t *testing.T) {
+	report := validInventory()
+	if err := report.Validate(); err != nil {
+		t.Fatalf("absent summary rejected: %v", err)
+	}
+	report.Sessions[0].LLMActivity = &LLMActivity{ObservedAtMS: 1}
+	if err := report.Validate(); err == nil {
+		t.Fatal("an empty summary was accepted")
+	}
+	rate := 3
+	report.Sessions[0].LLMActivity = &LLMActivity{RequestsPerMinute: &rate, ObservedAtMS: 1}
+	if err := report.Validate(); err != nil {
+		t.Fatalf("valid summary rejected: %v", err)
+	}
+}
+
 func TestInventoryValidation(t *testing.T) {
 	if err := validInventory().Validate(); err != nil {
 		t.Fatalf("valid inventory rejected: %v", err)

@@ -17,7 +17,7 @@ import (
 func TestDiscoverReportsMessageCountsFromTheSameDocument(t *testing.T) {
 	doc := `{"items":[{"session_id":"s-1","filename":"row","pid":42,"process_generation":7,"state":"input",
 		"runtime":{"state":"ok","pid":42,"data":{"ok":true,"user2agent":{"messages":4},"agent2llm":{"messages":72}}}}],"total":1}`
-	r := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{"workspace\x00list\x00--json\x00--local\x00--include-runtime": answer(doc)}}
+	r := &scriptedRunner{t: t, answers: withLLMStats(map[string][]runnerAnswer{"workspace\x00list\x00--json\x00--local\x00--include-runtime": answer(doc)}, "s-1", 42, false)}
 	response := fixedProvider(r).dispatch(context.Background(), validRequest(functionDiscover))
 	if !response.OK || response.Discovery == nil || len(response.Discovery.Observations) != 1 {
 		t.Fatalf("response=%+v", response)
@@ -35,10 +35,18 @@ func TestDiscoverReportsMessageCountsFromTheSameDocument(t *testing.T) {
 	if attrs.Messages.Inbound != 4 || attrs.Messages.Outbound != 72 {
 		t.Fatalf("counts=%+v want={4 72}", *attrs.Messages)
 	}
-	// One provider call proves the counts came from the discovery document
-	// rather than from a second read.
-	if len(r.calls) != 1 {
-		t.Fatalf("provider calls=%d want=1", len(r.calls))
+	// The counts came from the discovery document: a second workspace read
+	// would mean they were fetched separately. Discovery now also makes one
+	// control call per live row for its LLM activity, so the count is pinned to
+	// the workspace reads rather than to every call.
+	discoverReads := 0
+	for _, call := range r.calls {
+		if len(call.args) > 1 && call.args[0] == "workspace" && call.args[1] == "list" {
+			discoverReads++
+		}
+	}
+	if discoverReads != 1 {
+		t.Fatalf("workspace reads=%d want=1 (calls=%v)", discoverReads, r.calls)
 	}
 }
 
@@ -73,7 +81,7 @@ func TestDiscoverOmitsMessageCountsForAnUnmeasuredRow(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			doc := `{"items":[{"session_id":"s-1","filename":"row","pid":42,"process_generation":7,"state":"input",` + testCase.row + `}],"total":1}`
-			r := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{"workspace\x00list\x00--json\x00--local\x00--include-runtime": answer(doc)}}
+			r := &scriptedRunner{t: t, answers: withLLMStats(map[string][]runnerAnswer{"workspace\x00list\x00--json\x00--local\x00--include-runtime": answer(doc)}, "s-1", 42, false)}
 			response := fixedProvider(r).dispatch(context.Background(), validRequest(functionDiscover))
 			if !response.OK || response.Discovery == nil || len(response.Discovery.Observations) != 1 {
 				t.Fatalf("response=%+v", response)
@@ -104,7 +112,7 @@ func TestDiscoverOmitsMessageCountsForAnUnmeasuredRow(t *testing.T) {
 func TestDiscoverKeepsAMeasuredZeroDistinctFromAnUnmeasuredRow(t *testing.T) {
 	doc := `{"items":[{"session_id":"s-1","filename":"row","pid":42,"process_generation":7,"state":"input",
 		"runtime":{"state":"ok","pid":42,"data":{"ok":true,"user2agent":{"messages":0},"agent2llm":{"messages":0}}}}],"total":1}`
-	r := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{"workspace\x00list\x00--json\x00--local\x00--include-runtime": answer(doc)}}
+	r := &scriptedRunner{t: t, answers: withLLMStats(map[string][]runnerAnswer{"workspace\x00list\x00--json\x00--local\x00--include-runtime": answer(doc)}, "s-1", 42, false)}
 	response := fixedProvider(r).dispatch(context.Background(), validRequest(functionDiscover))
 	if !response.OK || response.Discovery == nil || len(response.Discovery.Observations) != 1 {
 		t.Fatalf("response=%+v", response)
