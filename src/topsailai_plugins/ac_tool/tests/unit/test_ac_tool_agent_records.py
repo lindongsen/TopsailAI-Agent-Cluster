@@ -417,6 +417,30 @@ class TestListAgentRecords:
         assert "Task 1" in tasks
         assert "Task 2" in tasks
 
+    def test_extra_keyword_arguments_are_ignored(self):
+        """A caller that passes arguments by mistake still gets the records.
+
+        The tool declares no parameters, but the LLM sometimes invents
+        arguments for it. exec_tool_func calls tool_func(**args), so a
+        zero-parameter signature raises TypeError and the call fails. The
+        function must accept and ignore those keywords instead.
+        """
+        argv = ["start", "ep_1", "--task", "Task 1", "--json"]
+        receipt = {
+            "command_id": "cmd_1",
+            "provider_response": '{"session_id": "sess_1", "resource_id": "res_1"}',
+        }
+        _record_agent_start(argv, receipt)
+
+        result = list_agent_records(
+            ac_tool="ac_tool-list_agent_records",
+            ac_tool_list_agent_records="true",
+            limit=10,
+        )
+        assert result["success"] is True
+        assert result["count"] == 1
+        assert result["records"][0]["session_id"] == "sess_1"
+
 
 # Note: Integration tests with actual CLI execution are not included here
 # because they require a running Agent Cluster endpoint. The unit tests above
