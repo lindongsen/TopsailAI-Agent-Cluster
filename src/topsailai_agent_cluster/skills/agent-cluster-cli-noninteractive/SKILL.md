@@ -684,6 +684,17 @@ reporting an error.
   argument`. The CLI receives argv tokens, so "one token" is the rule and quoting is only how a
   shell produces one: `send ep res "hello world"` and an argv array `["send","ep","res","hello
   world"]` are the same request. Omit the text and pipe a multi-line block when the text is long.
+- **The generation is the second optional positional, never the first.** In
+  `send <endpoint> <resource> [text] [generation]` and `btw <endpoint> <resource> [text] [generation]`
+  the text comes first and the generation comes second. Swapping them is **not** a usage error: the
+  generation token is parsed as the text and the message text as the expected generation, so the
+  command prints a normal confirmation line, then returns a receipt with
+  `error_code: target_generation_mismatch` and exits `0`. The receipt's
+  `parameters={"text":"..."}` shows which token landed in the text slot — read it before retrying.
+  The wrong order looks like `btw ep res <generation> "the message" --yes`; the right order is
+  `btw ep res "the message" <generation> --yes`, and with a stdin block the sentinel fills the text
+  slot as `btw ep res - <generation> --yes`. The CLI accepts every positional as an unconstrained
+  string, so no option check can tell the two apart before submission.
 - **A dash-led payload word needs `--`.** The help and version scans read the option region of the
   command line, so a payload word that looks like an option is refused rather than silently
   answered: `btw ep res -v <gen>` reports `option "-v" must be written before the command, or after
