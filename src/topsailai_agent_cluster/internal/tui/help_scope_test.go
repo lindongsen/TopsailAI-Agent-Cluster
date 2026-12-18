@@ -364,11 +364,11 @@ func TestNonInteractiveHelpCatalogMatchesStandaloneDispatch(t *testing.T) {
 		"agent-cluster-cli [options] show <endpoint-or-session>",
 		"agent-cluster-cli [options] [-n <lines>] [--lines <lines>] [--follow] logs <endpoint> <session>",
 		"agent-cluster-cli [options] status <command-id>",
-		"agent-cluster-cli [options] send <endpoint> <resource> [text] [generation]",
-		"agent-cluster-cli [options] btw <endpoint> <resource> [text] [generation]",
-		"agent-cluster-cli [options] start <endpoint> <resource> [text] [generation]",
-		"agent-cluster-cli [options] resume <endpoint> <resource> [generation] | resume <endpoint> -s <session-id> [--generation <generation>]",
-		"agent-cluster-cli [options] stop <endpoint> <resource> <generation>",
+		"agent-cluster-cli [options] send <endpoint> <resource> [text]",
+		"agent-cluster-cli [options] btw <endpoint> <resource> [text]",
+		"agent-cluster-cli [options] start <endpoint> <resource> [text]",
+		"agent-cluster-cli [options] resume <endpoint> <resource> | resume <endpoint> -s <session-id> [--generation <generation>]",
+		"agent-cluster-cli [options] stop <endpoint> <resource>",
 		"agent-cluster-cli help [command]",
 	} {
 		if !strings.Contains(joined, want) {
@@ -410,7 +410,7 @@ func TestPrintNonInteractiveCommandHelp(t *testing.T) {
 	if err := PrintNonInteractiveCommandHelp(&out, "interrupt"); err != nil {
 		t.Fatalf("standalone interrupt help failed: %v", err)
 	}
-	if !strings.Contains(out.String(), "Syntax: agent-cluster-cli [options] interrupt [soft|hard] <endpoint> <resource> [message] [generation]") {
+	if !strings.Contains(out.String(), "Syntax: agent-cluster-cli [options] interrupt [soft|hard] <endpoint> <resource> [message]") {
 		t.Fatalf("standalone interrupt help=%q", out.String())
 	}
 	if !containsCommand(nonInteractiveHelpOrder, "start") || containsCommand(nonInteractiveHelpOrder, "inject") {

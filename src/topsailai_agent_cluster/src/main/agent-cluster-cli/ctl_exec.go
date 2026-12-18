@@ -31,13 +31,13 @@ func ctlCommandWithProgress(ctx context.Context, api tui.CommandAPI, output, dia
 	// become the action or the payload. The command word is checked before it is
 	// read, because a bare "ctl" has no word to inspect.
 	if len(args) < 1 {
-		return fmt.Errorf("usage: ctl <endpoint-id> <resource-id> <action> [json] [generation]")
+		return fmt.Errorf("usage: ctl <endpoint-id> <resource-id> <action> [json]")
 	}
 	// control is an accepted alias of ctl, so every message names the spelling the
 	// operator typed. A usage error that answered "ctl" to a "control" line would
 	// point at a command the operator did not write.
 	command := args[0]
-	usage := "usage: " + command + " <endpoint-id> <resource-id> <action> [json] [generation]"
+	usage := "usage: " + command + " <endpoint-id> <resource-id> <action> [json]"
 	head, tail := splitTerminator(args)
 	if err := rejectMisplacedFlags(args[0], head); err != nil {
 		return err
@@ -52,15 +52,11 @@ func ctlCommandWithProgress(ctx context.Context, api tui.CommandAPI, output, dia
 		return err
 	}
 	payloadText := ""
-	generation := generationFlag
 	if len(args) >= 5 {
 		payloadText = args[4]
 	}
-	if generation == "" && len(args) >= 6 {
-		generation = args[5]
-	}
-	if len(args) > 6 {
-		return fmt.Errorf("unexpected arguments %q; run help %s for valid syntax", strings.Join(args[6:], " "), command)
+	if len(args) > 5 {
+		return fmt.Errorf("unexpected arguments %q; generation is no longer positional, so omit it or use --generation; run help %s for valid syntax", strings.Join(args[5:], " "), command)
 	}
 	payload, err := tui.CtlPayload(payloadText)
 	if err != nil {
@@ -71,7 +67,7 @@ func ctlCommandWithProgress(ctx context.Context, api tui.CommandAPI, output, dia
 		OperationLabel:     command + " " + action,
 		EndpointID:         endpointID,
 		ResourceID:         resourceID,
-		ProviderGeneration: generation,
+		ProviderGeneration: generationFlag,
 		Payload:            payload,
 		Confirmed:          confirmed,
 		WaitTimeoutMS:      waitTimeoutMS,
@@ -94,23 +90,14 @@ func execCommand(ctx context.Context, api tui.CommandAPI, output io.Writer, args
 //
 // Two forms are accepted, and the head length decides which one applies:
 //
-//	exec <endpoint> <resource> <generation> -- <argv...>   session target
-//	exec <endpoint> -- <argv...>                           endpoint target
+//	exec <endpoint> <resource> -- <argv...>   session target
+//	exec <endpoint> -- <argv...>              endpoint target
 //
-// The endpoint form exists because the interactive "!" prefix already runs on the
-// machine itself when the operator is in endpoint scope, and the Endpoint already
-// serves a target-less command.exec: it resolves the working directory from its
-// own configuration instead of from a session. Without this form a machine-level
-// command was reachable only from the REPL, so a script could not run the same
-// allowlisted command the operator could.
-//
-// The two forms are distinguished by the head length rather than by a flag,
-// because the endpoint is always the first positional and a session target always
-// names a resource after it. A head of exactly one element therefore cannot be a
-// session form missing its resource, and a head of two or more cannot be the
-// endpoint form, so no input is ambiguous between them.
+// The session form resolves its generation from committed inventory unless the
+// caller supplies --generation. The endpoint form addresses no process and
+// therefore rejects that option.
 func execCommandWithProgress(ctx context.Context, api tui.CommandAPI, output, diagnostics io.Writer, args []string, confirmed, jsonMode bool, waitTimeoutMS int64, generationFlag string) error {
-	usage := "usage: exec <endpoint-id> <resource-id> <generation> -- <argv...> | exec <endpoint-id> -- <argv...>"
+	usage := "usage: exec <endpoint-id> <resource-id> -- <argv...> | exec <endpoint-id> -- <argv...>"
 	separator := -1
 	for index, arg := range args {
 		if arg == "--" {
@@ -129,19 +116,9 @@ func execCommandWithProgress(ctx context.Context, api tui.CommandAPI, output, di
 		return err
 	}
 	// Everything after the separator is literal argv by contract, so a "--yes"
-	// written there is a command argument and never a confirmation. The parser
-	// must not hoist it across the separator, because "exec ep -- apt-get install
-	// --yes pkg" is legitimate argv. What it must not do is repeat the fixed
-	// advice, which tells the operator to add the flag they already wrote and so
-	// sends them to add it again instead of moving it.
+	// written there is a command argument and never a confirmation.
 	hint := execConfirmationHint(argv)
 	endpointID := head[0]
-	// A single head element addresses the machine. It carries no resource and no
-	// generation, because there is no session identity to name and no process to
-	// prove; the Endpoint resolves the working directory from its own
-	// configuration. A generation supplied here is refused rather than ignored,
-	// because a silently discarded generation would look like a revalidation that
-	// never happened.
 	if len(head) == 1 {
 		if generationFlag != "" {
 			return fmt.Errorf("exec on an endpoint addresses no process, so it takes no generation; drop --generation or name a session resource; run help exec for valid syntax")
@@ -160,16 +137,8 @@ func execCommandWithProgress(ctx context.Context, api tui.CommandAPI, output, di
 			ConfirmationHint: hint,
 		}, jsonMode)
 	}
-	resourceID := head[1]
-	generation := generationFlag
-	if generation == "" && len(head) >= 3 {
-		generation = head[2]
-	}
-	if len(head) > 3 {
-		return fmt.Errorf("unexpected arguments %q; run help exec for valid syntax", strings.Join(head[3:], " "))
-	}
-	if generation == "" {
-		return fmt.Errorf("exec requires a generation; run help exec for valid syntax")
+	if len(head) > 2 {
+		return fmt.Errorf("unexpected arguments %q; generation is no longer positional, so omit it or use --generation; run help exec for valid syntax", strings.Join(head[2:], " "))
 	}
 	payload, err := tui.ExecPayload(argv)
 	if err != nil {
@@ -179,8 +148,8 @@ func execCommandWithProgress(ctx context.Context, api tui.CommandAPI, output, di
 		Operation:          protocol.OperationCommandExec,
 		OperationLabel:     "exec",
 		EndpointID:         endpointID,
-		ResourceID:         resourceID,
-		ProviderGeneration: generation,
+		ResourceID:         head[1],
+		ProviderGeneration: generationFlag,
 		Payload:            payload,
 		Confirmed:          confirmed,
 		WaitTimeoutMS:      waitTimeoutMS,
@@ -227,20 +196,15 @@ func submitAction(ctx context.Context, api tui.CommandAPI, output io.Writer, req
 // lines. The reporter is built from that stream, so a nil or redirected stream
 // stays silent and the machine-readable output is never touched.
 func submitActionWithProgress(ctx context.Context, api tui.CommandAPI, output, diagnostics io.Writer, request tui.ActionRequest, jsonMode bool) error {
-	if request.ResourceID != "" && request.ProviderTarget == "" {
-		identity := tui.SessionReadIdentity(ctx, api, request.EndpointID, request.ResourceID)
-		// Only a token that already was the cluster resource ID contributes here.
-		// SessionReadIdentity also resolves a provider session ID, but a mutating
-		// command's accepted identifier forms are its own documented contract, and
-		// widening them is a separate decision. Guarding on the resolved ID keeps
-		// this path's behaviour unchanged while still sharing the one lookup.
-		if identity.ResourceID == request.ResourceID {
-			request.ProviderTarget = identity.ProviderTarget
-			if request.ProviderSessionID == "" {
-				request.ProviderSessionID = identity.ProviderSessionID
-			}
-		}
+	explicitGeneration := request.ProviderGeneration != ""
+	if err := tui.RequireActionConfirmation(request); err != nil {
+		return err
 	}
+	resolved, err := resolveStandaloneGeneration(ctx, api, request)
+	if err != nil {
+		return err
+	}
+	request = resolved
 	runner := legacyRunner(api)
 	progress := tui.NewActionProgress(diagnostics, request)
 	intent, err := runner.PrepareAction(ctx, request)
@@ -253,6 +217,9 @@ func submitActionWithProgress(ctx context.Context, api tui.CommandAPI, output, d
 	}
 	result, err := runner.WaitActionWithProgress(ctx, actionResult, intent.Budget, progress)
 	if err != nil {
+		return err
+	}
+	if err := renderGenerationMismatchHint(diagnostics, result, jsonMode, explicitGeneration); err != nil {
 		return err
 	}
 	if jsonMode {

@@ -362,7 +362,7 @@ func nonInteractiveHelpEntry(name string) commandHelp {
 		// has no wizard and does accept --json. The whole body is replaced for the
 		// same reason logs and events replace theirs. The --folder wording is the
 		// one 95f7897 corrected, kept verbatim because it states a measured fact.
-		entry.syntax = "agent-cluster-cli [options] " + name + " <endpoint> <resource> [text] [generation]"
+		entry.syntax = "agent-cluster-cli [options] " + name + " <endpoint> <resource> [text]"
 		entry.description = "start an agent through one endpoint; the launch profile and its revision are required as one pair, and the folder is required"
 		entry.parameters = []string{"endpoint: endpoint ID", "resource: compatibility resource identifier", "--profile: launch profile ID (required)", "--profile-revision: launch profile revision (required)", "--folder: working folder; it is required, because the provider refuses an empty folder with agent.start folder is required, and that refusal arrives as effect unknown on a zero exit status rather than as a usage error", "--task: optional literal initial task text; no JSON is required", "without --task and without a positional task: read a multi-line task from stdin and finish it with a standalone EOF line or Ctrl+D; the terminator is never part of the task, and a positional task suppresses this read entirely; a lone - in either slot means read the task from stdin", "an empty multi-line task is rejected instead of submitting nothing", "--yes: confirm the start, which is required because it launches a provider process", "--json: write the structured receipt instead of the rendered one"}
 		entry.examples = []string{"--yes start endpoint-1 ignored-resource --profile profile-1 --profile-revision revision-1 --folder /work/alpha", `--yes start endpoint-1 ignored-resource --profile profile-1 --profile-revision revision-1 --folder /work/alpha --task "summarize the open issues"`}
@@ -373,25 +373,25 @@ func nonInteractiveHelpEntry(name string) commandHelp {
 		// interactive row-number form. The handle form exists for the same reason it
 		// exists interactively: a session the Endpoint has not discovered yet has no
 		// cluster resource ID, and that is exactly the session resume is for.
-		entry.syntax = "agent-cluster-cli [options] resume <endpoint> <resource> [generation] | resume <endpoint> -s <session-id> [--generation <generation>]"
+		entry.syntax = "agent-cluster-cli [options] resume <endpoint> <resource> | resume <endpoint> -s <session-id> [--generation <generation>]"
 		entry.description = "resume a stopped session identified by resource ID or by provider session ID; the endpoint must prove from a complete fresh inventory that the session has no live generation"
-		entry.parameters = []string{"endpoint: endpoint ID", "resource: session/resource ID of the stopped session", "-s <session_id> (or --session <session_id>): name the provider session identifier directly, for a session the endpoint has not discovered and therefore has no resource ID for; the client does not check whether the session exists, because the operator named the exact target and the endpoint mints the mapping when the command arrives", "generation: optional expected generation; a live generation is rejected instead of resumed. In the -s form state it with --generation, because the positional slot belongs to the resource ID", "a handle and a positional resource are mutually exclusive, because they are two ways to name one target", "--yes: confirm the resume, which is required because it starts a provider process", "--json: write the structured receipt instead of the rendered one"}
-		entry.examples = []string{"--yes resume endpoint-1 res_abc", "--yes resume endpoint-1 res_abc gen-1", "--yes resume endpoint-1 -s 20261013131753", "--yes resume endpoint-1 -s 20261013131753 --generation gen-1"}
+		entry.parameters = []string{"endpoint: endpoint ID", "resource: session/resource ID of the stopped session", "-s <session_id> (or --session <session_id>): name the provider session identifier directly, for a session the endpoint has not discovered and therefore has no resource ID for; the client does not check whether the session exists, because the operator named the exact target and the endpoint mints the mapping when the command arrives", "--generation: optional explicit non-live authority evidence; generation is never positional", "a handle and a positional resource are mutually exclusive, because they are two ways to name one target", "--yes: confirm the resume, which is required because it starts a provider process", "--json: write the structured receipt instead of the rendered one"}
+		entry.examples = []string{"--yes resume endpoint-1 res_abc", "--yes resume endpoint-1 -s 20261013131753", "--yes resume endpoint-1 -s 20261013131753 --generation gen-1"}
 	case "stop":
 		// stop only overrode its syntax, so the standalone body inherited the
 		// interactive catalog entry: a bare row number, a current-session default
 		// and a rejected --json, all three false here because the standalone
 		// surface has no rendered table and does accept --json. The whole body is
 		// replaced for the same reason logs and events replace theirs.
-		entry.syntax = "agent-cluster-cli [options] stop <endpoint> <resource> <generation>"
-		entry.description = "stop one session after explicit confirmation; the generation is required because a stop addresses a live process"
-		entry.parameters = []string{"endpoint: endpoint ID", "resource: opaque session/resource ID from the persisted inventory; a row number is not accepted, because a row number only exists after an interactive render", "generation: required expected generation; a stop addresses a live process, so a target whose liveness was never verified is refused instead of signalled", "--yes: confirm the stop, which is required because it terminates a running agent", "--json: write the structured receipt instead of the rendered one"}
-		entry.examples = []string{"--yes stop endpoint-1 res_abc gen-1"}
+		entry.syntax = "agent-cluster-cli [options] stop <endpoint> <resource>"
+		entry.description = "stop one session after explicit confirmation; the CLI resolves a verified generation because a stop addresses a live process"
+		entry.parameters = []string{"endpoint: endpoint ID", "resource: opaque session/resource ID from the persisted inventory; a row number is not accepted, because a row number only exists after an interactive render", "--generation: optional explicit override; otherwise the CLI resolves the verified generation from committed inventory", "--yes: confirm the stop, which is required because it terminates a running agent", "--json: write the structured receipt instead of the rendered one"}
+		entry.examples = []string{"--yes stop endpoint-1 res_abc"}
 	case "clean":
-		entry.syntax = "agent-cluster-cli [options] clean <endpoint> <resource> [generation]"
+		entry.syntax = "agent-cluster-cli [options] clean <endpoint> <resource>"
 		entry.description = "delete provider-owned expired artifacts for one exact session after explicit confirmation"
-		entry.parameters = []string{"endpoint: endpoint ID", "resource: opaque session/resource ID from the persisted inventory", "generation: optional expected generation; omit it for an expired session whose liveness is unverified", "--yes: required confirmation for this destructive operation", "--json: write the structured receipt instead of the rendered one"}
-		entry.examples = []string{"--yes clean endpoint-1 res_abc", "--yes clean endpoint-1 res_abc gen-1"}
+		entry.parameters = []string{"endpoint: endpoint ID", "resource: opaque session/resource ID from the persisted inventory", "--generation: optional explicit non-live authority evidence", "--yes: required confirmation for this destructive operation", "--json: write the structured receipt instead of the rendered one"}
+		entry.examples = []string{"--yes clean endpoint-1 res_abc"}
 	case "drive":
 		// The standalone form has no rendered table and no current session, so it
 		// states both mandatory arguments and never accepts a row number: a row
@@ -399,10 +399,10 @@ func nonInteractiveHelpEntry(name string) commandHelp {
 		// confirmation and generation requirements, because a mutating drive
 		// action refuses without them and the interactive body does not mention
 		// either.
-		entry.syntax = "agent-cluster-cli [options] drive <start|stop|status> <endpoint> <session> [generation]"
+		entry.syntax = "agent-cluster-cli [options] drive <start|stop|status> <endpoint> <session>"
 		entry.description = "manage the resident driver of one session; a driver injects input on the operator's behalf and is not the agent, so drive stop leaves the agent running"
-		entry.parameters = []string{"start: start a driver for the target session; the driver runs autonomously, so it is mutating and requires --yes and a generation", "stop: stop only the driver controller; the agent keeps running, and the action requires --yes and a generation", "status: report the standard drive state from the persisted inventory; it never probes the provider, so it takes no generation", "endpoint: endpoint ID", "session: opaque session/resource ID from the persisted inventory; drive status also accepts the provider session ID, because a status read addresses persisted data rather than a live process", "generation: required for start and stop, and rejected for status", "--json: write the structured document instead of the rendered one"}
-		entry.examples = []string{"drive status endpoint-1 res_abc", "drive status endpoint-1 20261013131753", "--yes drive start endpoint-1 res_abc gen-1", "--yes drive stop endpoint-1 res_abc gen-1"}
+		entry.parameters = []string{"start: start a driver for the target session; the driver runs autonomously, so it is mutating and requires --yes; generation is resolved automatically", "stop: stop only the driver controller; the agent keeps running, and the action requires --yes; it uses non-live controller authority and needs no generation", "status: report the standard drive state from the persisted inventory; it never probes the provider, so it takes no generation", "endpoint: endpoint ID", "session: opaque session/resource ID from the persisted inventory; drive status also accepts the provider session ID, because a status read addresses persisted data rather than a live process", "--generation: optional explicit override for drive start; drive stop and status need no generation", "--json: write the structured document instead of the rendered one"}
+		entry.examples = []string{"drive status endpoint-1 res_abc", "drive status endpoint-1 20261013131753", "--yes drive start endpoint-1 res_abc", "--yes drive stop endpoint-1 res_abc"}
 	case "logs":
 		// The standalone form has no rendered table and no current session, so it
 		// states both mandatory arguments and never accepts a row number. The
@@ -482,13 +482,13 @@ func nonInteractiveHelpEntry(name string) commandHelp {
 		// appending to it. The catalog entry rejects --json because the REPL has no
 		// machine output, and appending would also repeat the "without text"
 		// parameter that the catalog already states.
-		entry.syntax = "agent-cluster-cli [options] send <endpoint> <resource> [text] [generation]"
+		entry.syntax = "agent-cluster-cli [options] send <endpoint> <resource> [text]"
 		entry.description = "send a message to one session; without text it reads a multi-line message from stdin"
-		entry.parameters = []string{"endpoint: endpoint ID", "resource: session/resource ID", "text: message text, or a JSON object with a text field; an explicit text still needs --yes, because every mutating command is confirmed on this surface", "without text: read a multi-line message from stdin and finish it with a standalone EOF line or Ctrl+D; the terminator is never part of the message, and a positional text suppresses this read entirely; a lone - means read the message from stdin", "generation: optional expected generation", "--yes: confirm the send, which is required because it changes provider state", "--json: write the structured receipt instead of the rendered one"}
+		entry.parameters = []string{"endpoint: endpoint ID", "resource: session/resource ID", "text: message text, or a JSON object with a text field; an explicit text still needs --yes, because every mutating command is confirmed on this surface", "without text: read a multi-line message from stdin and finish it with a standalone EOF line or Ctrl+D; the terminator is never part of the message, and a positional text suppresses this read entirely; a lone - means read the message from stdin", "--generation: optional explicit override; when omitted, the CLI resolves the current generation from committed inventory and Endpoint/Provider revalidation still rejects a stale target", "--yes: confirm the send, which is required because it changes provider state", "--json: write the structured receipt instead of the rendered one"}
 		// The examples are replaced too, because the catalog examples are the
 		// interactive spelling: they carry no endpoint, no resource and no --yes,
 		// so a copied standalone invocation would fail on the missing target.
-		entry.examples = []string{"--yes send endpoint-1 res_abc hello world", `--yes send endpoint-1 res_abc {"text":"hello"}`, "--yes send endpoint-1 res_abc gen-1 hello world"}
+		entry.examples = []string{`--yes send endpoint-1 res_abc "hello world"`, `--yes send endpoint-1 res_abc {"text":"hello"}`, `--yes --generation gen-1 send endpoint-1 res_abc "hello world"`}
 	case "profile":
 		// The standalone form has no current endpoint, so the endpoint is
 		// mandatory here even though the interactive form defaults it. It states
@@ -504,8 +504,8 @@ func nonInteractiveHelpEntry(name string) commandHelp {
 		// catalog entry rejects --json because the REPL has no machine output, and
 		// appending would also repeat the "without text" parameter that the
 		// catalog already states.
-		entry.syntax = "agent-cluster-cli [options] " + name + " <endpoint> <resource> [text] [generation]"
-		entry.parameters = []string{"endpoint: endpoint ID", "resource: session/resource ID", "text: literal context text; no JSON is required, and an explicit text still needs --yes, because every mutating command is confirmed on this surface", "without text: read a multi-line context block from stdin and finish it with a standalone EOF line or Ctrl+D; the terminator is never part of the context, and a positional text suppresses this read entirely; a lone - means read the context from stdin", "generation: optional expected generation", "--yes: confirm the injection, which is required because it changes provider state", "--json: write the structured receipt instead of the rendered one"}
+		entry.syntax = "agent-cluster-cli [options] " + name + " <endpoint> <resource> [text]"
+		entry.parameters = []string{"endpoint: endpoint ID", "resource: session/resource ID", "text: literal context text; no JSON is required, and an explicit text still needs --yes, because every mutating command is confirmed on this surface", "without text: read a multi-line context block from stdin and finish it with a standalone EOF line or Ctrl+D; the terminator is never part of the context, and a positional text suppresses this read entirely; a lone - means read the context from stdin", "--generation: optional explicit override; when omitted, the CLI resolves the current generation from committed inventory and Endpoint/Provider revalidation still rejects a stale target", "--yes: confirm the injection, which is required because it changes provider state", "--json: write the structured receipt instead of the rendered one"}
 		entry.examples = []string{"--yes btw endpoint-1 res_abc the deployment notes are in docs/", `--yes btw endpoint-1 res_abc {"text":"context"}`}
 	case "interrupt":
 		// interrupt is the only spelling of execution interruption, so the
@@ -514,26 +514,26 @@ func nonInteractiveHelpEntry(name string) commandHelp {
 		// no machine output, while the standalone surface accepts it. The action
 		// word is a subcommand with its own positional slot, so the message is a
 		// separate slot and never has to be prefixed with an action word.
-		entry.syntax = "agent-cluster-cli [options] " + name + " [soft|hard] <endpoint> <resource> [message] [generation]"
-		entry.parameters = []string{"soft|hard: action word; hard is the default when it is omitted", "endpoint: endpoint ID", "resource: session/resource ID", "message: optional literal message; both actions accept one, and the cluster forwards it without deciding which action may carry it", "generation: optional expected generation", "--yes: confirm the interrupt, which is required because it cannot be undone", "--json: write the structured receipt instead of the rendered one"}
+		entry.syntax = "agent-cluster-cli [options] " + name + " [soft|hard] <endpoint> <resource> [message]"
+		entry.parameters = []string{"soft|hard: action word; hard is the default when it is omitted", "endpoint: endpoint ID", "resource: session/resource ID", "message: optional literal message; both actions accept one, and the cluster forwards it without deciding which action may carry it", "--generation: optional explicit override; when omitted, the CLI resolves the current generation from committed inventory and Endpoint/Provider revalidation still rejects a stale target", "--yes: confirm the interrupt, which is required because it cannot be undone", "--json: write the structured receipt instead of the rendered one"}
 		entry.examples = []string{"--yes interrupt endpoint-1 res_abc", "--yes interrupt soft endpoint-1 res_abc", `--yes interrupt soft endpoint-1 res_abc "stop and summarize now"`, "--yes interrupt hard endpoint-1 res_abc"}
 	case "ctl":
-		entry.syntax = "agent-cluster-cli [options] ctl <endpoint> <resource> <action> [json] [generation]"
+		entry.syntax = "agent-cluster-cli [options] ctl <endpoint> <resource> <action> [json]"
 		// The catalog entry is the interactive spelling, so its parameters
 		// describe the REPL form and reject --json. The standalone surface
 		// separates the payload by argv position and accepts --json, so both
 		// lists are replaced instead of inherited.
-		entry.parameters = []string{"endpoint: endpoint ID", "resource: session/resource ID", "action: advertised control action name", "json: optional JSON object payload; empty sends no parameters", "generation: optional expected generation", "--yes: confirm the control action, which is required because it mutates the session", "--json: write the structured receipt instead of the rendered one"}
+		entry.parameters = []string{"endpoint: endpoint ID", "resource: session/resource ID", "action: advertised control action name", "json: optional JSON object payload; empty sends no parameters", "--generation: optional explicit override; when omitted, the CLI resolves the current generation from committed inventory and Endpoint/Provider revalidation still rejects a stale target", "--yes: confirm the control action, which is required because it mutates the session", "--json: write the structured receipt instead of the rendered one"}
 		entry.examples = []string{"--yes ctl endpoint-1 res_abc heartbeat", `--yes ctl endpoint-1 res_abc pause {"reason":"maintenance"}`}
 	case "exec":
 		// exec is a standalone-only spelling: it has no interactive command word
 		// because the interactive form is the "!" input prefix. It therefore has
 		// no scope-matrix entry, and its description is supplied here instead of
 		// in the catalog, which must stay one-to-one with the matrix.
-		entry.syntax = "agent-cluster-cli [options] exec <endpoint> <resource> <generation> -- <argv...> | exec <endpoint> -- <argv...>"
+		entry.syntax = "agent-cluster-cli [options] exec <endpoint> <resource> -- <argv...> | exec <endpoint> -- <argv...>"
 		entry.description = "run one allowlisted command; the argv array is taken from the shell's own word splitting and is never re-tokenized, and the allowlist decision is made by the endpoint. Naming a resource runs the command in that session's working directory; naming only the endpoint runs it on the machine itself, in the endpoint-configured command directory, which is the same form the interactive ! prefix uses in endpoint scope"
-		entry.parameters = []string{"endpoint: endpoint ID", "resource: session/resource ID; omit it to run on the endpoint itself", "generation: target generation; required with a resource, and refused without one because an endpoint addresses no process", "--: separates the target from the argv array", "argv: program and arguments; the program must be allowlisted by the endpoint", "--yes: confirm the command, which is required because it runs a program on the endpoint", "--json: write the structured receipt instead of the rendered one"}
-		entry.examples = []string{"--yes exec endpoint-1 res_abc gen-1 -- git status", "--yes exec endpoint-1 res_abc gen-1 -- ls -la", "--yes exec endpoint-1 -- git status"}
+		entry.parameters = []string{"endpoint: endpoint ID", "resource: session/resource ID; omit it to run on the endpoint itself", "--generation: optional explicit override for a session resource; omitted values are resolved from committed inventory, and the option is refused for endpoint-only execution", "--: separates the target from the argv array", "argv: program and arguments; the program must be allowlisted by the endpoint", "--yes: confirm the command, which is required because it runs a program on the endpoint", "--json: write the structured receipt instead of the rendered one"}
+		entry.examples = []string{"--yes exec endpoint-1 res_abc -- git status", "--yes exec endpoint-1 res_abc -- ls -la", "--yes exec endpoint-1 -- git status"}
 	case "help":
 		entry.syntax = "agent-cluster-cli help [command]"
 	case "interactive":

@@ -76,13 +76,21 @@ func confirmationTargetLabel(request ActionRequest) string {
 	return ""
 }
 
-// PrepareAction validates and constructs an immutable intent.
-func (r CommandRunner) PrepareAction(ctx context.Context, request ActionRequest) (protocol.ImmutableIntent, error) {
+// RequireActionConfirmation applies the shared mutation confirmation rule
+// without performing capability or inventory I/O. Standalone callers use it
+// before automatic target resolution so an unconfirmed command never contacts
+// the Server merely to discover the generation it would have submitted.
+func RequireActionConfirmation(request ActionRequest) error {
 	label := request.OperationLabel
 	if label == "" {
 		label = request.Operation
 	}
-	if err := RequireConfirmation(request.Confirmed, label, confirmationTargetLabel(request), string(request.Payload), request.ConfirmationHint); err != nil {
+	return RequireConfirmation(request.Confirmed, label, confirmationTargetLabel(request), string(request.Payload), request.ConfirmationHint)
+}
+
+// PrepareAction validates and constructs an immutable intent.
+func (r CommandRunner) PrepareAction(ctx context.Context, request ActionRequest) (protocol.ImmutableIntent, error) {
+	if err := RequireActionConfirmation(request); err != nil {
 		return protocol.ImmutableIntent{}, err
 	}
 	descriptor, err := PreflightCapability(ctx, r.API, request.EndpointID, request.Operation)

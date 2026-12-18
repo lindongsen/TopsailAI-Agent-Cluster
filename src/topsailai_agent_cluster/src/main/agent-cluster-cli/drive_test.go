@@ -69,7 +69,7 @@ func TestDriveHelpAdvertisesTheStandaloneSyntax(t *testing.T) {
 	if err := runWithIO([]string{"help", "drive"}, strings.NewReader(""), &helpOut, &helpDiagnostics, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	const syntax = "agent-cluster-cli [options] drive <start|stop|status> <endpoint> <session> [generation]"
+	const syntax = "agent-cluster-cli [options] drive <start|stop|status> <endpoint> <session>"
 	if !strings.Contains(helpOut.String(), syntax) {
 		t.Fatalf("help=%q missing executable syntax %q", helpOut.String(), syntax)
 	}
@@ -109,7 +109,10 @@ func TestDriveStatusRejectsAGeneration(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			stub := &drivePathStub{}
 			err := drive(context.Background(), stub, &strings.Builder{}, testCase.args, false, false, 100, testCase.generation)
-			const want = "drive status takes no generation; it reads the persisted inventory"
+			want := "drive status takes no generation; it reads the persisted inventory"
+			if testCase.name == "positional generation" {
+				want = `unexpected arguments "gen"; generation is no longer positional, so omit it or use --generation; run help drive for valid syntax`
+			}
 			if err == nil || err.Error() != want {
 				t.Fatalf("error=%v want %q", err, want)
 			}
@@ -124,7 +127,7 @@ func TestDriveStatusRejectsAGeneration(t *testing.T) {
 // submitted without --yes, so an unattended script cannot start a controller.
 func TestDriveStartRequiresConfirmation(t *testing.T) {
 	stub := &drivePathStub{}
-	err := drive(context.Background(), stub, &strings.Builder{}, []string{"start", "ep", "session", "gen"}, false, false, 100, "")
+	err := drive(context.Background(), stub, &strings.Builder{}, []string{"start", "ep", "session"}, false, false, 100, "")
 	if err == nil || !strings.Contains(err.Error(), "confirmation required for drive start") {
 		t.Fatalf("error=%v want a confirmation requirement", err)
 	}
@@ -133,25 +136,12 @@ func TestDriveStartRequiresConfirmation(t *testing.T) {
 	}
 }
 
-// TestDriveStartRequiresAGeneration proves a mutating drive action cannot target
-// an unspecified generation, because a stale generation must never be signalled.
-func TestDriveStartRequiresAGeneration(t *testing.T) {
-	stub := &drivePathStub{}
-	err := drive(context.Background(), stub, &strings.Builder{}, []string{"start", "ep", "session"}, true, false, 100, "")
-	if err == nil || err.Error() != "drive start requires a generation" {
-		t.Fatalf("error=%v want a generation requirement", err)
-	}
-	if len(stub.intents) != 0 {
-		t.Fatalf("generation-less start admitted %d commands", len(stub.intents))
-	}
-}
-
 // TestDriveStartAdmitsTheDriveOperation proves the confirmed standalone action
 // submits the standard drive operation against the exact generation.
 func TestDriveStartAdmitsTheDriveOperation(t *testing.T) {
 	stub := &drivePathStub{}
 	var output strings.Builder
-	if err := drive(context.Background(), stub, &output, []string{"start", "ep", "session", "gen"}, true, false, 100, ""); err != nil {
+	if err := drive(context.Background(), stub, &output, []string{"start", "ep", "session"}, true, false, 100, ""); err != nil {
 		t.Fatalf("drive start: %v", err)
 	}
 	if len(stub.intents) != 1 {
@@ -178,7 +168,7 @@ func TestDriveStartAdmitsTheDriveOperation(t *testing.T) {
 func TestDriveStartJSONModeKeepsTheDurableResult(t *testing.T) {
 	stub := &drivePathStub{}
 	var output strings.Builder
-	if err := drive(context.Background(), stub, &output, []string{"start", "ep", "session", "gen"}, true, true, 100, ""); err != nil {
+	if err := drive(context.Background(), stub, &output, []string{"start", "ep", "session"}, true, true, 100, ""); err != nil {
 		t.Fatalf("drive start --json: %v", err)
 	}
 	if !strings.Contains(output.String(), `"status": "finished"`) {
@@ -209,11 +199,11 @@ func TestDriveRejectsMalformedArguments(t *testing.T) {
 		args []string
 		want string
 	}{
-		{name: "no arguments", args: nil, want: "usage: drive <start|stop|status> <endpoint> <session> [generation]"},
-		{name: "unknown action", args: []string{"bogus", "ep", "session"}, want: "usage: drive <start|stop|status> <endpoint> <session> [generation]"},
-		{name: "missing session", args: []string{"start", "ep"}, want: "usage: drive start <endpoint> <session> [generation]"},
+		{name: "no arguments", args: nil, want: "usage: drive <start|stop|status> <endpoint> <session>"},
+		{name: "unknown action", args: []string{"bogus", "ep", "session"}, want: "usage: drive <start|stop|status> <endpoint> <session>"},
+		{name: "missing session", args: []string{"start", "ep"}, want: "usage: drive start <endpoint> <session>"},
 		{name: "misplaced flag", args: []string{"start", "ep", "session", "--json"}, want: `option "--json" must be written before the command, or after -- if it is payload text; run help drive for valid syntax`},
-		{name: "surplus argument", args: []string{"start", "ep", "session", "gen", "extra"}, want: `unexpected arguments "extra"; run help drive for valid syntax`},
+		{name: "surplus argument", args: []string{"start", "ep", "session", "gen"}, want: `unexpected arguments "gen"; generation is no longer positional, so omit it or use --generation; run help drive for valid syntax`},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {

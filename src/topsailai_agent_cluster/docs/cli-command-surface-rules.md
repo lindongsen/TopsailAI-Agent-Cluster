@@ -357,11 +357,11 @@ was dispatched rather than rejected as unknown.
 | `context.inject` | `btw` | `btw` | yes (the interactive form submits directly in both the inline-text and bare multi-line forms; the standalone form keeps its `--yes` gate) |
 | `execution.interrupt` | `interrupt` | `interrupt` | yes |
 | `ctl.<action>` | `ctl` | `ctl`, `control`, `ctl.<action>` | yes |
-| `command.exec` | `exec <endpoint> <resource> <generation> -- <argv...>`, `exec <endpoint> -- <argv...>` | `!<argv...>` | yes (the endpoint form submits a target-less intent, which is the same shape the interactive `!` prefix sends in endpoint scope; a generation is refused with the endpoint form because the machine addresses no process) |
+| `command.exec` | `exec <endpoint> <resource> -- <argv...>`, `exec <endpoint> -- <argv...>` | `!<argv...>` | yes (the session form resolves generation from committed inventory; the endpoint form submits a target-less intent, which is the same shape the interactive `!` prefix sends in endpoint scope, and `--generation` is refused because the machine addresses no process) |
 | `agent.start` | `start` | `start` | yes |
-| `agent.resume` | `resume <endpoint> <resource> [generation]`, `resume <endpoint> -s <session-id> [--generation <generation>]` | `resume [-s <session_id>] [row\|session]` | yes (interactive `resume` selects a row from the most recently rendered table, or names a session in endpoint scope; `-s`/`--session` names a provider session identifier directly and the client performs no existence check, because the operator named the exact target and the endpoint mints the mapping when the command arrives; the endpoint still inspects the provider, so a live target is rejected with `target_still_active`. The standalone handle form has no resource slot, so a positional after the endpoint is refused rather than read as a generation, and the generation travels in `--generation`) |
+| `agent.resume` | `resume <endpoint> <resource>`, `resume <endpoint> -s <session-id>` | `resume [-s <session_id>] [row\|session]` | yes (interactive `resume` selects a row from the most recently rendered table, or names a session in endpoint scope; `-s`/`--session` names a provider session identifier directly and the client performs no existence check, because the operator named the exact target and the endpoint mints the mapping when the command arrives; the endpoint still inspects the provider, so a live target is rejected with `target_still_active`. The standalone handle form has no resource slot, so a positional after the endpoint is refused rather than read as a generation, and the generation travels in `--generation`) |
 | `agent.stop` | `stop` | `stop` | yes |
-| `workspace.clean` | `--yes clean <endpoint> <resource> [generation]` | `clean <row|session>` in workspace and endpoint scopes | yes (destructive confirmation is mandatory; session scope does not offer cleanup; row numbers and literal IDs resolve against the current persisted inventory before exact Endpoint-side inspection) |
+| `workspace.clean` | `--yes clean <endpoint> <resource>` | `clean <row|session>` in workspace and endpoint scopes | yes (destructive confirmation is mandatory; session scope does not offer cleanup; row numbers and literal IDs resolve against the current persisted inventory before exact Endpoint-side inspection) |
 | `agent.drive.start` | `drive start` | `drive start [session]` | yes |
 | `agent.drive.stop` | `drive stop` | `drive stop [session]` | yes |
 | `drive status` | `drive status` | `drive status [session]`, `drive [session]` | yes |
@@ -548,14 +548,14 @@ dispatch rather than rejection:
 $ agent-cluster-cli ctl ep-1 res-1 heartbeat
 confirmation required for ctl heartbeat target=res-1 parameters={}; rerun with --yes
 
-$ agent-cluster-cli exec ep-1 res-1 gen-1 -- git status
+$ agent-cluster-cli exec ep-1 res-1 -- git status
 confirmation required for exec target=res-1 parameters={"argv":["git","status"]}; rerun with --yes
 
 $ agent-cluster-cli ctl ep-1 res-1
-usage: ctl <endpoint-id> <resource-id> <action> [json] [generation]
+usage: ctl <endpoint-id> <resource-id> <action> [json]
 
-$ agent-cluster-cli exec ep-1 res-1 gen-1
-usage: exec <endpoint-id> <resource-id> <generation> -- <argv...>
+$ agent-cluster-cli exec ep-1 res-1 git status
+usage: exec <endpoint-id> <resource-id> -- <argv...> | exec <endpoint-id> -- <argv...>
 ```
 
 `ctl` follows the non-interactive-first rule directly. The standalone form carries the
@@ -1219,14 +1219,14 @@ an oversight, and it applies only to the interactive surface.
   standalone help does not advertise the interactive restriction.
 - `interrupt` also takes literal content, but it is not part of this exception
   because its action word is a subcommand with its own positional slot, not free
-  text. The grammar is `interrupt [soft|hard] <endpoint> <resource> [message]
-  [generation]`, so a message is a separate slot and never has to be prefixed with
+  text. The grammar is `interrupt [soft|hard] <endpoint> <resource> [message]`,
+  so a message is a separate slot and never has to be prefixed with
   an action word. A message without an explicit action word is rejected rather than
   guessed, so `interrupt ep res "please summarize"` reports a usage error instead of
   silently choosing an action. Both actions accept a message: the cluster forwards
   it without deciding which action may carry one, because that is a provider
-  implementation detail. The generation travels in `--generation` only, because a
-  positional generation is an unconstrained string and would be indistinguishable
+  implementation detail. Generation is resolved from committed inventory and may be
+  overridden with `--generation`; it is never positional, because a positional string is indistinguishable
   from a second word of an unquoted message.
 - `interrupt` accepts exactly the two action words its help advertises. `s`, `h`,
   `soft_interrupt` and `hard_interrupt` are refused, because an abbreviation or a

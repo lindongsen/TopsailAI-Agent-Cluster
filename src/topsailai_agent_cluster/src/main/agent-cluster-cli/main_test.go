@@ -88,7 +88,7 @@ func TestLegacyAndInteractiveShowUseSharedRunnerMethods(t *testing.T) {
 func TestLegacyActionAndInteractiveSendShareIntentFields(t *testing.T) {
 	legacy := &actionPathStub{}
 	var legacyOut strings.Builder
-	if err := action(context.Background(), legacy, &legacyOut, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", `{"text":"hi"}`, "gen"}, true, false, 100, "", "", "", "", "", ""); err != nil {
+	if err := action(context.Background(), legacy, &legacyOut, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", `{"text":"hi"}`}, true, false, 100, "", "", "", "", "gen", ""); err != nil {
 		t.Fatal(err)
 	}
 	interactive := &actionPathStub{}
@@ -378,7 +378,7 @@ func TestNonInteractiveHelpMatchesDispatchAndFlagPlacement(t *testing.T) {
 			t.Fatalf("non-interactive help leaked command %q: %q", interactiveOnly, text)
 		}
 	}
-	if !strings.Contains(text, "agent-cluster-cli [options] start <endpoint> <resource> [text] [generation]") {
+	if !strings.Contains(text, "agent-cluster-cli [options] start <endpoint> <resource> [text]") {
 		t.Fatalf("start syntax does not show flags before command: %q", text)
 	}
 
@@ -386,7 +386,7 @@ func TestNonInteractiveHelpMatchesDispatchAndFlagPlacement(t *testing.T) {
 	if err := runWithIO([]string{"help", "start"}, strings.NewReader(""), &output, &diagnostics, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), "Syntax: agent-cluster-cli [options] start <endpoint> <resource> [text] [generation]") || strings.Contains(output.String(), "--payload") {
+	if !strings.Contains(output.String(), "Syntax: agent-cluster-cli [options] start <endpoint> <resource> [text]") || strings.Contains(output.String(), "[generation]") || strings.Contains(output.String(), "--payload") {
 		t.Fatalf("standalone start detail is inconsistent: %q", output.String())
 	}
 	output.Reset()
@@ -396,14 +396,14 @@ func TestNonInteractiveHelpMatchesDispatchAndFlagPlacement(t *testing.T) {
 	if err := runWithIO([]string{"help", "interrupt"}, strings.NewReader(""), &output, &diagnostics, false, nil); err != nil {
 		t.Fatalf("non-interactive help rejected the dispatched interrupt command: %v", err)
 	}
-	if !strings.Contains(output.String(), "Syntax: agent-cluster-cli [options] interrupt [soft|hard] <endpoint> <resource> [message] [generation]") {
+	if !strings.Contains(output.String(), "Syntax: agent-cluster-cli [options] interrupt [soft|hard] <endpoint> <resource> [message]") {
 		t.Fatalf("standalone interrupt help=%q", output.String())
 	}
 	output.Reset()
 	if err := runWithIO([]string{"help", "clean"}, strings.NewReader(""), &output, &diagnostics, false, nil); err != nil {
 		t.Fatalf("non-interactive help rejected clean: %v", err)
 	}
-	if !strings.Contains(output.String(), "Syntax: agent-cluster-cli [options] clean <endpoint> <resource> [generation]") || !strings.Contains(output.String(), "--yes: required confirmation") {
+	if !strings.Contains(output.String(), "Syntax: agent-cluster-cli [options] clean <endpoint> <resource>") || !strings.Contains(output.String(), "--yes: required confirmation") {
 		t.Fatalf("standalone clean help=%q", output.String())
 	}
 }
@@ -504,12 +504,12 @@ func TestStandaloneInterruptActionWordIsItsOwnSlot(t *testing.T) {
 func TestStandalonePlainTextMessageReachesIntent(t *testing.T) {
 	plain := &actionPathStub{}
 	var plainOut strings.Builder
-	if err := action(context.Background(), plain, &plainOut, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "hello world", "gen"}, true, false, 100, "", "", "", "", "", ""); err != nil {
+	if err := action(context.Background(), plain, &plainOut, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "hello world"}, true, false, 100, "", "", "", "", "gen", ""); err != nil {
 		t.Fatal(err)
 	}
 	jsonForm := &actionPathStub{}
 	var jsonOut strings.Builder
-	if err := action(context.Background(), jsonForm, &jsonOut, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", `{"text":"hello world"}`, "gen"}, true, false, 100, "", "", "", "", "", ""); err != nil {
+	if err := action(context.Background(), jsonForm, &jsonOut, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", `{"text":"hello world"}`}, true, false, 100, "", "", "", "", "gen", ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(plain.intents) != 1 || len(jsonForm.intents) != 1 {
@@ -1027,7 +1027,7 @@ func TestStandaloneSendWithTextDoesNotReadInput(t *testing.T) {
 	stub := &actionPathStub{}
 	var out strings.Builder
 	input := &unreadableInput{}
-	if err := action(context.Background(), stub, &out, input, io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "hello world", "gen"}, true, false, 100, "", "", "", "", "", ""); err != nil {
+	if err := action(context.Background(), stub, &out, input, io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "hello world"}, true, false, 100, "", "", "", "", "gen", ""); err != nil {
 		t.Fatal(err)
 	}
 	if input.reads != 0 {
@@ -1127,7 +1127,7 @@ func TestStandaloneContextInjectWithTextDoesNotReadInput(t *testing.T) {
 		stub := &allCapabilityStub{}
 		var out strings.Builder
 		input := &unreadableInput{}
-		if err := action(context.Background(), stub, &out, input, io.Discard, tui.ColorPolicy{}, []string{operation, "ep", "session", "hello context", "gen"}, true, false, 100, "", "", "", "", "", ""); err != nil {
+		if err := action(context.Background(), stub, &out, input, io.Discard, tui.ColorPolicy{}, []string{operation, "ep", "session", "hello context"}, true, false, 100, "", "", "", "", "gen", ""); err != nil {
 			t.Fatalf("%s: %v", operation, err)
 		}
 		if input.reads != 0 {
@@ -1269,7 +1269,7 @@ func TestActionRejectsMisplacedFlag(t *testing.T) {
 // a message that is itself a flag token is still deliverable as a JSON object payload.
 func TestActionAcceptsDashLeadingTextThroughJSONPayload(t *testing.T) {
 	stub := &actionPathStub{}
-	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", `{"text":"--json"}`, "gen"}, true, false, 100, "", "", "", "", "", ""); err != nil {
+	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", `{"text":"--json"}`}, true, false, 100, "", "", "", "", "gen", ""); err != nil {
 		t.Fatalf("err=%v", err)
 	}
 	if len(stub.intents) != 1 {
@@ -1283,15 +1283,12 @@ func TestActionAcceptsDashLeadingTextThroughJSONPayload(t *testing.T) {
 	}
 }
 
-// TestActionAcceptsNegativeGeneration keeps a negative numeric generation usable, because a
-// leading dash alone does not make a token a flag.
-func TestActionAcceptsNegativeGeneration(t *testing.T) {
+// TestActionRejectsPositionalGeneration proves a token after text cannot silently become generation.
+func TestActionRejectsPositionalGeneration(t *testing.T) {
 	stub := &actionPathStub{}
-	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "hello", "-1"}, true, false, 100, "", "", "", "", "", ""); err != nil {
+	err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "hello", "-1"}, true, false, 100, "", "", "", "", "", "")
+	if err == nil || !strings.Contains(err.Error(), "generation is no longer positional") {
 		t.Fatalf("err=%v", err)
-	}
-	if len(stub.intents) != 1 || stub.intents[0].Target == nil || stub.intents[0].Target.ProviderGeneration != "-1" {
-		t.Fatalf("intents=%+v", stub.intents)
 	}
 }
 
@@ -1326,10 +1323,10 @@ func TestActionAcceptsQuotedMultiWordText(t *testing.T) {
 	}
 }
 
-// TestActionAcceptsTextAndGeneration keeps the full documented positional form working.
-func TestActionAcceptsTextAndGeneration(t *testing.T) {
+// TestActionAcceptsExplicitGenerationFlag keeps the optional --generation override working.
+func TestActionAcceptsExplicitGenerationFlag(t *testing.T) {
 	stub := &actionPathStub{}
-	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "hello", "gen-1"}, true, false, 100, "", "", "", "", "", ""); err != nil {
+	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "hello"}, true, false, 100, "", "", "", "", "gen-1", ""); err != nil {
 		t.Fatalf("err=%v", err)
 	}
 	if len(stub.intents) != 1 || stub.intents[0].Target == nil || stub.intents[0].Target.ProviderGeneration != "gen-1" {
@@ -1427,8 +1424,8 @@ func TestActionResumeHandleFormRejectsPositionalResource(t *testing.T) {
 	if !strings.Contains(err.Error(), "not both") {
 		t.Fatalf("error must state that both forms cannot be combined: %v", err)
 	}
-	if !strings.Contains(err.Error(), "--generation") {
-		t.Fatalf("error must name where the generation goes in this form: %v", err)
+	if !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("error must reject both target forms: %v", err)
 	}
 	if len(stub.intents) != 0 {
 		t.Fatalf("intents=%d, want 0", len(stub.intents))
@@ -1451,16 +1448,10 @@ func TestActionResumeHandleFormAcceptsGenerationFlag(t *testing.T) {
 	}
 }
 
-// TestActionResumePositionalGenerationIsHonoured proves the documented positional form
-// carries its generation.
-//
-// resume has no text payload, so its only optional positional is the expected
-// generation. Reading that slot as text discarded it, which made the documented example
-// "resume <endpoint> <resource> <generation>" silently revalidate nothing: the command
-// succeeded while the Endpoint compared no generation at all.
-func TestActionResumePositionalGenerationIsHonoured(t *testing.T) {
+// TestActionResumeGenerationFlagIsHonoured proves the resource form preserves an explicit override.
+func TestActionResumeGenerationFlagIsHonoured(t *testing.T) {
 	stub := &resumeActionStub{}
-	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"resume", "ep", "res_abc", "gen-1"}, true, false, 100, "", "", "", "", "", ""); err != nil {
+	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"resume", "ep", "res_abc"}, true, false, 100, "", "", "", "", "gen-1", ""); err != nil {
 		t.Fatalf("err=%v", err)
 	}
 	if len(stub.intents) != 1 || stub.intents[0].Target == nil {
@@ -1471,7 +1462,7 @@ func TestActionResumePositionalGenerationIsHonoured(t *testing.T) {
 		t.Fatalf("ResourceID=%q, want res_abc", target.ResourceID)
 	}
 	if target.ProviderGeneration != "gen-1" {
-		t.Fatalf("ProviderGeneration=%q, want gen-1: the positional generation was discarded", target.ProviderGeneration)
+		t.Fatalf("ProviderGeneration=%q, want explicit gen-1", target.ProviderGeneration)
 	}
 	if target.ProviderSessionHandle != "" {
 		t.Fatalf("ProviderSessionHandle=%q, want empty in the resource form", target.ProviderSessionHandle)
@@ -1598,11 +1589,11 @@ func TestStandaloneCleanBuildsExactIntent(t *testing.T) {
 		generation string
 	}{
 		{name: "expired record without generation", args: []string{"clean", "ep-1", "res-1"}},
-		{name: "record with generation", args: []string{"clean", "ep-1", "res-1", "gen-1"}, generation: "gen-1"},
+		{name: "record with explicit generation", args: []string{"clean", "ep-1", "res-1"}, generation: "gen-1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := &cleanActionStub{}
-			if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, tc.args, true, false, 100, "", "", "", "", "", ""); err != nil {
+			if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, tc.args, true, false, 100, "", "", "", "", tc.generation, ""); err != nil {
 				t.Fatalf("clean: %v", err)
 			}
 			if len(stub.intents) != 1 {
@@ -1671,7 +1662,7 @@ func TestStandaloneContextInjectPrintsProviderDocumentReadable(t *testing.T) {
 	document := `{"ok": true, "action": "btw", "delivery_state": "injection_queued"}`
 	stub := &providerDocumentStub{document: document}
 	var out strings.Builder
-	if err := action(context.Background(), stub, &out, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"btw", "ep", "session", "context text", "gen"}, true, false, 100, "", "", "", "", "", ""); err != nil {
+	if err := action(context.Background(), stub, &out, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"btw", "ep", "session", "context text"}, true, false, 100, "", "", "", "", "gen", ""); err != nil {
 		t.Fatalf("btw: %v", err)
 	}
 	rendered := out.String()
@@ -1700,7 +1691,7 @@ func TestStandaloneContextInjectJSONModeKeepsTheEnvelope(t *testing.T) {
 	document := `{"ok": true, "action": "btw"}`
 	stub := &providerDocumentStub{document: document}
 	var out strings.Builder
-	if err := action(context.Background(), stub, &out, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"btw", "ep", "session", "context text", "gen"}, true, true, 100, "", "", "", "", "", ""); err != nil {
+	if err := action(context.Background(), stub, &out, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"btw", "ep", "session", "context text"}, true, true, 100, "", "", "", "", "gen", ""); err != nil {
 		t.Fatalf("btw --json: %v", err)
 	}
 	var decoded map[string]any
@@ -1717,7 +1708,7 @@ func TestStandaloneContextInjectJSONModeKeepsTheEnvelope(t *testing.T) {
 func TestStandaloneContextInjectOmitsAbsentProviderDocument(t *testing.T) {
 	stub := &providerDocumentStub{}
 	var out strings.Builder
-	if err := action(context.Background(), stub, &out, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"btw", "ep", "session", "context text", "gen"}, true, false, 100, "", "", "", "", "", ""); err != nil {
+	if err := action(context.Background(), stub, &out, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"btw", "ep", "session", "context text"}, true, false, 100, "", "", "", "", "gen", ""); err != nil {
 		t.Fatalf("btw: %v", err)
 	}
 	if strings.Contains(out.String(), "provider_response") {

@@ -155,7 +155,7 @@ func runWithIO(args []string, input io.Reader, output, errors io.Writer, termina
 	profileRevision := flags.String("profile-revision", "", "launch profile revision for start")
 	folder := flags.String("folder", "", "working folder for start")
 	task := flags.String("task", "", "literal initial task text for start; no JSON is required")
-	generation := flags.String("generation", "", "target generation; alternative to the positional generation argument")
+	generation := flags.String("generation", "", "explicit target generation override; live operations resolve it from committed inventory when omitted")
 	// -s is the short spelling of --session, and both name the provider session
 	// identifier a resume addresses instead of a cluster resource ID. The
 	// interactive REPL accepts both spellings, so an operator who learned the form
@@ -652,7 +652,7 @@ func metaScanArgs(args []string) []string {
 // the request names. It scans the raw arguments because flag.Parse stops at the
 // first positional argument, so a command-level --help would never reach the
 // flag set. A "--" terminator ends the scan: after it every token is data, so
-// "exec <endpoint> <resource> <generation> -- ls --help" still passes --help to
+// "exec <endpoint> <resource> -- ls --help" still passes --help to
 // ls instead of answering it here.
 func helpRequest(args []string) (bool, string) {
 	target := ""
@@ -1675,52 +1675,34 @@ func drive(ctx context.Context, api tui.CommandAPI, output io.Writer, args []str
 // diagnostics stream keeps the previous silent behaviour.
 func driveWithProgress(ctx context.Context, api tui.CommandAPI, output, diagnostics io.Writer, args []string, confirmed, jsonMode bool, waitTimeoutMS int64, generationFlag string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: drive <start|stop|status> <endpoint> <session> [generation]")
+		return fmt.Errorf("usage: drive <start|stop|status> <endpoint> <session>")
 	}
 	action := strings.ToLower(args[0])
 	if _, known := driveOperation(action); !known {
-		return fmt.Errorf("usage: drive <start|stop|status> <endpoint> <session> [generation]")
-	}
-	if len(args) < 3 {
-		return fmt.Errorf("usage: drive %s <endpoint> <session> [generation]", action)
+		return fmt.Errorf("usage: drive <start|stop|status> <endpoint> <session>")
 	}
 	if err := rejectMisplacedFlags("drive", args); err != nil {
 		return err
 	}
-	if len(args) > 4 {
-		return fmt.Errorf("unexpected arguments %q; run help drive for valid syntax", strings.Join(args[4:], " "))
+	if len(args) != 3 {
+		if len(args) > 3 {
+			return fmt.Errorf("unexpected arguments %q; generation is no longer positional, so omit it or use --generation; run help drive for valid syntax", strings.Join(args[3:], " "))
+		}
+		return fmt.Errorf("usage: drive %s <endpoint> <session>", action)
 	}
 	endpointID, resourceID := args[1], args[2]
 	operation, _ := driveOperation(action)
 	if operation == "" {
-		if generationFlag != "" || len(args) == 4 {
+		if generationFlag != "" {
 			return fmt.Errorf("drive status takes no generation; it reads the persisted inventory")
 		}
 		return legacyRunner(api).DriveStatus(ctx, output, endpointID, resourceID, jsonMode)
 	}
-	generation := generationFlag
-	if generation == "" && len(args) == 4 {
-		generation = args[3]
-	}
-	if generation == "" {
-		return fmt.Errorf("drive %s requires a generation", action)
-	}
-	request := tui.ActionRequest{Operation: operation, OperationLabel: "drive " + action, EndpointID: endpointID, ResourceID: resourceID, ProviderGeneration: generation, Payload: json.RawMessage(`{}`), Confirmed: confirmed, WaitTimeoutMS: waitTimeoutMS}
-	runner := legacyRunner(api)
-	progress := tui.NewActionProgress(diagnostics, request)
-	intent, err := runner.PrepareAction(ctx, request)
-	if err != nil {
-		return err
-	}
-	actionResult, err := runner.SubmitAction(ctx, intent)
-	if err != nil {
-		return err
-	}
-	result, err := runner.WaitActionWithProgress(ctx, actionResult, intent.Budget, progress)
-	if err != nil {
-		return err
-	}
-	return renderActionResult(output, result, jsonMode)
+	return submitActionWithProgress(ctx, api, output, diagnostics, tui.ActionRequest{
+		Operation: operation, OperationLabel: "drive " + action, EndpointID: endpointID,
+		ResourceID: resourceID, ProviderGeneration: generationFlag, Payload: json.RawMessage(`{}`),
+		Confirmed: confirmed, WaitTimeoutMS: waitTimeoutMS,
+	}, jsonMode)
 }
 
 // renderActionResult writes one durable command result for the standalone
@@ -1877,123 +1859,56 @@ func action(ctx context.Context, api tui.CommandAPI, output io.Writer, input io.
 	if operation == "interrupt" && interruptAction == "" && len(args) >= 4 {
 		return fmt.Errorf("interrupt needs an action word (soft or hard) before the message; with %d positionals after the command the action word is either misspelled or missing; run help interrupt for valid syntax", len(args)-1)
 	}
-	if operation == "stop" && len(args) < 4 && generationFlag == "" {
-		return fmt.Errorf("usage: stop <endpoint-id> <resource-id> <generation>")
-	}
 	// A resume named by provider session handle addresses its target with the
 	// handle instead of a positional resource ID, so the resource slot does not
-	// exist in that form and the endpoint is the only positional it requires. The
-	// handle is resolved by the Endpoint, which mints the durable mapping when the
-	// command arrives; the client never looks the session up, because the operator
-	// named the exact target and a client-side lookup would reject a session the
-	// Endpoint has not discovered yet.
+	// exist in that form and the endpoint is the only positional it requires.
 	handleForm := operation == "resume" && sessionHandle != ""
 	if handleForm && len(args) < 2 {
 		return fmt.Errorf("usage: resume <endpoint-id> -s <session-id> [--generation <generation>]")
 	}
-	if operation != "stop" && !handleForm && len(args) < 3 {
-		return fmt.Errorf("usage: %s <endpoint-id> <resource-id> [text] [generation]", operation)
+	if !handleForm && len(args) < 3 {
+		return fmt.Errorf("usage: %s <endpoint-id> <resource-id> [text]", operation)
 	}
-	// A handle and a positional resource are two ways to name one target, so
-	// accepting both would leave the client choosing between them. In the handle
-	// form the resource slot does not exist, so any positional after the endpoint
-	// is refused rather than reinterpreted as a generation: a resource ID read as
-	// an expected generation would be sent as proof of a process identity it never
-	// described. The generation therefore travels in --generation for this form.
 	if handleForm && len(args) > 2 {
-		return fmt.Errorf("resume accepts either -s <session-id> or a positional resource ID, not both; in the -s form state the generation with --generation; run help resume for valid syntax")
+		return fmt.Errorf("resume accepts either -s <session-id> or a positional resource ID, not both; run help resume for valid syntax")
 	}
 	endpointID := args[1]
 	resourceID := ""
 	if !handleForm {
 		resourceID = args[2]
 	}
-	// The documented syntax accepts at most one text and one generation positional. A
-	// value supplied by a flag removes its positional slot, so an unquoted multi-word
-	// message is rejected instead of being silently truncated to its first word.
-	positionalLimit := 5
+	// Generation is never positional on the standalone surface. Text-bearing
+	// commands have one payload slot; non-text commands have none. This removes
+	// the ambiguous shape that silently exchanged a message and a generation.
+	positionalLimit := 4
 	textStart := 3
-	if operation == "stop" || operation == "clean" {
-		positionalLimit = 4
+	if operation == "stop" || operation == "clean" || operation == "resume" {
+		positionalLimit = 3
 		textStart = 0
 	}
-	// interrupt gives the action word and the message their own slots, so the only
-	// positional after the message would be the generation. A generation is an
-	// unconstrained string, so a positional one is indistinguishable from a second
-	// word of an unquoted message: "interrupt soft ep res stop now" would send
-	// "stop" as the message and "now" as the expected generation. The generation is
-	// therefore accepted only through --generation, which frees the slot and makes
-	// an unquoted message a visible error instead of a silent truncation.
 	if operation == "interrupt" {
 		positionalLimit = 4
 		textStart = 3
 		if interruptAction == "" {
-			// Without an action word the form is the bare default, so the endpoint
-			// and resource are the only positionals. A fourth positional would be
-			// read as a message with no stated action, which is exactly the guess
-			// this grammar removes.
 			positionalLimit = 3
 		}
 	}
-	// resume carries no text payload, so its only optional positional is the
-	// generation. Treating the slot as text made the documented example
-	// "resume <endpoint> <resource> <generation>" consume the generation as a
-	// discarded payload, so the expected generation was silently ignored and the
-	// Endpoint revalidated nothing. The slot is therefore the generation, and the
-	// limit is one positional lower than the text-bearing family.
-	if operation == "resume" {
-		positionalLimit = 4
-		textStart = 0
-	}
 	if handleForm {
-		// The endpoint is the only positional in this form, so the limit is the
-		// command word plus the endpoint. A generation is accepted only through
-		// --generation, which is why the flag does not widen this limit.
 		positionalLimit = 2
 	}
-	// A generation supplied by the flag frees its positional slot, but only in the
-	// forms that have such a slot. The handle form has none, so decrementing there
-	// would reject the endpoint itself and report the operator's own endpoint as an
-	// unexpected argument. interrupt has none either: its generation is accepted
-	// only through --generation, so the flag does not free a slot and decrementing
-	// would reject the resource the operator did state.
-	if generationFlag != "" && !handleForm && operation != "interrupt" {
-		positionalLimit--
-	}
 	if operation == "start" && task != "" {
-		// A positional task and --task are two ways to state one value, so
-		// accepting both would leave the command choosing between them. The
-		// positional was silently discarded, which made "start ep res MARKER1
-		// MARKER2 --task MARKER3" submit MARKER3 and report success while the
-		// operator's first two words were never sent. Refusing the pair keeps the
-		// mistake visible instead of resolving it by precedence.
 		if len(args) >= 4 {
 			return fmt.Errorf("start accepts either --task or a positional task, not both; the positional %q would be discarded; run help start for valid syntax", args[3])
 		}
-		positionalLimit--
+		positionalLimit = 3
 		textStart = 0
 	}
 	if err := rejectExtraPositionals(operation, args, positionalLimit, textStart); err != nil {
-		return err
+		return fmt.Errorf("%w; generation is no longer positional, so omit it or use --generation", err)
 	}
 	generation := generationFlag
 	payload := json.RawMessage(`{}`)
-	// resume belongs with stop and clean rather than with the text-bearing family:
-	// it carries no text payload, so its optional positional is the expected
-	// generation. Reading that slot as text discarded it, which made the documented
-	// example silently revalidate nothing.
-	if operation == "stop" || operation == "clean" || operation == "resume" {
-		if generation == "" && len(args) >= 4 {
-			generation = args[3]
-		}
-	} else if operation == "interrupt" {
-		// The action word is its own subcommand slot and the message is the next
-		// positional, so neither is guessed from the other. A bare interrupt
-		// submits the documented hard default, and a message is forwarded for
-		// either action because the cluster never decides which action may carry
-		// one; that is a provider implementation detail. The generation travels in
-		// --generation only, because a positional one cannot be told apart from a
-		// second word of an unquoted message.
+	if operation == "interrupt" {
 		message := ""
 		if len(args) >= 4 {
 			message = args[3]
@@ -2003,20 +1918,15 @@ func action(ctx context.Context, api tui.CommandAPI, output io.Writer, input io.
 			return err
 		}
 		payload = resolved
-	} else {
+	} else if operation != "stop" && operation != "clean" && operation != "resume" {
 		// The text slot is either an explicit value or a request for the block.
-		// "-" is the conventional spelling of "read it from stdin", so it is
-		// resolved here instead of being sent as literal text. Omitting the text
-		// is still the primary form and reaches the same reader, so the two
-		// spellings cannot drift apart.
 		explicitText := ""
 		if len(args) >= 4 {
 			explicitText = args[3]
 		}
 		switch {
 		case operation == "start" && task != "":
-			// --task states the task, so no block is read and the payload is
-			// built from the flag below.
+			// --task states the task, so no block is read and the payload is built below.
 		case explicitText != "" && !textFromStdin(explicitText):
 			resolved, err := resolveActionPayload(operation, explicitText)
 			if err != nil {
@@ -2024,9 +1934,6 @@ func action(ctx context.Context, api tui.CommandAPI, output io.Writer, input io.
 			}
 			payload = resolved
 		default:
-			// The launch profile is validated before the read, because reading a
-			// whole task block only to reject the invocation would waste the
-			// operator's input.
 			if operation == "start" && (profile == "" || profileRevision == "") {
 				return fmt.Errorf("start requires --profile and --profile-revision")
 			}
@@ -2039,9 +1946,6 @@ func action(ctx context.Context, api tui.CommandAPI, output io.Writer, input io.
 				return err
 			}
 			payload = resolved
-		}
-		if generation == "" && len(args) >= 5 {
-			generation = args[4]
 		}
 	}
 	if operation == "start" && task != "" {
@@ -2068,22 +1972,18 @@ func action(ctx context.Context, api tui.CommandAPI, output io.Writer, input io.
 		}
 		payload = resolved
 	}
-	target := protocol.CommandTarget{Kind: "session", ResourceID: resourceID, ProviderGeneration: generation, ProviderSessionHandle: sessionHandle}
-	if operation == "start" {
-		target = protocol.CommandTarget{}
-	}
-	if operation == "stop" {
-		if err := tui.ValidateStopTarget(target); err != nil {
-			return err
-		}
-	}
 	operationValue := operationName(operation)
+	explicitGeneration := generation != ""
 	request := tui.ActionRequest{Operation: operationValue, OperationLabel: operation, EndpointID: endpointID, ResourceID: resourceID, ProviderGeneration: generation, ProviderSessionHandle: sessionHandle, Payload: payload, Confirmed: confirmed, WaitTimeoutMS: waitTimeoutMS, Profile: profile, ProfileRevision: profileRevision, Folder: folder}
+	if err := tui.RequireActionConfirmation(request); err != nil {
+		return err
+	}
+	resolvedRequest, err := resolveStandaloneGeneration(ctx, api, request)
+	if err != nil {
+		return err
+	}
+	request = resolvedRequest
 	runner := legacyRunner(api)
-	// Progress is created before the capability preflight, because that preflight
-	// is itself a network round trip the operator would otherwise wait through
-	// silently. The reporter is nil when the diagnostics stream cannot render it,
-	// so a redirected or disabled stream costs nothing.
 	progress := tui.NewActionProgress(diagnostics, request)
 	intent, err := runner.PrepareAction(ctx, request)
 	if err != nil {
@@ -2095,6 +1995,9 @@ func action(ctx context.Context, api tui.CommandAPI, output io.Writer, input io.
 	}
 	result, err := runner.WaitActionWithProgress(ctx, actionResult, intent.Budget, progress)
 	if err != nil {
+		return err
+	}
+	if err := renderGenerationMismatchHint(diagnostics, result, jsonMode, explicitGeneration); err != nil {
 		return err
 	}
 	if err := renderActionResult(output, result, jsonMode); err != nil {

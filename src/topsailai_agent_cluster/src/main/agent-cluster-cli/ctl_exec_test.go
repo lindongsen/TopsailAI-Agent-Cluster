@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -13,10 +14,12 @@ import (
 // ctlExecStub records the intents the standalone ctl and exec commands admit and
 // advertises the capabilities those commands preflight.
 type ctlExecStub struct {
-	capabilities []protocol.Capability
-	intents      []protocol.ImmutableIntent
-	command      map[string]any
-	report       protocol.InventoryReport
+	capabilities   []protocol.Capability
+	intents        []protocol.ImmutableIntent
+	command        map[string]any
+	report         protocol.InventoryReport
+	inventoryErr   error
+	inventoryReads int
 }
 
 // ListEndpoints returns one endpoint so the commands have a target.
@@ -26,6 +29,10 @@ func (s *ctlExecStub) ListEndpoints(context.Context) ([]protocol.Endpoint, error
 
 // GetInventory returns a complete report with one session.
 func (s *ctlExecStub) GetInventory(context.Context, string) (protocol.InventoryReport, error) {
+	s.inventoryReads++
+	if s.inventoryErr != nil {
+		return protocol.InventoryReport{}, s.inventoryErr
+	}
 	if len(s.report.Sessions) != 0 {
 		return s.report, nil
 	}
@@ -72,8 +79,8 @@ func ctlExecStubFor(capabilities ...protocol.Capability) *ctlExecStub {
 func TestCtlCommandAdmitsTheAdvertisedOperation(t *testing.T) {
 	stub := ctlExecStubFor(protocol.Capability{Name: "ctl.heartbeat", Version: "2"})
 	var output strings.Builder
-	args := []string{"ctl", "ep", "session", "heartbeat", `{"note":"x"}`, "gen"}
-	if err := ctlCommand(context.Background(), stub, &output, args, true, false, 100, ""); err != nil {
+	args := []string{"ctl", "ep", "session", "heartbeat", `{"note":"x"}`}
+	if err := ctlCommand(context.Background(), stub, &output, args, true, false, 100, "gen"); err != nil {
 		t.Fatalf("ctlCommand: %v", err)
 	}
 	if len(stub.intents) != 1 {
@@ -139,10 +146,10 @@ func TestCtlCommandRejectsMalformedArguments(t *testing.T) {
 		args []string
 		want string
 	}{
-		{name: "no arguments", args: nil, want: "usage: ctl <endpoint-id> <resource-id> <action> [json] [generation]"},
-		{name: "missing action", args: []string{"ctl", "ep", "session"}, want: "usage: ctl <endpoint-id> <resource-id> <action> [json] [generation]"},
+		{name: "no arguments", args: nil, want: "usage: ctl <endpoint-id> <resource-id> <action> [json]"},
+		{name: "missing action", args: []string{"ctl", "ep", "session"}, want: "usage: ctl <endpoint-id> <resource-id> <action> [json]"},
 		{name: "misplaced flag", args: []string{"ctl", "ep", "session", "--json"}, want: `option "--json" must be written before the command, or after -- if it is payload text; run help ctl for valid syntax`},
-		{name: "surplus argument", args: []string{"ctl", "ep", "session", "heartbeat", "{}", "gen", "extra"}, want: `unexpected arguments "extra"; run help ctl for valid syntax`},
+		{name: "surplus argument", args: []string{"ctl", "ep", "session", "heartbeat", "{}", "gen"}, want: `unexpected arguments "gen"; generation is no longer positional, so omit it or use --generation; run help ctl for valid syntax`},
 		{name: "bad payload", args: []string{"ctl", "ep", "session", "heartbeat", "nope"}, want: "payload must be a JSON object"},
 	}
 	for _, testCase := range cases {
@@ -176,8 +183,8 @@ func TestCtlCommandRejectsUnadvertisedAction(t *testing.T) {
 // command.exec with the argv array taken verbatim from the separator form.
 func TestExecCommandAdmitsTheArgvArray(t *testing.T) {
 	stub := ctlExecStubFor(protocol.Capability{Name: protocol.OperationCommandExec, Version: protocol.CommandExecPayloadVersion})
-	args := []string{"exec", "ep", "session", "gen", "--", "git", "status", "--short"}
-	if err := execCommand(context.Background(), stub, &strings.Builder{}, args, true, false, 100, ""); err != nil {
+	args := []string{"exec", "ep", "session", "--", "git", "status", "--short"}
+	if err := execCommand(context.Background(), stub, &strings.Builder{}, args, true, false, 100, "gen"); err != nil {
 		t.Fatalf("execCommand: %v", err)
 	}
 	if len(stub.intents) != 1 {
@@ -212,8 +219,8 @@ func TestExecCommandAdmitsTheArgvArray(t *testing.T) {
 // after the separator is part of the argv array, not a misplaced option.
 func TestExecCommandKeepsFlagLikeArguments(t *testing.T) {
 	stub := ctlExecStubFor(protocol.Capability{Name: protocol.OperationCommandExec, Version: protocol.CommandExecPayloadVersion})
-	args := []string{"exec", "ep", "session", "gen", "--", "ls", "-la"}
-	if err := execCommand(context.Background(), stub, &strings.Builder{}, args, true, false, 100, ""); err != nil {
+	args := []string{"exec", "ep", "session", "--", "ls", "-la"}
+	if err := execCommand(context.Background(), stub, &strings.Builder{}, args, true, false, 100, "gen"); err != nil {
 		t.Fatalf("execCommand: %v", err)
 	}
 	var request protocol.CommandExecRequest
@@ -228,18 +235,18 @@ func TestExecCommandKeepsFlagLikeArguments(t *testing.T) {
 // TestExecCommandRejectsMalformedArguments proves every malformed form fails
 // before admission, including a missing separator and a missing generation.
 func TestExecCommandRejectsMalformedArguments(t *testing.T) {
-	usage := "usage: exec <endpoint-id> <resource-id> <generation> -- <argv...> | exec <endpoint-id> -- <argv...>"
+	usage := "usage: exec <endpoint-id> <resource-id> -- <argv...> | exec <endpoint-id> -- <argv...>"
 	cases := []struct {
 		name string
 		args []string
 		want string
 	}{
 		{name: "no separator", args: []string{"exec", "ep", "session", "gen", "ls"}, want: usage},
-		{name: "no argv", args: []string{"exec", "ep", "session", "gen", "--"}, want: usage},
+		{name: "no argv", args: []string{"exec", "ep", "session", "--"}, want: usage},
 		{name: "no endpoint", args: []string{"exec", "--", "ls"}, want: usage},
 		{name: "misplaced flag", args: []string{"exec", "ep", "session", "--json", "--", "ls"}, want: `option "--json" must be written before the command, or after -- if it is payload text; run help exec for valid syntax`},
-		{name: "surplus head", args: []string{"exec", "ep", "session", "gen", "extra", "--", "ls"}, want: `unexpected arguments "extra"; run help exec for valid syntax`},
-		{name: "missing generation", args: []string{"exec", "ep", "session", "--", "ls"}, want: "exec requires a generation; run help exec for valid syntax"},
+		{name: "surplus head", args: []string{"exec", "ep", "session", "gen", "--", "ls"}, want: `unexpected arguments "gen"; generation is no longer positional, so omit it or use --generation; run help exec for valid syntax`},
+		{name: "missing inventory row", args: []string{"exec", "ep", "session", "--", "ls"}, want: `resource "session" is not an exact row in endpoint "ep" committed inventory; refresh the inventory or pass --generation explicitly`},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -259,7 +266,7 @@ func TestExecCommandRejectsMalformedArguments(t *testing.T) {
 // submitted without --yes.
 func TestExecCommandRequiresConfirmation(t *testing.T) {
 	stub := ctlExecStubFor(protocol.Capability{Name: protocol.OperationCommandExec, Version: protocol.CommandExecPayloadVersion})
-	err := execCommand(context.Background(), stub, &strings.Builder{}, []string{"exec", "ep", "session", "gen", "--", "ls"}, false, false, 100, "")
+	err := execCommand(context.Background(), stub, &strings.Builder{}, []string{"exec", "ep", "session", "--", "ls"}, false, false, 100, "gen")
 	if err == nil || !strings.Contains(err.Error(), "confirmation required for exec") {
 		t.Fatalf("error = %v, want a confirmation requirement", err)
 	}
@@ -289,7 +296,7 @@ func TestExecCommandRendersTheSnapshot(t *testing.T) {
 		"provider_response": string(document),
 	}
 	var output strings.Builder
-	if err := execCommand(context.Background(), stub, &output, []string{"exec", "ep", "session", "gen", "--", "echo", "hello"}, true, false, 100, ""); err != nil {
+	if err := execCommand(context.Background(), stub, &output, []string{"exec", "ep", "session", "--", "echo", "hello"}, true, false, 100, "gen"); err != nil {
 		t.Fatalf("execCommand: %v", err)
 	}
 	if !strings.Contains(output.String(), "hello") {
@@ -367,6 +374,116 @@ func TestSubmitActionEnrichesKnownProviderTarget(t *testing.T) {
 	}
 	if got, want := target.ProviderGeneration, "explicit-generation"; got != want {
 		t.Fatalf("provider_generation=%q want=%q", got, want)
+	}
+}
+
+// TestSubmitActionResolvesGenerationFromCommittedInventory proves an omitted
+// standalone generation is filled from the exact committed row before admission.
+func TestSubmitActionResolvesGenerationFromCommittedInventory(t *testing.T) {
+	stub := ctlExecStubFor(protocol.Capability{Name: "ctl.heartbeat"})
+	stub.report = protocol.InventoryReport{Sessions: []protocol.Session{{
+		ClusterSessionID:   "session",
+		ProviderSessionID:  "provider-session",
+		ProviderGeneration: "inventory-generation",
+		ProviderTarget:     `{"session_id":"provider-session","pid":77}`,
+	}}}
+	request := tuiActionRequest("ctl.heartbeat", "ctl heartbeat")
+	request.ProviderGeneration = ""
+	if err := submitAction(context.Background(), stub, &strings.Builder{}, request, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(stub.intents) != 1 || stub.intents[0].Target == nil {
+		t.Fatalf("intents=%+v", stub.intents)
+	}
+	target := stub.intents[0].Target
+	if got, want := target.ProviderGeneration, "inventory-generation"; got != want {
+		t.Fatalf("provider_generation=%q want=%q", got, want)
+	}
+	if got, want := target.ProviderTarget, `{"session_id":"provider-session","pid":77}`; got != want {
+		t.Fatalf("provider_target=%q want=%q", got, want)
+	}
+}
+
+// TestResolveStandaloneGenerationRejectsMissingOrUnverifiedRows proves automatic
+// resolution fails closed instead of submitting an unbound live-process action.
+func TestResolveStandaloneGenerationRejectsMissingOrUnverifiedRows(t *testing.T) {
+	tests := []struct {
+		name    string
+		report  protocol.InventoryReport
+		wantErr string
+	}{
+		{name: "missing", wantErr: "is not an exact row"},
+		{name: "unverified", report: protocol.InventoryReport{Sessions: []protocol.Session{{ClusterSessionID: "session"}}}, wantErr: "has no verified generation"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := ctlExecStubFor()
+			stub.report = tc.report
+			request := tuiActionRequest("ctl.heartbeat", "ctl heartbeat")
+			request.ProviderGeneration = ""
+			_, err := resolveStandaloneGeneration(context.Background(), stub, request)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error=%v want substring %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestResolveStandaloneGenerationPreservesInventoryReadFailure proves a transport
+// or Server failure is not rewritten as a missing resource.
+func TestResolveStandaloneGenerationPreservesInventoryReadFailure(t *testing.T) {
+	stub := ctlExecStubFor()
+	stub.inventoryErr = errors.New("inventory unavailable")
+	request := tuiActionRequest("ctl.heartbeat", "ctl heartbeat")
+	request.ProviderGeneration = ""
+	_, err := resolveStandaloneGeneration(context.Background(), stub, request)
+	if err == nil || !strings.Contains(err.Error(), `read endpoint "ep" committed inventory: inventory unavailable`) {
+		t.Fatalf("error=%v", err)
+	}
+}
+
+// TestResolveStandaloneGenerationSkipsRowsWithoutAnExactResource proves endpoint
+// mutations and provider-session handles do not pay for an irrelevant inventory read.
+func TestResolveStandaloneGenerationSkipsRowsWithoutAnExactResource(t *testing.T) {
+	tests := []tui.ActionRequest{
+		{Operation: protocol.OperationAgentStart, EndpointID: "ep", ResourceID: "compatibility-profile"},
+		{Operation: protocol.OperationAgentResume, EndpointID: "ep", ProviderSessionHandle: "wa-session"},
+	}
+	for _, request := range tests {
+		stub := ctlExecStubFor()
+		if _, err := resolveStandaloneGeneration(context.Background(), stub, request); err != nil {
+			t.Fatal(err)
+		}
+		if stub.inventoryReads != 0 {
+			t.Fatalf("operation=%q inventory_reads=%d want=0", request.Operation, stub.inventoryReads)
+		}
+	}
+}
+
+// TestRenderGenerationMismatchHintKeepsJSONClean proves a stale explicit
+// generation is obvious to a human without corrupting machine-readable output.
+func TestRenderGenerationMismatchHintKeepsJSONClean(t *testing.T) {
+	result := map[string]any{"error_code": "target_generation_mismatch"}
+	var human strings.Builder
+	if err := renderGenerationMismatchHint(&human, result, false, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := human.String(); !strings.Contains(got, "supplied generation is stale") || !strings.Contains(got, "nothing was applied") || !strings.Contains(got, "Omit --generation") {
+		t.Fatalf("explicit diagnostic=%q", got)
+	}
+	var automatic strings.Builder
+	if err := renderGenerationMismatchHint(&automatic, result, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := automatic.String(); !strings.Contains(got, "inventory generation became stale") || !strings.Contains(got, "Refresh the inventory and retry") || strings.Contains(got, "Omit --generation") {
+		t.Fatalf("automatic diagnostic=%q", got)
+	}
+	var machine strings.Builder
+	if err := renderGenerationMismatchHint(&machine, result, true, true); err != nil {
+		t.Fatal(err)
+	}
+	if machine.Len() != 0 {
+		t.Fatalf("json-mode diagnostic=%q want empty", machine.String())
 	}
 }
 
@@ -482,7 +599,7 @@ func TestExecHelpAdvertisesTheEndpointForm(t *testing.T) {
 	}
 	help := output.String()
 	for _, want := range []string{
-		"exec <endpoint> <resource> <generation> -- <argv...>",
+		"exec <endpoint> <resource> -- <argv...>",
 		"exec <endpoint> -- <argv...>",
 		"exec endpoint-1 -- git status",
 	} {

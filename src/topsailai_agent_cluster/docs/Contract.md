@@ -25,6 +25,7 @@ The Server remains a router and the Endpoint remains the local authority. A chan
 | `S-03` | Operator request and shared peer write | request to transport | HTTP cancellation plus WebSocket write | Server channel service |
 | `S-04` | Operator and any installed binary | request to standard output | process argv and stdout | `internal/version` and each provider module |
 | `S-05` | TopsailAI Provider and Endpoint inventory | provider observation to standard inventory | Provider CLI stateless control action | `providers/topsailai` and `internal/protocol` |
+| `S-06` | Standalone CLI and Endpoint mutation authority | inventory read to immutable intent | Server HTTP read and command submission | `src/main/agent-cluster-cli` and `internal/endpoint` |
 
 ## S-01 Established peer writes
 
@@ -195,3 +196,40 @@ The project is under maintenance and has deployed nodes. This change must preser
 - Provider-specific retry or reconciliation behavior.
 - Cross-Endpoint relay.
 - A new durable queue for channel frames.
+
+## S-06 Standalone mutation generation
+
+### Exchanged semantics
+
+A standalone live-process mutation names an Endpoint and a Cluster resource ID. Unless the caller
+states `--generation`, the CLI reads the matching committed inventory row and copies its
+`provider_generation` plus opaque Provider target evidence into the immutable intent. A former
+generation positional is not part of the standalone grammar.
+
+### Ownership and invariants
+
+- The inventory read supplies evidence only. The Endpoint remains the mutation authority and
+  revalidates the generation before invocation; the Provider repeats the check in the execution path.
+- Automatic resolution must match the exact Cluster resource ID. It must not choose the first Provider
+  session-ID match, because one Provider session may have several independently addressable rows.
+- A missing row or empty generation fails locally for a live-process operation. The CLI never submits
+  an empty generation and relies on the Endpoint to discover what the caller meant.
+- `--generation` is an explicit override and is forwarded unchanged. It never suppresses Endpoint or
+  Provider revalidation.
+- Non-live operations retain their own authority rules and do not gain a generation merely because an
+  inventory row has one.
+
+### Failure behavior
+
+A replacement between lookup and execution produces `target_generation_mismatch` with
+`effect_certainty=not_applied`. The durable receipt remains authoritative and retains the existing
+zero process exit status; the standalone human-readable surface adds a diagnostic that identifies the
+stale-generation refusal and its remedy. Syntax and local lookup failures occur before admission and
+exit nonzero.
+
+### Compatibility rule
+
+The wire target and generation checks do not change. Existing automation may keep using
+`--generation`. Positional generation spellings are intentionally removed because retaining them
+preserves the text/generation ambiguity this seam exists to eliminate. The interactive REPL remains
+unchanged.

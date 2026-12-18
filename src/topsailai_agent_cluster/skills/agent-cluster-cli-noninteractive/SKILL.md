@@ -31,8 +31,9 @@ Two properties decide how you must use this surface:
   prints a receipt and exits `0`. Verified on 2026-11-30: `send`, `btw`, `stop`, `interrupt`,
   `clean` and `resume` aimed at a nonexistent resource **also** exit `0`, with
   `error_code: target_not_found` and `delivery_boundary: not_started` — provided the command's own
-  required arguments are present. `stop` without its `<generation>` exits `2` with a `usage:` line
-  before any receipt exists, so a missing argument is still a usage error. Only the read commands
+  required arguments are present. A former positional generation is now a usage error before any
+  receipt exists; omit it for automatic resolution or state an explicit override with `--generation`.
+  Only the read commands
   (`show`, `info`, `logs`, `messages`) exit `2` for a missing target. Always read `status` /
   `error_code` from the receipt or the `--json` document, and read the message before treating
   exit `2` as a syntax error.
@@ -304,7 +305,7 @@ filter; `refresh` and `endpoints` also take the endpoint positionally, so either
 | `--limit <n>` | Maximum history rows; `0` keeps the provider's own window |
 | `--max-chars <n>`, `-c <n>` | Maximum characters per message; ceiling `100000` |
 | `--max-tokens <n>`, `-t <n>` | Maximum tokens per message; ceiling `200000`; `0` means no bound, and an absent value uses `5000` |
-| `--generation <g>` | Target generation, as an alternative to the positional slot |
+| `--generation <g>` | Explicit target-generation override. Live standalone operations resolve the verified generation from committed inventory when omitted; generation is never positional |
 | `-s <id>`, `--session <id>` | Provider session identifier for `resume` |
 | `--profile <id>`, `--profile-revision <rev>` | Launch profile for `start` (both required); the id is a cluster resource ID `res_...`, see "Launching an agent non-interactively" |
 | `--folder <path>`, `--task <text>` | Working folder (required for `start`) and literal initial task for `start` |
@@ -353,16 +354,16 @@ request the caller never made, so write `--` when the payload really begins with
 
 | Command | Syntax | Confirmation |
 |---|---|---|
-| `send` | `send <endpoint> <resource> [text] [generation]` | `--yes`; use when the agent is waiting for input |
-| `btw` | `btw <endpoint> <resource> [text] [generation]` | `--yes`; use when the agent is still running |
-| `interrupt` | `interrupt [soft\|hard] <endpoint> <resource> [message] [generation]` — the action word is its own slot; both actions accept a message; the generation travels in `--generation` only | `--yes` |
-| `ctl` (alias `control`) | `ctl <endpoint> <resource> <action> [json] [generation]` | `--yes` |
-| `exec` | `exec <endpoint> <resource> <generation> -- <argv...>` or `exec <endpoint> -- <argv...>`; `--yes` goes **before** `--` | `--yes` |
-| `start` | `start <endpoint> <resource> [text] [generation] --profile <id> --profile-revision <rev> --folder <path>` | `--yes` |
-| `resume` | `resume <endpoint> <resource> [generation]` or `resume <endpoint> -s <session-id> [--generation g]` | `--yes` |
-| `stop` | `stop <endpoint> <resource> <generation>` | `--yes` |
-| `clean` | `clean <endpoint> <resource> [generation]` | `--yes` |
-| `drive start` / `drive stop` | `drive <start\|stop> <endpoint> <session> <generation>` | `--yes` |
+| `send` | `send <endpoint> <resource> [text]` | `--yes`; generation is resolved automatically; use when the agent is waiting for input |
+| `btw` | `btw <endpoint> <resource> [text]` | `--yes`; generation is resolved automatically; use when the agent is still running |
+| `interrupt` | `interrupt [soft\|hard] <endpoint> <resource> [message]` | `--yes`; generation is resolved automatically |
+| `ctl` (alias `control`) | `ctl <endpoint> <resource> <action> [json]` | `--yes`; generation is resolved automatically |
+| `exec` | `exec <endpoint> <resource> -- <argv...>` or `exec <endpoint> -- <argv...>`; `--yes` goes **before** `--` | `--yes`; session generation is resolved automatically; endpoint form has no generation |
+| `start` | `start <endpoint> <resource> [text] --profile <id> --profile-revision <rev> --folder <path>` | `--yes`; targetless, so no generation |
+| `resume` | `resume <endpoint> <resource>` or `resume <endpoint> -s <session-id>` | `--yes`; non-live authority, so no generation is invented |
+| `stop` | `stop <endpoint> <resource>` | `--yes`; generation is resolved automatically |
+| `clean` | `clean <endpoint> <resource>` | `--yes`; non-live authority, so no generation is required |
+| `drive start` / `drive stop` | `drive <start\|stop> <endpoint> <session>` | `--yes`; start resolves generation automatically; stop uses non-live controller authority |
 | `model set` | `model set <endpoint> <model-profile-id-or-name>` | `--yes` |
 | `project add` | `project add <endpoint> <folder> [name]` | `--yes` |
 | `project remove` | `project remove <endpoint> <project-id>` | `--yes` |
@@ -371,7 +372,7 @@ request the caller never made, so write `--` when the payload really begins with
 `stop` sends SIGTERM and terminates the process immediately. For a graceful shutdown, send the `/exit` command to the agent instead:
 
 ```bash
-agent-cluster-cli send <endpoint> <resource> /exit <generation> --yes
+agent-cluster-cli send <endpoint> <resource> /exit --yes
 ```
 
 The agent receives `/exit` as a normal input message and exits cleanly, allowing it to finish any pending work, close files, and release resources. Use this when the agent has completed its task and should shut down gracefully rather than being force-terminated.
@@ -560,26 +561,23 @@ stdin carries a block and a positional task was supplied, so the block is ignore
 The same rule applies to `send` and `btw`, whose positional text suppresses the block read in exactly
 the same way. Those three commands — `start`, `send` and `btw` — are the only ones that read a block
 from stdin; `interrupt` and every other command take their payload from arguments only, so a pipe
-given to them is never read and never reported. The dangerous shape is the generation slot:
-`printf ... | send ep res <generation>` submits the generation as the message text and drops the whole
-piped message, then prints a plausible confirmation line.
+given to them is never read and never reported.
 
-**A block plus a generation needs the `-` sentinel, and this is the only form that works.** `send` and
-`btw` take the text and the generation as two positionals, so omitting the text does not make the
-generation optional — it makes the generation the text. The sentinel fills the text slot and leaves
-the generation in its own:
+**Generation is never a positional.** `send` and `btw` resolve it from the exact committed inventory
+row when it is omitted. A piped block therefore needs only the `-` sentinel when the caller wants to
+state the input source explicitly:
 
 ```bash
-printf 'the message\n' | agent-cluster-cli btw ac.node-1 res_0123456789abcdef0123456789abcdef - 123456789 --yes
-printf 'the message\n' | agent-cluster-cli send ac.node-1 res_0123456789abcdef0123456789abcdef - 123456789 --yes
+printf 'the message\n' | agent-cluster-cli btw ac.node-1 res_0123456789abcdef0123456789abcdef - --yes
+printf 'the message\n' | agent-cluster-cli send ac.node-1 res_0123456789abcdef0123456789abcdef - --yes
 ```
 
-Measured 2026-12-12: `btw ep res 123456789 --yes` reports `parameters={"text":"123456789"}` and then
-fails with `generation_required`, because the generation was consumed as the text. The `-` form with
-closed stdin exits `2` with `payload must not be empty`, which proves the sentinel was read as "take
-stdin" rather than as literal text. So a caller whose stdin is closed cannot use the sentinel and must
-pass the text as a positional; a caller with a real pipe should always use it, because a multi-kilobyte
-report quoted as one positional is a quoting hazard that the sentinel removes.
+An explicit override is an option and can be stated without changing payload position:
+`--generation 123456789`. A former positional generation is rejected as unexpected syntax, so it can
+no longer be confused with text. The `-` form with closed stdin exits `2` with
+`payload must not be empty`, which proves the sentinel means "take stdin" rather than literal text.
+A caller whose stdin is closed must pass text as one positional; a caller with a real pipe should use
+the sentinel because it avoids quoting a multi-kilobyte report into one argv token.
 
 **The bounds, and how each one reports.** A task is bounded in total, and the refusal names the limit
 rather than truncating:
@@ -677,32 +675,28 @@ function has no exemption branch, so no mutating command quietly skips the check
 These are verified behaviours, not hypotheticals. Each one changes what a command means without
 reporting an error.
 
-- **A text payload is one argv token.** `send <endpoint> <resource> [text] [generation]` has two
-  optional positionals. `send ep res hello world` parses `hello` as the text and `world` as the
-  **generation**, and the confirmation line shows `parameters={"text":"hello"}`. Three or more
-  words are rejected with `unexpected arguments "..."; quote the message text so it stays one
-  argument`. The CLI receives argv tokens, so "one token" is the rule and quoting is only how a
-  shell produces one: `send ep res "hello world"` and an argv array `["send","ep","res","hello
-  world"]` are the same request. Omit the text and pipe a multi-line block when the text is long.
-- **The generation is the second optional positional, never the first.** In
-  `send <endpoint> <resource> [text] [generation]` and `btw <endpoint> <resource> [text] [generation]`
-  the text comes first and the generation comes second. Swapping them is **not** a usage error: the
-  generation token is parsed as the text and the message text as the expected generation, so the
-  command prints a normal confirmation line, then returns a receipt with
-  `error_code: target_generation_mismatch` and exits `0`. The receipt's
-  `parameters={"text":"..."}` shows which token landed in the text slot — read it before retrying.
-  The wrong order looks like `btw ep res <generation> "the message" --yes`; the right order is
-  `btw ep res "the message" <generation> --yes`, and with a stdin block the sentinel fills the text
-  slot as `btw ep res - <generation> --yes`. The CLI accepts every positional as an unconstrained
-  string, so no option check can tell the two apart before submission.
+- **A text payload is one argv token.** `send <endpoint> <resource> [text]` has one optional
+  text positional. `send ep res hello world` is rejected with `unexpected arguments`; quote the
+  message so it stays one argument. The CLI receives argv tokens, so "one token" is the rule and
+  quoting is only how a shell produces one: `send ep res "hello world"` and an argv array
+  `["send","ep","res","hello world"]` are the same request. Omit the text and pipe a multi-line
+  block when the text is long.
+- **Generation is resolved automatically and is never positional.** Live standalone operations read
+  the exact resource row from committed inventory and submit its verified generation. If an explicit
+  value is required, use `--generation <g>`; placing it after the payload is rejected as unexpected
+  syntax instead of being mistaken for text. Endpoint and Provider still revalidate it immediately
+  before mutation, so a session replaced after the lookup returns `target_generation_mismatch`.
+  Human output explains that an explicit value is stale or belongs to another process and that nothing
+  was applied; JSON output keeps the receipt unchanged, and the receipt still exits `0` under the
+  existing contract.
 - **A dash-led payload word needs `--`.** The help and version scans read the option region of the
   command line, so a payload word that looks like an option is refused rather than silently
-  answered: `btw ep res -v <gen>` reports `option "-v" must be written before the command, or after
-  -- if it is payload text`. Write `btw ep res -- -v <gen>` when the text really begins with a dash.
+  answered: `btw ep res -v` reports `option "-v" must be written before the command, or after
+  -- if it is payload text`. Write `btw ep res -- -v` when the text really begins with a dash.
   Without the terminator the CLI would print a version banner and exit 0 while sending nothing,
   which a caller checking only the exit status cannot distinguish from success.
 - **`interrupt` gives the action word its own slot.** The grammar is
-  `interrupt [soft|hard] <endpoint> <resource> [message] [generation]`. The action word is a
+  `interrupt [soft|hard] <endpoint> <resource> [message]`. The action word is a
   subcommand, exactly like `drive <start|stop|status>`, so the message is a **separate** positional
   and never has to be prefixed with an action word:
   `interrupt ep res soft "stop now"` submits `{"action":"soft_interrupt","message":"stop now"}`.
@@ -711,11 +705,9 @@ reporting an error.
   default. A message with no action word is refused rather than guessed, so
   `interrupt ep res "stop now"` reports `interrupt needs an action word (soft or hard) before the
   message` instead of silently choosing an action.
-- **`interrupt` takes the generation only through `--generation`.** There is no positional
-  generation slot, because a positional generation is an unconstrained string and would be
-  indistinguishable from a second word of an unquoted message: `interrupt ep res soft stop now`
-  would send `stop` as the message and `now` as the expected generation. Use
-  `interrupt ep res soft "stop now" --generation <gen>`. An unquoted message is then refused with
+- **`interrupt` resolves generation automatically.** There is no positional generation slot.
+  `interrupt ep res soft "stop now"` resolves the verified generation from committed inventory;
+  `--generation <gen>` remains an explicit override. An unquoted message is refused with
   `unexpected arguments "stop now"; quote the message text so it stays one argument`.
 - **`interrupt` accepts exactly two action words.** `soft` and `hard` are the only CLI words;
   `s`, `h`, `soft_interrupt` and `hard_interrupt` are refused with
@@ -735,7 +727,7 @@ reporting an error.
   `hard_interrupt does not accept a message` as `invalid_request` / `not_applied`. Treat this as a
   provider limitation rather than a syntax error, and use `soft` when a message must reach the agent.
 - **`exec` requires `--`, and `--yes` must come before it.** Without `--` the command reports
-  `usage: exec <endpoint-id> <resource-id> <generation> -- <argv...>`. The argv array comes from
+  `usage: exec <endpoint-id> <resource-id> -- <argv...> | exec <endpoint-id> -- <argv...>`. The argv array comes from
   the shell's own word splitting and is never re-tokenized. A caller that builds argv itself, such
   as a plugin passing a list, supplies one element per program argument and never needs quoting.
   The endpoint-only form (`exec <endpoint> -- <argv>`) must not carry a generation.
@@ -752,20 +744,21 @@ reporting an error.
   means a session-scoped request found no usable directory in provider evidence. Do not read the
   endpoint-scope refusal as "this endpoint has no session" — the form addresses no session by
   design.
-- **`stop` requires a generation positionally**; `clean` does not, because an expired session
-  may have no verified liveness.
+- **`stop` resolves generation automatically** from committed inventory. `clean` does not require
+  one, because an expired session may have no verified liveness. `--generation` remains an explicit
+  override where accepted; it is never positional.
 - **`drive status` takes no generation** and refuses one.
 - **`drive status` accepts a cluster resource ID or a provider session ID.** The resource ID
   namespace is searched first, so a token that is both keeps its routing meaning; a provider session
   ID that matches several rows is refused with the count and the remedy rather than resolved to the
-  first. `drive start` and `drive stop` still require the cluster resource ID, because they address a
-  live process and must carry a generation.
+  first. `drive start` and `drive stop` still require the cluster resource ID. Start resolves the
+  live generation automatically; stop addresses the recorded controller through non-live authority.
 - **`-n` and `--lines` are the same bound on both surfaces.** `logs ep res -n 3` works standalone.
   Stating both with different values is refused with `--lines 5 and -n 3 disagree; state the bound
   once`, because either choice would silently ignore a bound the operator stated.
-- **`resume` accepts either `-s <session-id>` or a positional resource ID, never both.** In the
-  `-s` form the generation must be stated with `--generation`, because the positional slot
-  belongs to the resource ID.
+- **`resume` accepts either `-s <session-id>` or a positional resource ID, never both.** Resume
+  uses non-live authority and does not invent a generation. An optional explicit `--generation`
+  remains non-live evidence; generation is never positional.
 - **`messages` rejects a disagreeing duplicate bound.** `-c 100 --max-chars 200` fails with
   `--max-chars 200 and -c 100 disagree; state the bound once`. A value above the ceiling is
   rejected rather than clamped, so the bound honoured is the bound asked for.
@@ -870,8 +863,8 @@ token that cannot be signed is reported as a local configuration error before an
   `status`/`error_code`, or you will report a refusal as a success.
 - **Forgetting `--yes` and calling it a failure.** The refusal is exit `2` with the exact
   payload printed. Read that payload, then re-run with `--yes` only if it is what you meant.
-- **Splitting a text payload across argv tokens.** Two words silently become text plus generation;
-  three or more are rejected. Pass the text as one token, or pipe a block and finish it with a
+- **Splitting a text payload across argv tokens.** Extra words are rejected instead of being
+  mistaken for generation. Pass the text as one token, or pipe a block and finish it with a
   standalone `EOF` line or Ctrl+D.
 - **Writing a dash-led payload word without `--`.** The word is refused as a misplaced option, and
   before that guard existed it printed a version banner and exited 0 while sending nothing. Write
@@ -946,7 +939,7 @@ token that cannot be signed is reported as a local configuration error before an
 - [ ] `--json` was used when the result must be parsed, and stdout was parsed without stderr.
 - [ ] `refresh` was used when the answer had to be current, and `list` was not assumed fresh.
 - [ ] The credential came from the documented source, and no legacy variable name was relied on.
-- [ ] A destructive command was confirmed against the exact target and generation before running.
+- [ ] A destructive command was confirmed against the exact target; live generation was resolved from committed inventory or supplied explicitly and still revalidated before mutation.
 - [ ] The entry point matched where the agent runs: `topsailai runtime` for a local process,
   `agent-cluster-cli` for a cluster resource.
 - [ ] `send` was used only for an agent waiting on input, and `btw` for a running agent.

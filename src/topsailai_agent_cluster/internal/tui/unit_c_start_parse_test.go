@@ -255,7 +255,7 @@ func TestStandaloneHelpStatesTheYesRequirementForEveryMutatingCommand(t *testing
 		{"resume", "--yes: confirm the resume"},
 		{"stop", "--yes: confirm the stop"},
 		{"clean", "--yes: required confirmation for this destructive operation"},
-		{"drive", "requires --yes and a generation"},
+		{"drive", "generation is resolved automatically"},
 		{"send", "--yes: confirm the send"},
 		{"btw", "--yes: confirm the injection"},
 		{"interrupt", "--yes: confirm the interrupt"},

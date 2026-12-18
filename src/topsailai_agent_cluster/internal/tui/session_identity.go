@@ -50,12 +50,20 @@ func providerIdentityFromInventory(ctx context.Context, api CommandAPI, endpoint
 // SessionReadIdentityResult is every fact one committed inventory row supplies
 // to session-addressed reads and commands. ProviderTarget is opaque to the CLI.
 //
+// Found distinguishes an exact inventory row from the fallback that preserves the
+// caller's token. ResourceID alone cannot make that distinction, because the
+// fallback intentionally repeats the token unchanged. A standalone mutation uses
+// Found to refuse an omitted generation locally instead of submitting a target the
+// inventory never reported.
+//
 // ResourceID is the cluster resource ID of the row that was matched, which is the
 // input unchanged when the input already was one. It is carried here because a
 // caller that accepted a provider session ID must address the row by its cluster
 // identity: the Endpoint resolves a target through the durable mapping, and only an
 // opaque cluster ID can satisfy that lookup.
 type SessionReadIdentityResult struct {
+	Err               error
+	Found             bool
 	ResourceID        string
 	ProviderSessionID string
 	ProviderPID       int64
@@ -84,11 +92,13 @@ func SessionReadIdentity(ctx context.Context, api CommandAPI, endpointID, resour
 	}
 	report, err := api.GetInventory(ctx, endpointID)
 	if err != nil {
+		fallback.Err = err
 		return fallback
 	}
 	for _, session := range report.Sessions {
 		if session.ClusterSessionID == resourceID {
 			return SessionReadIdentityResult{
+				Found:             true,
 				ResourceID:        session.ClusterSessionID,
 				ProviderSessionID: session.ProviderSessionID,
 				ProviderPID:       session.ProviderPID,
@@ -113,6 +123,7 @@ func SessionReadIdentity(ctx context.Context, api CommandAPI, endpointID, resour
 		return fallback
 	}
 	return SessionReadIdentityResult{
+		Found:             true,
 		ResourceID:        matched.ClusterSessionID,
 		ProviderSessionID: matched.ProviderSessionID,
 		ProviderPID:       matched.ProviderPID,

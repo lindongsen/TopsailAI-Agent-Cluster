@@ -43,6 +43,7 @@ Agent Cluster must bound channel writes, report slow and failed writes without e
 | `PRD-M01` | Bounded and observable bidirectional channel writes and handshakes | active | `internal/channel` |
 | `PRD-M02` | One version document reported by every binary | active | `internal/version` and each provider module |
 | `PRD-M03` | Session list shows each agent's LLM activity from the periodic inventory | active | `internal/protocol`, `providers/topsailai`, `internal/tui` |
+| `PRD-M04` | Standalone mutations resolve live-process generation without positional generation arguments | active | `src/main/agent-cluster-cli` |
 
 ## PRD-M02 One version document reported by every binary
 
@@ -111,6 +112,33 @@ Acceptance criteria:
   seconds-to-milliseconds conversion and action names stay inside the Provider project.
 - The column is not part of the brief column set, because the brief set is a fixed operator
   contract.
+
+## PRD-M04 Standalone generation resolution
+
+A caller using the standalone CLI should identify a session by its Cluster resource ID and should not
+have to copy the session's process generation into a positional argument. For a mutation that addresses
+a live process, the CLI reads the generation from the Server's committed inventory immediately before
+submission. An explicit `--generation` remains available for automation that deliberately pins one
+observed generation.
+
+The lookup does not weaken the execution boundary. The Endpoint and Provider still revalidate the exact
+generation before applying the mutation, so a session replaced after the CLI lookup is rejected with
+`target_generation_mismatch`. A row absent from inventory or carrying no verified generation is refused
+locally rather than submitted without process identity evidence.
+
+Acceptance criteria:
+
+- Standalone live-process mutations accept the Endpoint and Cluster resource ID without a positional
+  generation and submit the generation from the matching committed inventory row.
+- Former positional generation arguments are rejected as syntax, eliminating the text/generation slot
+  ambiguity that could silently swap a message and a generation.
+- `--generation` overrides automatic lookup and preserves the existing explicit pinning behavior.
+- Non-live mutations such as resume, cleanup, and driver stop keep their operation-specific authority
+  checks and do not acquire a generation they do not require.
+- A generation mismatch remains a durable rejected receipt and retains the existing zero exit status,
+  but the standalone human-readable surface emits a direct diagnostic explaining that no mutation ran
+  and that automatic resolution is available.
+- Interactive REPL grammar and behavior do not change.
 
 ## Priority
 

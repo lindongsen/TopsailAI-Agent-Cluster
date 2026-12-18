@@ -207,7 +207,7 @@ func TestStartJSONKeepsMachineReadableOutput(t *testing.T) {
 func TestNonStartActionsNeverForceCollection(t *testing.T) {
 	fixture := newStartRefreshServer(t)
 	var output, diagnostics strings.Builder
-	args := startArgs(fixture.server.URL, "send", "endpoint-1", "res-1", "hello", "gen-1")
+	args := startArgs(fixture.server.URL, "--generation", "gen-1", "send", "endpoint-1", "res-1", "hello")
 	if err := runWithIO(args, strings.NewReader(""), &output, &diagnostics, false, nil); err != nil {
 		t.Fatalf("send failed: %v diagnostics=%q", err, diagnostics.String())
 	}
