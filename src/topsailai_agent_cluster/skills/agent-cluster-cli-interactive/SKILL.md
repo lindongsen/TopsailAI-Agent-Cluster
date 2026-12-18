@@ -122,7 +122,7 @@ is the exception, because it reads persisted output and therefore works on an un
 This is the most common use of the REPL, and it takes three steps.
 
 ```text
-lb                  # narrow table: NO, SESSION_NAME, MESSAGES, ENDPOINT
+lb                  # narrow table: NO, SESSION_NAME, MESSAGES, LLM, ENDPOINT
 cd 1                # enter the session; the live tail starts immediately
 messages            # read the conversation of the session you are in
 ```

@@ -46,6 +46,14 @@ func TestLLMActivityCellRendersRateAndP95(t *testing.T) {
 			want: "3/m 0.0s",
 		},
 		{
+			name: "failures append in fixed order",
+			row: SessionRow{LLMActivity: &protocol.LLMActivity{
+				RequestsPerMinute: intPtr(3), RequestP95MS: int64Ptr(18200),
+				RequestFailures5M: intPtr(2), ToolCallFailures5M: intPtr(3), ContentMistakes5M: intPtr(4),
+			}},
+			want: "3/m 18.2s ERR/5m:2,3,4",
+		},
+		{
 			name: "a summary that measured neither component is a dash",
 			row:  SessionRow{LLMActivity: &protocol.LLMActivity{ObservedAtMS: 1}},
 			want: "-",
@@ -135,5 +143,88 @@ func TestLLMAPIActivityRowIsCarriedFromTheInventory(t *testing.T) {
 	}
 	if strings.Contains(rendered, "0/m") {
 		t.Fatalf("unmeasured row rendered as a zero rate: %s", rendered)
+	}
+}
+
+// TestLLMFailureSuffixColoring proves the complete suffix alone is red and plain output is identical.
+func TestLLMFailureSuffixColoring(t *testing.T) {
+	row := SessionRow{
+		EndpointID: "endpoint-1", EndpointLabel: "host-1", ProviderSessionID: "session-1",
+		State: "running", CollectionStatus: protocol.CollectionSucceeded,
+		LLMActivity: &protocol.LLMActivity{
+			RequestsPerMinute: intPtr(3), RequestP95MS: int64Ptr(18200),
+			RequestFailures5M: intPtr(2), ToolCallFailures5M: intPtr(3), ContentMistakes5M: intPtr(4),
+		},
+	}
+	var colored, plain, diagnostics strings.Builder
+	if err := RenderTable(&colored, &diagnostics, []SessionRow{row}, nil, TableOptions{Color: ColorPolicy{Enabled: true}, Full: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := RenderTable(&plain, &diagnostics, []SessionRow{row}, nil, TableOptions{Full: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(colored.String(), ansiGreen+"3/m 18.2s "+ansiReset+ansiRed+"ERR/5m:2,3,4"+ansiReset) {
+		t.Fatalf("failure suffix is not isolated in red: %q", colored.String())
+	}
+	if strings.Contains(colored.String(), ansiRed+"3/m") || strings.Contains(colored.String(), ansiRed+"18.2s") {
+		t.Fatalf("rate or p95 is red: %q", colored.String())
+	}
+	cell := tableCells(row, time.UTC)[columnLLM]
+	column := tableColumn{key: columnLLM, header: "LLM", cap: 54}
+	var coloredCell, plainCell strings.Builder
+	if err := writeTableCell(&coloredCell, cell, column, "running", ansiGreen, ColorPolicy{Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTableCell(&plainCell, cell, column, "running", ansiGreen, ColorPolicy{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := stripANSI(coloredCell.String()), plainCell.String(); got != want || want != "3/m 18.2s ERR/5m:2,3,4" {
+		t.Fatalf("colored and plain visible cells differ: colored=%q plain=%q", got, want)
+	}
+	if strings.Contains(plain.String(), "\x1b[") {
+		t.Fatalf("plain output contains ANSI: %q", plain.String())
+	}
+}
+
+// TestLLMFailureSuffixZeroAndPartialMeasurements pins omission and positional zero filling.
+func TestLLMFailureSuffixZeroAndPartialMeasurements(t *testing.T) {
+	zero := SessionRow{LLMActivity: &protocol.LLMActivity{
+		RequestsPerMinute: intPtr(3), RequestFailures5M: intPtr(0), ToolCallFailures5M: intPtr(0), ContentMistakes5M: intPtr(0),
+	}}
+	if got := llmActivityCell(zero); got != "3/m" {
+		t.Fatalf("all-zero cell=%q want=3/m", got)
+	}
+	partial := SessionRow{LLMActivity: &protocol.LLMActivity{ToolCallFailures5M: intPtr(3)}}
+	if got := llmActivityCell(partial); got != "ERR/5m:0,3,0" {
+		t.Fatalf("partial failure cell=%q want=ERR/5m:0,3,0", got)
+	}
+	var output, diagnostics strings.Builder
+	if err := RenderTable(&output, &diagnostics, []SessionRow{{
+		EndpointID: "e", State: "running", CollectionStatus: protocol.CollectionSucceeded, LLMActivity: zero.LLMActivity,
+	}}, nil, TableOptions{Color: ColorPolicy{Enabled: true}, Full: true}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(output.String(), "ERR/5m:") || strings.Contains(output.String(), ansiRed) {
+		t.Fatalf("all-zero failures emitted suffix or red: %q", output.String())
+	}
+}
+
+// TestNarrowLLMFailureSuffixUsesTheSameColorRule proves narrow output shares segmented styling.
+func TestNarrowLLMFailureSuffixUsesTheSameColorRule(t *testing.T) {
+	row := SessionRow{
+		EndpointID: "e", State: "running", CollectionStatus: protocol.CollectionSucceeded,
+		LLMActivity: &protocol.LLMActivity{
+			RequestsPerMinute: intPtr(3), RequestP95MS: int64Ptr(18200),
+			RequestFailures5M: intPtr(2), ToolCallFailures5M: intPtr(3), ContentMistakes5M: intPtr(4),
+		},
+	}
+	cell := llmActivityCell(row)
+	columns := []tableColumn{{key: columnLLM, header: "LLM", cap: 54}}
+	var output strings.Builder
+	if err := writeNarrowTable(&output, [][]string{{cell}}, [][]string{{"running"}}, []string{ansiGreen}, columns, 54, ColorPolicy{Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), ansiGreen+"3/m 18.2s "+ansiReset+ansiRed+"ERR/5m:2,3,4"+ansiReset) {
+		t.Fatalf("narrow suffix is not isolated in red: %q", output.String())
 	}
 }

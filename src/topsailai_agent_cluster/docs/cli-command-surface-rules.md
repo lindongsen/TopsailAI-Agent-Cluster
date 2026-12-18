@@ -817,10 +817,11 @@ every command full for a whole session.
 ## The `list --brief` flag and the `lb` shorthand
 
 `--brief` is the per-command request to print the narrow column set: `NO`,
-`SESSION_NAME`, `MESSAGES` and `ENDPOINT`. It exists so an operator can scan which
-session runs on which machine, and how much conversation it has carried, without the
-descriptive columns pushing the table past a narrow terminal. `lb` is its shorthand. It
-is a form of `list`, not a second command and not an alias entry.
+`SESSION_NAME`, `MESSAGES`, `LLM` and `ENDPOINT`. It exists so an operator can scan
+which session runs on which machine, how much conversation it has carried, and its
+current model activity and trailing-five-minute failures without the descriptive
+columns pushing the table past a narrow terminal. `lb` is its shorthand. It is a
+form of `list`, not a second command and not an alias entry.
 
 - Standalone: `agent-cluster-cli [options] [--endpoint <id>] list [--clean] [-a|--all] [--full] [--brief]`
   and `agent-cluster-cli [options] [--endpoint <id>] lb [--clean] [-a|--all] [--full]`.

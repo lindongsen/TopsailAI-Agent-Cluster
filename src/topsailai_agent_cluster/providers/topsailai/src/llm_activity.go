@@ -1,154 +1,111 @@
 package main
 
 import (
-	"context"
+	"encoding/json"
 	"math"
-	"time"
 )
 
-// llmStatsAction is the provider's read-only control action that reports the
-// active agent's LLM request statistics.
-//
-// It is a provider wire value, so it is named here once: the request builder and
-// the response decoder both refer to it, and a second literal would let the two
-// call the provider with a different action than they parse.
-const llmStatsAction = "get_llm_request_stats"
+// llmActivityFact is the Provider-neutral activity summary carried in session attributes.
+// Every pointer preserves the distinction between an unavailable measurement and measured zero.
+type llmActivityFact struct {
+	RequestsPerMinute  *int   `json:"requests_per_minute,omitempty"`
+	RequestP95MS       *int64 `json:"request_p95_ms,omitempty"`
+	RequestFailures5M  *int   `json:"request_failures_5m,omitempty"`
+	ToolCallFailures5M *int   `json:"tool_call_failures_5m,omitempty"`
+	ContentMistakes5M  *int   `json:"content_mistakes_5m,omitempty"`
+	ObservedAtMS       int64  `json:"observed_at_ms"`
+}
 
 const (
-	// llmStatsCallTimeout bounds one statistics control call.
-	//
-	// Discovery runs one call per live row inside the Endpoint's collection
-	// budget, so a stalled agent must not consume that budget for every row
-	// behind it. A statistics read is best-effort observation, never a blocking
-	// dependency of the inventory: an expired budget leaves the summary absent.
-	llmStatsCallTimeout = 2 * time.Second
-	// llmStatsMaxBytes bounds one statistics response document.
-	llmStatsMaxBytes = 64 << 10
-	// llmStatsMaxRequestsPerMinute bounds one accepted per-minute rate, so an
-	// absurd provider value is rejected rather than rendered as a real rate.
-	llmStatsMaxRequestsPerMinute = 10000000
-	// llmStatsMaxDurationMS bounds one accepted p95 duration (one hour), for the
-	// same reason.
+	llmStatsMaxCount      = 10000000
 	llmStatsMaxDurationMS = 3600000
+	statsStateAvailable   = "available"
 )
 
-// llmActivityFact is the Provider-neutral LLM activity summary one session
-// reports, carried inside the standard session attributes.
-//
-// Both measurements are optional on purpose. The provider recognizes three
-// distinct answers and they must not collapse into one number: a rate a real
-// tracker measured (including a measured zero), a duration a real sample window
-// produced, and an observation the provider could not make at all. A nil
-// component is "not measured"; no component is ever invented as zero.
-type llmActivityFact struct {
-	RequestsPerMinute *int   `json:"requests_per_minute,omitempty"`
-	RequestP95MS      *int64 `json:"request_p95_ms,omitempty"`
-	ObservedAtMS      int64  `json:"observed_at_ms"`
-}
-
-// llmStatsEnvelope is the provider's public control-call envelope.
-//
-// The shape is deliberately separate from instructionEnvelope: a control action's
-// `response.result` is a JSON object, while a registered instruction's result is a
-// JSON string. Decoding the object form into the string field would fail on every
-// successful call.
-type llmStatsEnvelope struct {
-	OK              bool              `json:"ok"`
-	ExitCode        int               `json:"exit_code"`
-	Action          string            `json:"action"`
-	DeliveryState   string            `json:"delivery_state"`
-	ErrorCode       string            `json:"error_code"`
-	DeliveryUnknown bool              `json:"delivery_unknown"`
-	Response        *llmStatsResponse `json:"response"`
-}
-
-type llmStatsResponse struct {
-	RequestID string          `json:"request_id"`
-	Status    string          `json:"status"`
-	Result    *llmStatsResult `json:"result"`
-}
-
-type llmStatsResult struct {
+type workspaceLLMRequestStat struct {
 	State                 string   `json:"state"`
 	RequestsPerMinute     *int     `json:"requests_per_minute"`
 	RequestDurationP95Sec *float64 `json:"request_duration_p95_sec"`
+	RequestFailures5M     *int     `json:"request_failures_5m"`
+	ContentMistakes5M     *int     `json:"content_mistakes_5m"`
 }
 
-// statusAvailable is the only state that carries a measurement.
-//
-// The unavailable states (`no_active_agent`, `no_request_stat_tracker`,
-// `invalid_stat_snapshot`) are normal answers, not failures: an agent without a
-// tracker has no statistics, which is reported by an absent summary rather than
-// by zeroes.
-const llmStatsStateAvailable = "available"
+type workspaceToolStat struct {
+	State              string `json:"state"`
+	ToolCallFailures5M *int   `json:"tool_call_failures_5m"`
+}
 
-// llmActivity reads one row's LLM request statistics through the control channel.
-//
-// A nil return means the observation was unavailable for any reason: no live
-// row, an unavailable state, a transport or decoding failure, or a value outside
-// the accepted bounds. Every one of those is an absence of evidence, so the report
-// carries no summary and the column renders a dash.
-//
-// The read is best-effort by construction: an unresponsive agent must not fail
-// the periodic inventory that carries every other row, and one row's failure must
-// not hide the rows behind it.
-func (p *provider) llmActivity(ctx context.Context, item workspaceItem) *llmActivityFact {
-	if item.PID <= 0 || ctx.Err() != nil {
+// llmActivity maps the statistic blocks already present in one workspace-list row.
+// A malformed or unavailable block is ignored independently, so one row cannot fail
+// discovery and one bad block cannot hide valid measurements from the other block.
+func (p *provider) llmActivity(item workspaceItem) *llmActivityFact {
+	fact := llmActivityFact{ObservedAtMS: p.now().UnixMilli()}
+	measured := false
+	if stat, ok := decodeLLMRequestStat(item.LLMRequestStat); ok {
+		if value, valid := boundedCount(stat.RequestsPerMinute); valid {
+			fact.RequestsPerMinute = value
+			measured = true
+		}
+		if value, valid := durationMilliseconds(stat.RequestDurationP95Sec); valid {
+			fact.RequestP95MS = value
+			measured = true
+		}
+		if value, valid := boundedCount(stat.RequestFailures5M); valid {
+			fact.RequestFailures5M = value
+			measured = true
+		}
+		if value, valid := boundedCount(stat.ContentMistakes5M); valid {
+			fact.ContentMistakes5M = value
+			measured = true
+		}
+	}
+	if stat, ok := decodeToolStat(item.ToolStat); ok {
+		if value, valid := boundedCount(stat.ToolCallFailures5M); valid {
+			fact.ToolCallFailures5M = value
+			measured = true
+		}
+	}
+	if !measured {
 		return nil
 	}
-	target := providerSessionTarget{SessionID: item.SessionID, ProviderRowKey: item.ProviderRowKey, PID: item.PID, IsTask: item.IsTask}
-	args, err := runtimeControlArgs(llmStatsAction, target, "{}")
-	if err != nil {
-		return nil
+	return &fact
+}
+
+// decodeLLMRequestStat accepts only a measured block and isolates malformed JSON to this row.
+func decodeLLMRequestStat(document json.RawMessage) (workspaceLLMRequestStat, bool) {
+	var stat workspaceLLMRequestStat
+	if len(document) == 0 || string(document) == "null" || json.Unmarshal(document, &stat) != nil {
+		return stat, false
 	}
-	// The call has its own budget, strictly inside the caller's: one stalled
-	// agent may cost this row and nothing else.
-	callCtx, cancel := context.WithTimeout(ctx, llmStatsCallTimeout)
-	defer cancel()
-	var envelope llmStatsEnvelope
-	if err := runJSON(callCtx, p.runner, args, llmStatsMaxBytes, &envelope); err != nil {
-		return nil
+	return stat, stat.State == statsStateAvailable
+}
+
+// decodeToolStat accepts only a measured block and isolates malformed JSON to this row.
+func decodeToolStat(document json.RawMessage) (workspaceToolStat, bool) {
+	var stat workspaceToolStat
+	if len(document) == 0 || string(document) == "null" || json.Unmarshal(document, &stat) != nil {
+		return stat, false
 	}
-	if !envelope.OK || envelope.ErrorCode != "" || envelope.DeliveryUnknown {
-		return nil
+	return stat, stat.State == statsStateAvailable
+}
+
+// boundedCount copies one valid optional count so the output never aliases input storage.
+func boundedCount(value *int) (*int, bool) {
+	if value == nil || *value < 0 || *value > llmStatsMaxCount {
+		return nil, false
 	}
-	if envelope.Response == nil || envelope.Response.Status != "ok" || envelope.Response.Result == nil {
-		return nil
+	copied := *value
+	return &copied, true
+}
+
+// durationMilliseconds converts one valid optional seconds measurement to milliseconds.
+func durationMilliseconds(value *float64) (*int64, bool) {
+	if value == nil || math.IsNaN(*value) || math.IsInf(*value, 0) || *value < 0 {
+		return nil, false
 	}
-	result := envelope.Response.Result
-	if result.State != llmStatsStateAvailable {
-		return nil
-	}
-	if result.RequestsPerMinute == nil {
-		return nil
-	}
-	rate := *result.RequestsPerMinute
-	if rate < 0 || rate > llmStatsMaxRequestsPerMinute {
-		return nil
-	}
-	fact := &llmActivityFact{RequestsPerMinute: &rate, ObservedAtMS: p.now().UnixMilli()}
-	if result.RequestDurationP95Sec == nil {
-		// A tracker with a rate but no completed samples has no p95 to report.
-		// The rate stays, because it was really measured.
-		return fact
-	}
-	p95 := *result.RequestDurationP95Sec
-	if math.IsNaN(p95) || math.IsInf(p95, 0) || p95 < 0 {
-		return fact
-	}
-	milliseconds := int64(math.Round(p95 * 1000))
+	milliseconds := int64(math.Round(*value * 1000))
 	if milliseconds > llmStatsMaxDurationMS {
-		return fact
+		return nil, false
 	}
-	fact.RequestP95MS = &milliseconds
-	return fact
-}
-
-// llmActivityArgs documents the exact provider argv one statistics read uses.
-//
-// It exists so a test can assert the selector without rebuilding it by hand: the
-// read addresses one exact process, so the session identifier, the PID and the
-// task flag are all part of the address.
-func llmActivityArgs(target providerSessionTarget) ([]string, error) {
-	return runtimeControlArgs(llmStatsAction, target, "{}")
+	return &milliseconds, true
 }

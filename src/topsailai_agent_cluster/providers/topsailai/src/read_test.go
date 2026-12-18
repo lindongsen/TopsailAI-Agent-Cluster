@@ -59,29 +59,9 @@ func fixedProvider(r commandRunner) *provider {
 }
 func answer(document string) []runnerAnswer { return []runnerAnswer{{stdout: document}} }
 
-// llmStatsKey is the argv key of the control-channel statistics read one live
-// workspace row produces during discovery.
-//
-// It is built here rather than typed into each fixture so a selector change
-// updates every fixture with the read, and a fixture that answers it can only
-// answer the exact address the production builder emits.
-func llmStatsKey(sessionID string, pid int, isTask bool) string {
-	args := []string{"runtime", "control", llmStatsAction, "-s", sessionID, "-p", strconv.Itoa(pid)}
-	if isTask {
-		args = append(args, "--is-task")
-	}
-	return strings.Join(append(args, "-a", "{}", "--json"), "\x00")
-}
-
-// llmStatsAvailableDocument is one provider answer reporting a measured rate and
-// a measured p95 duration for the addressed row.
-const llmStatsAvailableDocument = `{"ok":true,"exit_code":0,"action":"control","delivery_state":"control_acknowledged","response":{"request_id":"r","status":"ok","result":{"state":"available","requests_per_minute":3,"request_duration_p95_sec":18.2}}}`
-
-// withLLMStats registers the statistics answer for one live row, so a fixture
-// that exercises some other property does not fail on the extra read discovery
-// now makes for the row it seeded.
-func withLLMStats(answers map[string][]runnerAnswer, sessionID string, pid int, isTask bool) map[string][]runnerAnswer {
-	answers[llmStatsKey(sessionID, pid, isTask)] = answer(llmStatsAvailableDocument)
+// withLLMStats is retained by fixtures that predate workspace-list statistics.
+// Activity now comes from each fixture document, so no extra runner answer is needed.
+func withLLMStats(answers map[string][]runnerAnswer, _ string, _ int, _ bool) map[string][]runnerAnswer {
 	return answers
 }
 func queryRequest(name string, target *target, payload string) request {

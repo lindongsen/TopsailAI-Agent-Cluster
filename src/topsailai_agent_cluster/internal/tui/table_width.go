@@ -127,7 +127,7 @@ func writeNarrowTable(out io.Writer, rows, states [][]string, rowStyles []string
 				cell = clipCellLeft(value, remaining)
 			}
 			state := states[index][i]
-			if err := writeCellState(out, cell, columns[i].warn, state, rowStyle, policy); err != nil {
+			if err := writeTableCell(out, cell, columns[i], state, rowStyle, policy); err != nil {
 				return err
 			}
 			if _, err := io.WriteString(out, "\n"); err != nil {

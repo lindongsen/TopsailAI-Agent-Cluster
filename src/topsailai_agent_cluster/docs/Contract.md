@@ -154,29 +154,35 @@ consumer may read the first line alone.
 
 ### Exchanged semantics
 
-A Session resource may carry one optional LLM activity summary with two independent measured
-components — requests per minute and request p95 duration in milliseconds — and the observation
-time. The Provider fills it while it performs the periodic inventory collection; the Cluster
-forwards and validates it, and the operator list renders it.
+A Session resource may carry one optional LLM activity summary with five independent measured
+components: requests per minute, request p95 duration in milliseconds, and trailing-five-minute
+counts for request failures, tool-call failures, and content mistakes. It also carries the
+observation time. The Provider fills the summary from one periodic workspace-list result; the
+Cluster forwards and validates it, and operator list surfaces render it.
 
 ### Ownership
 
-The Provider owns the measurement, the Provider action it calls, and the unit conversion. The
-Cluster owns the normalized field names, the bounds and the presence rule. The summary never
-carries a Provider action name, Provider field name or raw Provider document.
+The Provider owns the measurement source, extraction from workspace-list statistics, and unit
+conversion. The Cluster owns the normalized field names, bounds, presence rule, fixed failure
+count order, and presentation contract. The summary never carries a Provider action name, raw
+Provider document, or Provider-specific envelope.
 
 ### Invariants
 
-- Absence and a measured zero are different facts. A missing, unavailable, timed-out or failed
-  measurement is an absent summary, never a zero.
-- A dormant or unverified session produces no measurement call.
+- Absence and a measured zero are different facts. A missing, unavailable, invalid, or failed
+  statistic is absent, never invented as zero.
+- Periodic discovery performs one workspace-list business command and never performs a
+  statistics control call for each row.
+- One row's missing or invalid statistic does not fail the inventory or remove another valid
+  component from that row.
 - The summary is an observation taken at collection time; a render never reads a live value.
+- A non-zero failure suffix always carries all three counts in request, tool, content order.
 
 ### Compatibility
 
-The summary is additive and optional inside the persisted inventory document, so an older
-Server or CLI that does not know the field renders the inventory unchanged and the field is
-simply unknown to it. There is no schema version bump and no migration.
+The three failure counters are additive optional fields inside the existing optional summary.
+Older Providers omit them, and older Servers or CLIs ignore them. There is no schema version
+bump or migration.
 
 ## Failure principles
 

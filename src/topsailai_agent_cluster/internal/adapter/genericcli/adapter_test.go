@@ -95,7 +95,7 @@ func TestAdapterMapsTheProviderLLMActivitySummaryIntoTheSession(t *testing.T) {
 		if request.Function == providercli.FunctionDescribe {
 			return describeResponse(request), nil
 		}
-		return response(request, &providercli.DiscoveryResult{Complete: true, Observations: []providercli.ProviderObservation{{ProviderResourceKey: "native", ResourceKind: protocol.ResourceSession, State: "running", ObservedAtMS: 10, Attributes: json.RawMessage(`{"provider_session_id":"s1","llm_activity":{"requests_per_minute":3,"request_p95_ms":18200,"observed_at_ms":10}}`)}}}), nil
+		return response(request, &providercli.DiscoveryResult{Complete: true, Observations: []providercli.ProviderObservation{{ProviderResourceKey: "native", ResourceKind: protocol.ResourceSession, State: "running", ObservedAtMS: 10, Attributes: json.RawMessage(`{"provider_session_id":"s1","llm_activity":{"requests_per_minute":3,"request_p95_ms":18200,"request_failures_5m":2,"tool_call_failures_5m":3,"content_mistakes_5m":4,"observed_at_ms":10}}`)}}}), nil
 	}
 	binding := mustAdapter(t, provider)
 	result, err := binding.Discover(context.Background(), adapter.DiscoverRequest{TimeoutMS: 1000})
@@ -103,7 +103,10 @@ func TestAdapterMapsTheProviderLLMActivitySummaryIntoTheSession(t *testing.T) {
 		t.Fatalf("discover = %+v, %v", result, err)
 	}
 	activity := result.Sessions[0].LLMActivity
-	if activity == nil || activity.RequestsPerMinute == nil || *activity.RequestsPerMinute != 3 || activity.RequestP95MS == nil || *activity.RequestP95MS != 18200 || activity.ObservedAtMS != 10 {
+	if activity == nil || activity.RequestsPerMinute == nil || *activity.RequestsPerMinute != 3 || activity.RequestP95MS == nil || *activity.RequestP95MS != 18200 ||
+		activity.RequestFailures5M == nil || *activity.RequestFailures5M != 2 ||
+		activity.ToolCallFailures5M == nil || *activity.ToolCallFailures5M != 3 ||
+		activity.ContentMistakes5M == nil || *activity.ContentMistakes5M != 4 || activity.ObservedAtMS != 10 {
 		t.Fatalf("llm activity = %+v", activity)
 	}
 	provider.invoke = func(request providercli.Request) (providercli.Response, error) {

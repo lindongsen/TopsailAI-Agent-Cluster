@@ -3,27 +3,17 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"strings"
 	"testing"
 )
 
-// llmActivityDocument wraps one statistics control answer in the provider's
-// public control envelope, so a test states the measurement and nothing else.
-func llmActivityDocument(result string) string {
-	return `{"ok":true,"exit_code":0,"action":"control","delivery_state":"control_acknowledged","response":{"request_id":"r","status":"ok","result":` + result + `}}`
-}
+const workspaceListCall = "workspace\x00list\x00--json\x00--local\x00--include-runtime"
 
-// discoveryWithStats runs discovery over one live row whose statistics answer is
-// the supplied document, and returns the row's decoded session attributes.
-func discoveryWithStats(t *testing.T, stats string) (*sessionAttributes, *scriptedRunner) {
+// discoverActivity runs one discovery response and returns its mapped attributes and calls.
+func discoverActivity(t *testing.T, item string) (*sessionAttributes, *scriptedRunner) {
 	t.Helper()
-	doc := `{"items":[{"session_id":"s-1","filename":"row","pid":42,"process_generation":7,"state":"input"}],"total":1}`
-	r := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
-		"workspace\x00list\x00--json\x00--local\x00--include-runtime": answer(doc),
-		llmStatsKey("s-1", 42, false):                                 answer(stats),
-	}}
-	response := fixedProvider(r).dispatch(context.Background(), validRequest(functionDiscover))
+	document := `{"items":[` + item + `],"total":1}`
+	runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{workspaceListCall: answer(document)}}
+	response := fixedProvider(runner).dispatch(context.Background(), validRequest(functionDiscover))
 	if !response.OK || response.Discovery == nil || len(response.Discovery.Observations) != 1 {
 		t.Fatalf("response=%+v", response)
 	}
@@ -31,220 +21,107 @@ func discoveryWithStats(t *testing.T, stats string) (*sessionAttributes, *script
 	if err := json.Unmarshal(response.Discovery.Observations[0].Attributes, &attributes); err != nil {
 		t.Fatalf("decode attributes: %v", err)
 	}
-	return &attributes, r
+	return &attributes, runner
 }
 
-// TestDiscoverMapsTheMeasuredLLMActivity proves the two contract fields reach the
-// report with one consistent unit: the provider's seconds become milliseconds on
-// the way in, so no consumer has to guess a unit.
-func TestDiscoverMapsTheMeasuredLLMActivity(t *testing.T) {
-	attributes, _ := discoveryWithStats(t, llmActivityDocument(`{"state":"available","requests_per_minute":3,"request_duration_p95_sec":18.2}`))
-	if attributes.LLMActivity == nil {
+// TestDiscoverMapsWorkspaceListActivity proves all normalized fields come from one row.
+func TestDiscoverMapsWorkspaceListActivity(t *testing.T) {
+	item := `{"session_id":"s-1","filename":"row","pid":42,"process_generation":7,"state":"input",` +
+		`"llm_request_stat":{"state":"available","requests_per_minute":3,"request_duration_p95_sec":18.2,"request_failures_5m":2,"content_mistakes":12,"content_mistakes_5m":4},` +
+		`"tool_stat":{"state":"available","tool_call_failures_5m":3}}`
+	attributes, runner := discoverActivity(t, item)
+	activity := attributes.LLMActivity
+	if activity == nil {
 		t.Fatal("measured row reported no LLM activity")
 	}
-	if attributes.LLMActivity.RequestsPerMinute == nil || *attributes.LLMActivity.RequestsPerMinute != 3 {
-		t.Fatalf("requests_per_minute=%v want 3", attributes.LLMActivity.RequestsPerMinute)
+	assertIntPointer(t, "requests_per_minute", activity.RequestsPerMinute, 3)
+	if activity.RequestP95MS == nil || *activity.RequestP95MS != 18200 {
+		t.Fatalf("request_p95_ms=%v want 18200", activity.RequestP95MS)
 	}
-	if attributes.LLMActivity.RequestP95MS == nil || *attributes.LLMActivity.RequestP95MS != 18200 {
-		t.Fatalf("request_p95_ms=%v want 18200", attributes.LLMActivity.RequestP95MS)
+	assertIntPointer(t, "request_failures_5m", activity.RequestFailures5M, 2)
+	assertIntPointer(t, "tool_call_failures_5m", activity.ToolCallFailures5M, 3)
+	assertIntPointer(t, "content_mistakes_5m", activity.ContentMistakes5M, 4)
+	if activity.ObservedAtMS != 1700000000123 {
+		t.Fatalf("observed_at_ms=%d", activity.ObservedAtMS)
 	}
-	if attributes.LLMActivity.ObservedAtMS <= 0 {
-		t.Fatalf("observed_at_ms=%d", attributes.LLMActivity.ObservedAtMS)
-	}
-}
-
-// TestDiscoverKeepsAMeasuredZeroRateAndAbsentP95 proves the two components are
-// independent measurements. A tracker with a real rate of zero and no completed
-// sample reports zero requests per minute and no p95 at all; collapsing either
-// into the other would state a duration nobody measured or hide a rate that was.
-func TestDiscoverKeepsAMeasuredZeroRateAndAbsentP95(t *testing.T) {
-	for _, testCase := range []struct {
-		name   string
-		stats  string
-		rate   int
-		p95Set bool
-		p95    int64
-	}{
-		{name: "zero rate and null p95", stats: llmActivityDocument(`{"state":"available","requests_per_minute":0,"request_duration_p95_sec":null}`), rate: 0},
-		{name: "zero rate and measured p95", stats: llmActivityDocument(`{"state":"available","requests_per_minute":0,"request_duration_p95_sec":0.5}`), rate: 0, p95Set: true, p95: 500},
-		{name: "rate with a zero p95", stats: llmActivityDocument(`{"state":"available","requests_per_minute":4,"request_duration_p95_sec":0}`), rate: 4, p95Set: true, p95: 0},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			attributes, _ := discoveryWithStats(t, testCase.stats)
-			if attributes.LLMActivity == nil || attributes.LLMActivity.RequestsPerMinute == nil {
-				t.Fatalf("rate missing: %+v", attributes.LLMActivity)
-			}
-			if *attributes.LLMActivity.RequestsPerMinute != testCase.rate {
-				t.Fatalf("rate=%d want %d", *attributes.LLMActivity.RequestsPerMinute, testCase.rate)
-			}
-			if !testCase.p95Set {
-				if attributes.LLMActivity.RequestP95MS != nil {
-					t.Fatalf("p95=%d present, want absent", *attributes.LLMActivity.RequestP95MS)
-				}
-				return
-			}
-			if attributes.LLMActivity.RequestP95MS == nil || *attributes.LLMActivity.RequestP95MS != testCase.p95 {
-				t.Fatalf("p95=%v want %d", attributes.LLMActivity.RequestP95MS, testCase.p95)
-			}
-		})
+	if len(runner.calls) != 1 || runner.calls[0].args[0] != "workspace" {
+		t.Fatalf("discovery calls=%v want one workspace list call", runner.calls)
 	}
 }
 
-// TestDiscoverOmitsUnavailableOrUnmeasuredLLMActivity proves absence is reported
-// as absence. An unavailable state, a refused call, an uncertain delivery and a
-// value outside the accepted bounds are all "not measured", never a rate of zero.
-func TestDiscoverOmitsUnavailableOrUnmeasuredLLMActivity(t *testing.T) {
-	for _, testCase := range []struct {
-		name  string
-		stats string
-		err   error
-	}{
-		{name: "no active agent", stats: llmActivityDocument(`{"state":"unavailable","reason":"no_active_agent"}`)},
-		{name: "no request stat tracker", stats: llmActivityDocument(`{"state":"unavailable","reason":"no_request_stat_tracker"}`)},
-		{name: "invalid stat snapshot", stats: llmActivityDocument(`{"state":"unavailable","reason":"invalid_stat_snapshot"}`)},
-		{name: "provider call failed", stats: "", err: errors.New("exit 1")},
-		{name: "delivery uncertain", stats: `{"ok":true,"delivery_state":"control_acknowledged","delivery_unknown":true,"response":{"status":"ok","result":{"state":"available","requests_per_minute":3,"request_duration_p95_sec":18.2}}}`},
-		{name: "refused control call", stats: `{"ok":false,"error_code":"control_channel_closed"}`},
-		{name: "rate above the accepted bound", stats: llmActivityDocument(`{"state":"available","requests_per_minute":10000001,"request_duration_p95_sec":1}`)},
-		{name: "negative rate", stats: llmActivityDocument(`{"state":"available","requests_per_minute":-1,"request_duration_p95_sec":1}`)},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			doc := `{"items":[{"session_id":"s-1","filename":"row","pid":42,"process_generation":7,"state":"input"}],"total":1}`
-			r := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
-				"workspace\x00list\x00--json\x00--local\x00--include-runtime": answer(doc),
-				llmStatsKey("s-1", 42, false):                                 {{stdout: testCase.stats, err: testCase.err}},
-			}}
-			response := fixedProvider(r).dispatch(context.Background(), validRequest(functionDiscover))
-			if !response.OK || response.Discovery == nil || len(response.Discovery.Observations) != 1 {
-				t.Fatalf("response=%+v", response)
-			}
-			var attributes sessionAttributes
-			if err := json.Unmarshal(response.Discovery.Observations[0].Attributes, &attributes); err != nil {
-				t.Fatalf("decode attributes: %v", err)
-			}
-			if attributes.LLMActivity != nil {
-				t.Fatalf("unmeasured row gained activity: %+v", *attributes.LLMActivity)
-			}
-			if response.Discovery.Observations[0].ProviderResourceKey == "" {
-				t.Fatal("unmeasured row lost its observation")
-			}
-		})
+// TestDiscoverPreservesMeasuredZeroAndAbsentFields proves old Providers do not gain zeroes.
+func TestDiscoverPreservesMeasuredZeroAndAbsentFields(t *testing.T) {
+	item := `{"session_id":"s-1","filename":"row","pid":42,"process_generation":7,` +
+		`"llm_request_stat":{"state":"available","requests_per_minute":0,"request_duration_p95_sec":null}}`
+	attributes, _ := discoverActivity(t, item)
+	activity := attributes.LLMActivity
+	if activity == nil {
+		t.Fatal("measured zero rate was dropped")
+	}
+	assertIntPointer(t, "requests_per_minute", activity.RequestsPerMinute, 0)
+	if activity.RequestP95MS != nil || activity.RequestFailures5M != nil ||
+		activity.ToolCallFailures5M != nil || activity.ContentMistakes5M != nil {
+		t.Fatalf("missing fields gained measurements: %+v", activity)
 	}
 }
 
-// TestDiscoverDropsAnOutOfRangeP95KeepsTheRate proves one bad component does not
-// discard the other: a p95 outside the accepted bound is dropped while the rate,
-// which was measured, is kept.
-func TestDiscoverDropsAnOutOfRangeP95KeepsTheRate(t *testing.T) {
-	for _, stats := range []string{
-		llmActivityDocument(`{"state":"available","requests_per_minute":3,"request_duration_p95_sec":3600.001}`),
-		llmActivityDocument(`{"state":"available","requests_per_minute":3,"request_duration_p95_sec":-1}`),
-	} {
-		attributes, _ := discoveryWithStats(t, stats)
-		if attributes.LLMActivity == nil || attributes.LLMActivity.RequestsPerMinute == nil || *attributes.LLMActivity.RequestsPerMinute != 3 {
-			t.Fatalf("rate lost: %+v", attributes.LLMActivity)
-		}
-		if attributes.LLMActivity.RequestP95MS != nil {
-			t.Fatalf("out-of-range p95 kept: %d", *attributes.LLMActivity.RequestP95MS)
-		}
-	}
-}
-
-// TestDiscoveryAddressesTheStatsReadByTheExactRow proves the read carries the full
-// row selector: a session-only or PID-less argv would address a different agent
-// and the statistics would describe that agent instead of the one reported.
-func TestDiscoveryAddressesTheStatsReadByTheExactRow(t *testing.T) {
-	t.Run("manager row", func(t *testing.T) {
-		_, r := discoveryWithStats(t, llmActivityDocument(`{"state":"available","requests_per_minute":3,"request_duration_p95_sec":18.2}`))
-		want := []string{"runtime", "control", llmStatsAction, "-s", "s-1", "-p", "42", "-a", "{}", "--json"}
-		if len(r.calls) != 2 {
-			t.Fatalf("calls=%v", r.calls)
-		}
-		assertArgs(t, r.calls[1].args, want)
-	})
-	t.Run("task row", func(t *testing.T) {
-		doc := `{"items":[{"session_id":"s-1","filename":"row","pid":77,"is_task":true,"process_generation":9,"state":"input"}],"total":1}`
-		r := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
-			"workspace\x00list\x00--json\x00--local\x00--include-runtime": answer(doc),
-			llmStatsKey("s-1", 77, true):                                  answer(llmStatsAvailableDocument),
-		}}
-		if response := fixedProvider(r).dispatch(context.Background(), validRequest(functionDiscover)); !response.OK {
-			t.Fatalf("response=%+v", response)
-		}
-		want := []string{"runtime", "control", llmStatsAction, "-s", "s-1", "-p", "77", "--is-task", "-a", "{}", "--json"}
-		if len(r.calls) != 2 {
-			t.Fatalf("calls=%v", r.calls)
-		}
-		assertArgs(t, r.calls[1].args, want)
-	})
-}
-
-// TestDiscoverySkipsTheStatsReadWhenNoLiveProcessIsProven proves the read is
-// addressed to a live process only. A row with no PID or an empty generation is
-// an unverified record, so a probe would spend this row's budget on an agent that
-// is not known to exist; it keeps an absent summary and makes no call.
-func TestDiscoverySkipsTheStatsReadWhenNoLiveProcessIsProven(t *testing.T) {
-	for _, testCase := range []struct {
-		name string
-		row  string
-	}{
-		{name: "no pid", row: `{"session_id":"s-1","filename":"row","process_generation":7}`},
-		{name: "empty generation", row: `{"session_id":"s-1","filename":"row","pid":42}`},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			doc := `{"items":[` + testCase.row + `]}`
-			r := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
-				"workspace\x00list\x00--json\x00--local\x00--include-runtime": answer(doc),
-			}}
-			response := fixedProvider(r).dispatch(context.Background(), validRequest(functionDiscover))
-			if !response.OK {
-				t.Fatalf("response=%+v", response)
-			}
-			if len(r.calls) != 1 {
-				t.Fatalf("calls=%v, want only the discovery read", r.calls)
-			}
-			var attributes sessionAttributes
-			if err := json.Unmarshal(response.Discovery.Observations[0].Attributes, &attributes); err != nil {
-				t.Fatalf("decode attributes: %v", err)
-			}
-			if attributes.LLMActivity != nil {
-				t.Fatalf("unverified row gained activity: %+v", *attributes.LLMActivity)
-			}
-		})
-	}
-}
-
-// TestInspectDoesNotReadLLMActivity proves inspect, which is a preflight for one
-// mutation, does not pay for a statistics read: a validation that spawns an
-// unnecessary provider call would double the cost of every command and could
-// consume the command's deadline.
-func TestInspectDoesNotReadLLMActivity(t *testing.T) {
-	document := `{"items":[{"session_id":"s-1","filename":"row","pid":42,"process_generation":7}]}`
-	runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{inspectCall: answer(document)}}
-	value := validRequest(functionInspect)
-	value.Target = sessionScopedTarget(t, "s-1")
-	response := fixedProvider(runner).dispatch(context.Background(), value)
-	if !response.OK || response.Inspection == nil || !response.Inspection.Live {
-		t.Fatalf("response=%+v", response)
+// TestDiscoverOmitsActivityWhenOldProviderHasNoStatisticBlocks proves compatibility.
+func TestDiscoverOmitsActivityWhenOldProviderHasNoStatisticBlocks(t *testing.T) {
+	attributes, runner := discoverActivity(t, `{"session_id":"s-1","filename":"row","pid":42,"process_generation":7}`)
+	if attributes.LLMActivity != nil {
+		t.Fatalf("old Provider row gained activity: %+v", attributes.LLMActivity)
 	}
 	if len(runner.calls) != 1 {
-		t.Fatalf("calls=%v, want only the inspect read", runner.calls)
-	}
-	if strings.Contains(string(response.Inspection.Observation.Attributes), "llm_activity") {
-		t.Fatalf("inspect reported an activity it never measured: %s", response.Inspection.Observation.Attributes)
+		t.Fatalf("calls=%v want one workspace list call", runner.calls)
 	}
 }
 
-// assertArgs compares one provider argv exactly, because an extra or missing
-// token is what changes which row the provider addresses.
-func assertArgs(t *testing.T, got, want []string) {
-	t.Helper()
-	if len(got) != len(want) {
-		t.Fatalf("argv=%v want=%v", got, want)
+// TestDiscoverKeepsValidBlocksWhenAnotherStatisticBlockFails proves row isolation.
+func TestDiscoverKeepsValidBlocksWhenAnotherStatisticBlockFails(t *testing.T) {
+	for _, testCase := range []struct {
+		name  string
+		item  string
+		check func(*testing.T, *llmActivityFact)
+	}{
+		{
+			name: "unavailable request block keeps tool failures",
+			item: `{"session_id":"s-1","filename":"row","pid":42,"process_generation":7,` +
+				`"llm_request_stat":{"state":"unavailable","reason":"snapshot_failed"},` +
+				`"tool_stat":{"state":"available","tool_call_failures_5m":3}}`,
+			check: func(t *testing.T, activity *llmActivityFact) {
+				assertIntPointer(t, "tool_call_failures_5m", activity.ToolCallFailures5M, 3)
+			},
+		},
+		{
+			name: "invalid tool count keeps request fields",
+			item: `{"session_id":"s-1","filename":"row","pid":42,"process_generation":7,` +
+				`"llm_request_stat":{"state":"available","requests_per_minute":3,"request_failures_5m":2},` +
+				`"tool_stat":{"state":"available","tool_call_failures_5m":-1}}`,
+			check: func(t *testing.T, activity *llmActivityFact) {
+				assertIntPointer(t, "request_failures_5m", activity.RequestFailures5M, 2)
+				if activity.ToolCallFailures5M != nil {
+					t.Fatalf("invalid tool count was retained: %+v", activity)
+				}
+			},
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			attributes, runner := discoverActivity(t, testCase.item)
+			if attributes.LLMActivity == nil {
+				t.Fatal("valid statistic block was discarded")
+			}
+			testCase.check(t, attributes.LLMActivity)
+			if len(runner.calls) != 1 {
+				t.Fatalf("calls=%v want one workspace list call", runner.calls)
+			}
+		})
 	}
-	for index := range want {
-		if got[index] != want[index] {
-			t.Fatalf("argv=%v want=%v", got, want)
-		}
+}
+
+// assertIntPointer compares one optional measured count.
+func assertIntPointer(t *testing.T, name string, got *int, want int) {
+	t.Helper()
+	if got == nil || *got != want {
+		t.Fatalf("%s=%v want %d", name, got, want)
 	}
 }

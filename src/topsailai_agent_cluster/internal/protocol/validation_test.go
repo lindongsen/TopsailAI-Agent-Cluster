@@ -21,6 +21,7 @@ func TestLLMActivityAcceptsMeasuredComponentsAndRejectsAnEmptyOne(t *testing.T) 
 		{RequestsPerMinute: rate(3), RequestP95MS: p95(18200), ObservedAtMS: 1},
 		{RequestP95MS: p95(0), ObservedAtMS: 1},
 		{RequestsPerMinute: rate(MaxRequestsPerMinute), RequestP95MS: p95(MaxRequestP95MS), ObservedAtMS: 1},
+		{RequestFailures5M: rate(0), ToolCallFailures5M: rate(3), ContentMistakes5M: rate(MaxLLMFailureCount), ObservedAtMS: 1},
 	}
 	for _, activity := range valid {
 		if !activity.Valid() {
@@ -34,6 +35,9 @@ func TestLLMActivityAcceptsMeasuredComponentsAndRejectsAnEmptyOne(t *testing.T) 
 		{RequestsPerMinute: rate(MaxRequestsPerMinute + 1), ObservedAtMS: 1},
 		{RequestP95MS: p95(-1), ObservedAtMS: 1},
 		{RequestP95MS: p95(MaxRequestP95MS + 1), ObservedAtMS: 1},
+		{RequestFailures5M: rate(-1), ObservedAtMS: 1},
+		{ToolCallFailures5M: rate(MaxLLMFailureCount + 1), ObservedAtMS: 1},
+		{ContentMistakes5M: rate(-1), ObservedAtMS: 1},
 	}
 	for _, activity := range invalid {
 		if activity.Valid() {

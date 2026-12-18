@@ -47,7 +47,7 @@ type TableOptions struct {
 	// row, so it is still accepted as a command target, but it is not printed.
 	HideSessionID bool
 	// Brief renders the narrow column set: the fields that identify a row (NO,
-	// SESSION_NAME and ENDPOINT) plus MESSAGES. It is a column-set choice,
+	// SESSION_NAME and ENDPOINT) plus MESSAGES and LLM. It is a column-set choice,
 	// independent of Full, which is a truncation choice, so "brief and
 	// untruncated" is a coherent request.
 	Brief bool
@@ -107,7 +107,7 @@ var allColumns = []tableColumn{
 	{key: columnID, header: "SESSION_ID", cap: 36},
 	{key: columnDrive, header: "DRIVER", cap: 10},
 	{key: columnMessages, header: "MESSAGES", cap: 13},
-	{key: columnLLM, header: "LLM", cap: 14},
+	{key: columnLLM, header: "LLM", cap: 54},
 	{key: columnWorkspace, header: "PROJECT_WORKSPACE", cap: workspaceColumnCap, grow: true, leftClip: true},
 	{key: columnEndpoint, header: "ENDPOINT", cap: 20},
 	{key: columnDataStatus, header: "DATA_STATUS", cap: 35, warn: true},
@@ -132,13 +132,13 @@ func columnsFor(policy ColorPolicy) []tableColumn {
 }
 
 // briefColumnKeys is the column set a brief layout prints: the fields that
-// identify a row plus MESSAGES. It is a set rather than a list of removals, so a
+// identify a row plus MESSAGES and LLM. It is a set rather than a list of removals, so a
 // column added later is absent from a brief table by default instead of silently
 // widening it.
 //
-// MESSAGES is included because it is the one runtime fact an operator scans while
-// choosing a session, and it is carried by the persisted inventory, so printing it
-// costs no provider read. The columns that stay out are the ones that either
+// MESSAGES and LLM are included because they are runtime facts an operator scans
+// while choosing a session, and both are carried by persisted inventory, so printing
+// them costs no provider read. The columns that stay out are the ones that either
 // duplicate the row colour (SESSION_STATUS), widen the table with an opaque value
 // (SESSION_ID), or describe the row rather than identify it (DRIVER,
 // PROJECT_WORKSPACE, DATA_STATUS).
@@ -146,6 +146,7 @@ var briefColumnKeys = map[string]bool{
 	columnNo:       true,
 	columnName:     true,
 	columnMessages: true,
+	columnLLM:      true,
 	columnEndpoint: true,
 }
 
@@ -392,7 +393,7 @@ func writeFramedTable(out io.Writer, headers []string, cells, states [][]string,
 			if len(rowStates) > i {
 				state = rowStates[i]
 			}
-			if err := writeCellState(out, cell, columns[i].warn, state, rowStyle, policy); err != nil {
+			if err := writeTableCell(out, cell, columns[i], state, rowStyle, policy); err != nil {
 				return err
 			}
 		}
@@ -771,30 +772,33 @@ func messagesCell(row SessionRow) string {
 	return strconv.Itoa(row.Messages.Inbound) + "/" + strconv.Itoa(row.Messages.Outbound)
 }
 
-// llmActivityCell renders one session's LLM request activity compactly: the
-// per-minute request rate, then the p95 request duration in seconds.
-//
-// The two measurements are printed separately because either one can be absent on
-// its own: a tracker can have issued requests but completed no samples yet, so the
-// rate is real while the p95 has no value. Each present component is printed, and
-// the absent one is omitted rather than replaced by a zero, because zero is a
-// measurement nobody made. A summary with nothing measured renders as "-".
-//
-// The units are the cluster's own choice of presentation, never the provider's:
-// the contract carries milliseconds so a consumer never has to guess a unit, and
-// the cell prints seconds because that is what an operator reading a latency
-// thinks in. A millisecond value is printed to one decimal place, which keeps a
-// sub-second latency visible without widening the column.
+// llmActivityCell renders measured rate and latency first, then the fixed-order
+// five-minute failure tuple when any of its measured values is non-zero. Missing
+// failure values occupy their position as zero once the tuple is visible; when all
+// measured values are zero, the tuple is omitted. This function returns plain text
+// so measurement, clipping and non-terminal output never process ANSI bytes.
 func llmActivityCell(row SessionRow) string {
 	if row.LLMActivity == nil {
 		return "-"
 	}
-	parts := make([]string, 0, 2)
-	if row.LLMActivity.RequestsPerMinute != nil {
-		parts = append(parts, strconv.Itoa(*row.LLMActivity.RequestsPerMinute)+"/m")
+	activity := row.LLMActivity
+	parts := make([]string, 0, 3)
+	if activity.RequestsPerMinute != nil {
+		parts = append(parts, strconv.Itoa(*activity.RequestsPerMinute)+"/m")
 	}
-	if row.LLMActivity.RequestP95MS != nil {
-		parts = append(parts, formatP95Seconds(*row.LLMActivity.RequestP95MS))
+	if activity.RequestP95MS != nil {
+		parts = append(parts, formatP95Seconds(*activity.RequestP95MS))
+	}
+	failures := [3]int{}
+	measuredFailures := false
+	for index, value := range []*int{activity.RequestFailures5M, activity.ToolCallFailures5M, activity.ContentMistakes5M} {
+		if value != nil {
+			failures[index] = *value
+			measuredFailures = measuredFailures || *value != 0
+		}
+	}
+	if measuredFailures {
+		parts = append(parts, fmt.Sprintf("ERR/5m:%d,%d,%d", failures[0], failures[1], failures[2]))
 	}
 	if len(parts) == 0 {
 		return "-"
@@ -853,6 +857,45 @@ const stateModelCurrent = "model_current"
 // The model-current marker reuses that mechanism for the same reason: the current
 // profile is a separate fact from the row's availability, so colouring the whole
 // row for it would make the AVAILABLE cell contradict its own row.
+// writeTableCell applies column-specific styling only after the plain cell has
+// been clipped and padded. The complete LLM failure suffix is red; its prefix and
+// padding retain the row style, so separators also resume the row colour.
+func writeTableCell(w io.Writer, cell string, column tableColumn, state, rowStyle string, policy ColorPolicy) error {
+	if column.key != columnLLM || !policy.Enabled {
+		return writeCellState(w, cell, column.warn, state, rowStyle, policy)
+	}
+	marker := strings.LastIndex(cell, "ERR/5m:")
+	if marker < 0 || !validLLMFailureSuffix(strings.TrimSpace(cell[marker:])) {
+		return writeCellState(w, cell, column.warn, state, rowStyle, policy)
+	}
+	end := len(strings.TrimRight(cell, " "))
+	if err := writeStyled(w, rowStyle, cell[:marker], policy); err != nil {
+		return err
+	}
+	if err := writeStyled(w, ansiRed, cell[marker:end], policy); err != nil {
+		return err
+	}
+	return writeStyled(w, rowStyle, cell[end:], policy)
+}
+
+// validLLMFailureSuffix recognizes only the complete generated tuple, so a clipped
+// suffix containing an ellipsis is never partially coloured as if it were complete.
+func validLLMFailureSuffix(value string) bool {
+	if !strings.HasPrefix(value, "ERR/5m:") {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(value, "ERR/5m:"), ",")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, part := range parts {
+		if _, err := strconv.Atoi(part); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func writeCellState(w io.Writer, cell string, warn bool, state, rowStyle string, policy ColorPolicy) error {
 	if !policy.Enabled {
 		_, err := io.WriteString(w, cell)

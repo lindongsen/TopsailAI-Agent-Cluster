@@ -88,30 +88,35 @@ Acceptance criteria:
 ## PRD-M03 Session LLM activity in the operator list
 
 An operator looking at the session table wants to see whether an agent is busy with model
-requests right now and how slow those requests are. The session list therefore carries one
-optional LLM activity summary per session, collected by the Provider during the periodic
-inventory collection from the Provider's own read-only control action, and rendered as one
+requests right now, how slow those requests are, and whether requests, tools, or response
+content failed in the trailing five minutes. The session list therefore carries one optional
+LLM activity summary per session, collected by the Provider during periodic inventory from
+the statistics already present in the Provider's workspace-list result, and rendered as one
 compact column.
 
-The summary has two measured components: requests per minute and the p95 request duration in
-milliseconds. They are independent: a session may have a measured rate with no duration samples,
-and each component is absent on its own. The summary also carries the observation time.
+The summary has five independent measured components: requests per minute, p95 request
+duration in milliseconds, and the trailing-five-minute request-failure, tool-call-failure,
+and content-mistake counts. Each component is absent on its own when it was not measured. The
+summary also carries the observation time.
 
 Acceptance criteria:
 
-- A session whose Provider reported measurements shows both components in the list, for example
-  `3/m 18.2s`.
-- A session with no measurement, an unavailable Provider answer, a timeout, or a failed read
-  shows `-` in the column, never `0/m 0s`. An unavailable answer and a measured zero are
-  different facts.
-- The list renders only the Server's persisted inventory; the column never triggers a per-render
-  or per-process Provider read.
-- Only a live session (a verified execution generation) is asked for its statistics; a dormant
-  or unverified session produces no Provider call.
-- The Provider-neutral protocol carries only the normalized summary; provider field names,
-  seconds-to-milliseconds conversion and action names stay inside the Provider project.
-- The column is not part of the brief column set, because the brief set is a fixed operator
-  contract.
+- A session whose Provider reported rate and duration shows both components in their existing
+  order, for example `3/m 18.2s`.
+- If any trailing-five-minute count is non-zero, the LLM cell appends all three positions in
+  request-failure, tool-call-failure, content-mistake order, for example
+  `3/m 18.2s ERR/5m:2,3,4`. If all three measured counts are zero, the suffix is omitted.
+- On color-capable output, the complete `ERR/5m:2,3,4` suffix is red while rate and duration
+  keep the row color. Color-disabled, non-terminal, and redirected output contains the same
+  visible text without ANSI sequences.
+- A session with no measurement, an unavailable Provider answer, or a failed row-statistics
+  read shows `-` in the column, never invented zeroes. An unavailable answer and a measured
+  zero are different facts, and one failed row does not fail the inventory.
+- The list renders only the Server's persisted inventory; discovery obtains activity from the
+  same workspace-list result and performs no per-row statistics control call.
+- The Provider-neutral protocol carries only normalized field names and bounds; provider field
+  locations and seconds-to-milliseconds conversion stay inside the Provider project.
+- The LLM column is part of the brief column set used by `list --brief` and `lb`.
 
 ## PRD-M04 Standalone generation resolution
 
