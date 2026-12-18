@@ -60,7 +60,7 @@ CLI's `-` sentinel in the text slot and pass the payload as `stdin_text`:
 
 ```python
 execute_ac_command(
-    ["btw", "ac.topsail", "res_abc123", "-", "768098538", "--yes"],
+    ["btw", "ac.topsail", "res_abc123", "-", "--yes"],
     stdin_text="line one\nline two with a \" quote and a | pipe\n",
 )
 ```
@@ -98,16 +98,16 @@ layer over the same behaviour, never the place where behaviour is first defined.
 | `logs` | `logs <endpoint> <session> [-n N] [--follow]` | Show bounded output, or stream it |
 | `events` | `events <endpoint> <session> [--max-events N] [--event-types L] [--exclude-event-types L] [--all] [--follow]` | Stream provider events |
 | `status` | `status <command-id>` | Show the durable result of a command |
-| `send` | `send <endpoint> <resource> [text] [generation]` | Send a message to one session |
-| `btw` | `btw <endpoint> <resource> [text] [generation]` | Inject context into the selected session |
-| `interrupt` | `interrupt [soft\|hard] <endpoint> <resource> [message] [generation]` | Request an execution interrupt |
-| `ctl` | `ctl <endpoint> <resource> <action> [json] [generation]` | Send one provider control action |
-| `exec` | `exec <endpoint> <resource> <generation> -- <argv...>` / `exec <endpoint> -- <argv...>` | Run one allowlisted command |
-| `start` | `start <endpoint> <resource> --profile <id> --profile-revision <rev> --folder <path> [text] [generation]` | Start an agent through the endpoint |
-| `resume` | `resume <endpoint> <resource> [generation]` / `resume <endpoint> -s <session-id>` | Resume a stopped session |
-| `stop` | `stop <endpoint> <resource> <generation>` | Stop a session after confirmation |
-| `clean` | `clean <endpoint> <resource> [generation]` | Delete provider-owned expired artifacts |
-| `drive` | `drive <start\|stop\|status> <endpoint> <session> [generation]` | Manage the resident driver of one session |
+| `send` | `send <endpoint> <resource> [text]` | Send a message to one session; generation is resolved automatically (`--generation <g>` overrides) |
+| `btw` | `btw <endpoint> <resource> [text]` | Inject context into the selected session; generation is resolved automatically |
+| `interrupt` | `interrupt [soft\|hard] <endpoint> <resource> [message]` | Request an execution interrupt; generation is resolved automatically |
+| `ctl` | `ctl <endpoint> <resource> <action> [json]` | Send one provider control action; generation is resolved automatically |
+| `exec` | `exec <endpoint> <resource> -- <argv...>` / `exec <endpoint> -- <argv...>` | Run one allowlisted command; session generation is resolved automatically, and the endpoint-only form takes no generation |
+| `start` | `start <endpoint> <resource> --profile <id> --profile-revision <rev> --folder <path> [text]` | Start an agent through the endpoint; targetless, so no generation |
+| `resume` | `resume <endpoint> <resource>` / `resume <endpoint> -s <session-id>` | Resume a stopped session; non-live authority, so no generation is invented |
+| `stop` | `stop <endpoint> <resource>` | Stop a session after confirmation; generation is resolved automatically |
+| `clean` | `clean <endpoint> <resource>` | Delete provider-owned expired artifacts; non-live authority, so no generation is required |
+| `drive` | `drive <start\|stop\|status> <endpoint> <session>` | Manage the resident driver of one session; `start` resolves generation automatically, `stop`/`status` need none |
 | `help` | `help [command]` | Show the overview or detailed help for one command |
 | `interactive` | `interactive` | Start the REPL; equivalent to `-i`, requires a terminal |
 
@@ -150,7 +150,7 @@ also be written after the command."
 | `--profile-revision <rev>` | none | Launch profile revision for `start`; required as one pair with `--profile` |
 | `--folder <path>` | none | Working folder for `start`; required |
 | `--task <text>` | none | Literal initial task text for `start`; no JSON is required |
-| `--generation <gen>` | none | Target generation; alternative to the positional generation argument |
+| `--generation <gen>` | none | Optional explicit target-generation override; generation is never positional, and when omitted the CLI resolves the current value from committed inventory |
 | `--session <id>` / `-s <id>` | none | Provider session identifier for `resume` |
 | `--no-color` | off | Disable terminal colors |
 | `--no-truncate` | off | Disable table truncation; a narrow terminal wraps instead of clipping |
@@ -198,7 +198,7 @@ top-level flag set owns are hoisted; an option a subcommand owns, such as
 
 An option that is not hoistable and not a meta-request is refused rather than
 silently absorbed, because `flag.Parse` stops at the first positional and the
-word would become a payload or a target generation:
+word would become a payload:
 
 ```text
 option "--help" must be written before the command, or after -- if it is payload text; run help send for valid syntax
@@ -206,7 +206,10 @@ option "--help" must be written before the command, or after -- if it is payload
 
 `--` ends option parsing: everything after it is literal data, so
 `send ep res -- --help` sends the text `--help`, and
-`exec ep res gen -- ls --help` passes `--help` to `ls` instead of answering it.
+`exec ep res -- ls --help` passes `--help` to `ls` instead of answering it.
+Generation is never positional: a generation word written after the payload is
+refused as unexpected syntax — omit it, or pass `--generation <g>` before the
+command.
 
 ## Confirmation
 
@@ -253,7 +256,7 @@ remove` with an unknown project ID reports `project "proj-1" is not in the
 current catalog`, and `model set` with an unknown profile reports `model
 "claude-sonnet" is not in the current registry`. Those messages mean the
 argument is wrong, not that confirmation was skipped. `exec` also validates its
-own syntax first, so a missing generation reports the usage line instead.
+own syntax first, so a missing `--` separator reports the usage line instead.
 
 The interactive REPL behaves differently, and the difference is in the source
 rather than in policy. The REPL renders its own confirmation prompt, then builds
@@ -361,7 +364,7 @@ execute_ac_command(["info", "wa-123456"])
 execute_ac_command(["logs", "ac.topsail", "res_abc123", "-n", "50"])
 
 # Inject context; the text stays in one slot, so no quoting is needed.
-execute_ac_command(["btw", "ac.topsail", "res_abc123", "hello world", "768098538"])
+execute_ac_command(["btw", "ac.topsail", "res_abc123", "hello world"])
 
 # Start an agent with a multi-line task. The newlines reach the CLI unchanged.
 # --profile, --profile-revision and --folder are all required.
@@ -372,7 +375,7 @@ execute_ac_command([
 ])
 
 # Run an allowlisted command inside a session.
-execute_ac_command(["exec", "ac.topsail", "res_abc123", "gen-1", "--", "git", "status"])
+execute_ac_command(["exec", "ac.topsail", "res_abc123", "--", "git", "status"])
 
 # A destructive command needs --yes.
 execute_ac_command(["--yes", "clean", "ac.topsail", "res_abc123"])
