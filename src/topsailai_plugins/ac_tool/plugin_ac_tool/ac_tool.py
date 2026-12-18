@@ -285,8 +285,9 @@ def execute_ac_command(
 
     Args:
         argv: The command as an argument list, one element per argument, e.g.
-              ["list"], ["info", "wa-123456"],
-              ["btw", "ac.topsail", "res_abc123", "hello world", "768098538"].
+              ["btw", "ac.topsail", "res_abc123", "hello world"].
+              Generation is resolved automatically from committed inventory,
+              never positional; an explicit override is --generation <g>.
               Never a single command string: a list keeps spaces, newlines,
               quotes, and shell metacharacters inside one argument intact.
               A JSON-encoded array string such as '["list", "--json"]' is also
@@ -297,7 +298,7 @@ def execute_ac_command(
                  timeout, so pass a positive number.
         stdin_text: Text written to the child's stdin, or None to close it.
                  Use it with the CLI's "-" sentinel in the text slot, e.g.
-                 argv=["btw", "ac.topsail", "res_abc", "-", "768098538"] with
+                 argv=["btw", "ac.topsail", "res_abc", "-"] with
                  stdin_text="the payload". The text is encoded as UTF-8 and
                  written verbatim, so a multi-kilobyte report, a newline, a
                  quote, or a pipe needs no escaping. An empty string is
@@ -322,7 +323,7 @@ def execute_ac_command(
         execute_ac_command(["info", "wa-123456"])
 
         # A payload with spaces stays in one slot; no quoting is needed.
-        execute_ac_command(["btw", "ac.topsail", "res_abc123", "hello world", "768098538"])
+        execute_ac_command(["btw", "ac.topsail", "res_abc123", "hello world"])
 
         # A multi-line task is one --task element. The newlines reach the CLI
         # unchanged and nothing needs escaping.
@@ -332,10 +333,10 @@ def execute_ac_command(
             "--task", "Fix the failing test.\nThen report the exact command.",
         ])
 
-        # A long report travels on stdin: "-" is the text slot and the
-        # generation stays last. Nothing is quoted and nothing is re-split.
+        # A long report travels on stdin: "-" is the text slot. Nothing is
+        # quoted and nothing is re-split; the generation resolves automatically.
         execute_ac_command(
-            ["btw", "ac.topsail", "res_abc123", "-", "768098538", "--yes"],
+            ["btw", "ac.topsail", "res_abc123", "-", "--yes"],
             stdin_text="line one\nline two with a \" quote and a | pipe\n",
         )
 
@@ -606,8 +607,8 @@ TOOLS_INFO = {
                         "description": (
                             "Text written to the CLI's stdin. Use it with the "
                             "'-' sentinel in the text slot, e.g. "
-                            "[\"btw\", \"ac.topsail\", \"res_abc\", \"-\", "
-                            "\"768098538\"]. Omit it to close stdin."
+                            "[\"btw\", \"ac.topsail\", \"res_abc\", \"-\"]. "
+                            "Omit it to close stdin."
                         ),
                     },
                 },
