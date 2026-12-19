@@ -62,8 +62,8 @@ func TestMessagesColumnFollowsDrive(t *testing.T) {
 	if allColumns[index-1].key != columnDrive {
 		t.Fatalf("messages column follows %q, want %q", allColumns[index-1].key, columnDrive)
 	}
-	if allColumns[index].header != "MESSAGES" {
-		t.Fatalf("messages header=%q want=MESSAGES", allColumns[index].header)
+	if allColumns[index].header != "MSG" {
+		t.Fatalf("messages header=%q want=MSG", allColumns[index].header)
 	}
 }
 
@@ -82,12 +82,12 @@ func TestMessagesColumnRendersInTable(t *testing.T) {
 	headerCells := strings.Split(lines[1], " │ ")
 	messagesIndex := -1
 	for position, cell := range headerCells {
-		if strings.TrimSpace(cell) == "MESSAGES" {
+		if strings.TrimSpace(cell) == "MSG" {
 			messagesIndex = position
 		}
 	}
 	if messagesIndex < 0 {
-		t.Fatalf("rendered header has no MESSAGES column: %q", lines[1])
+		t.Fatalf("rendered header has no MSG column: %q", lines[1])
 	}
 	absent := strings.Split(lines[3], " │ ")
 	if got := strings.TrimSpace(absent[messagesIndex]); got != "-" {

@@ -106,13 +106,13 @@ func TestNoTwoTablesShareOneFieldList(t *testing.T) {
 func TestMessagesFieldHelpStatesTheFormatAndTheCache(t *testing.T) {
 	var entry string
 	for _, candidate := range fieldHelp {
-		if strings.HasPrefix(candidate, "MESSAGES:") {
+		if strings.HasPrefix(candidate, "MSG:") {
 			entry = candidate
 			break
 		}
 	}
 	if entry == "" {
-		t.Fatal("fieldHelp has no MESSAGES entry")
+		t.Fatal("fieldHelp has no MSG entry")
 	}
 	for _, want := range []string{
 		"inbound/outbound",
@@ -123,7 +123,7 @@ func TestMessagesFieldHelpStatesTheFormatAndTheCache(t *testing.T) {
 		"list and refresh read it uncached",
 	} {
 		if !strings.Contains(entry, want) {
-			t.Errorf("MESSAGES field help missing %q: %q", want, entry)
+			t.Errorf("MSG field help missing %q: %q", want, entry)
 		}
 	}
 }
@@ -141,8 +141,8 @@ func TestEveryTableCommandHelpPrintsTheFields(t *testing.T) {
 		if !strings.Contains(scoped.String(), "Fields:") {
 			t.Errorf("interactive help %q has no Fields section: %q", target, scoped.String())
 		}
-		if !strings.Contains(scoped.String(), "MESSAGES: inbound/outbound") {
-			t.Errorf("interactive help %q does not document MESSAGES: %q", target, scoped.String())
+		if !strings.Contains(scoped.String(), "MSG: inbound/outbound") {
+			t.Errorf("interactive help %q does not document MSG: %q", target, scoped.String())
 		}
 	}
 }
@@ -160,8 +160,8 @@ func TestStandaloneTableCommandHelpPrintsTheFields(t *testing.T) {
 		if !strings.Contains(out.String(), "Fields:") {
 			t.Errorf("standalone help %q has no Fields section: %q", target, out.String())
 		}
-		if !strings.Contains(out.String(), "MESSAGES: inbound/outbound") {
-			t.Errorf("standalone help %q does not document MESSAGES: %q", target, out.String())
+		if !strings.Contains(out.String(), "MSG: inbound/outbound") {
+			t.Errorf("standalone help %q does not document MSG: %q", target, out.String())
 		}
 	}
 }
@@ -216,7 +216,7 @@ func TestTableFieldHelpSelectsTheLayoutThatMatchesTheTable(t *testing.T) {
 	}
 	sessionKeys := fieldHelpKeySet(tableFieldHelp("list"))
 	historyKeys := fieldHelpKeySet(tableFieldHelp("history"))
-	for _, want := range []string{"DATA_STATUS", "DRIVER", "MESSAGES"} {
+	for _, want := range []string{"DATA_STATUS", "DRIVER", "MSG"} {
 		if !sessionKeys[want] {
 			t.Errorf("session field list is missing %q", want)
 		}

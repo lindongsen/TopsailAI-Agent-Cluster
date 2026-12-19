@@ -106,7 +106,7 @@ var allColumns = []tableColumn{
 	{key: columnName, header: "SESSION_NAME", cap: 64, wide: true},
 	{key: columnID, header: "SESSION_ID", cap: 36},
 	{key: columnDrive, header: "DRIVER", cap: 10},
-	{key: columnMessages, header: "MESSAGES", cap: 13},
+	{key: columnMessages, header: "MSG", cap: 13},
 	{key: columnLLM, header: "LLM", cap: 54},
 	{key: columnWorkspace, header: "PROJECT_WORKSPACE", cap: workspaceColumnCap, grow: true, leftClip: true},
 	{key: columnEndpoint, header: "ENDPOINT", cap: 20},

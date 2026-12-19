@@ -258,7 +258,7 @@ func TestListBriefShorthandRendersTheNarrowColumnSet(t *testing.T) {
 	}
 	segment := segmentBeforePrompt(output, "workspace> ")
 	header := headerLineOf(t, segment)
-	for _, want := range []string{"NO", "SESSION_NAME", "MESSAGES", "LLM", "ENDPOINT"} {
+	for _, want := range []string{"NO", "SESSION_NAME", "MSG", "LLM", "ENDPOINT"} {
 		if !strings.Contains(header, want) {
 			t.Fatalf("brief header %q is missing %q", header, want)
 		}
