@@ -134,11 +134,18 @@ By kind:
 | `make test-integration` | tagged integration suite |
 | `make test-packaging` | Debian package assertions |
 | `make test-harness` | the shared test harness itself |
-| `make test-all` | `fmt-check` plus every kind above except the two Provider-module targets |
+| `make test-cli-standalone-contract` | offline standalone CLI contract and harness self-tests (build tag `clievolution`, 16 tests) |
+| `make test-cli-standalone-cluster` | real isolated-cluster read-only standalone CLI tests (build tag `clievolution`, 7 tests) |
+| `make test-all` | `fmt-check` plus the kinds below it, minus the exclusions stated after the table |
 
 `test-all` deliberately does not include `test-provider-topsailai` or
 `test-provider-topsailai-conformance`. Those two build and test a separate Go module, so they are run
 explicitly when a change touches the Provider. Run them before committing any Provider change.
+
+`test-all` also does not include the `test-live-smoke*` targets or the two `test-cli-standalone-*`
+targets. The live smoke targets start real Server, Endpoint and Provider processes, and the standalone
+targets either drive a real isolated cluster or carry a build tag that keeps them out of the default
+`go test ./...` run; each is invoked explicitly.
 
 `make test-clean` removes the test temporary directories. It refuses to run when either variable is
 empty, because `rm -rf $(TEST_TMP_DIR)` with an empty value becomes `rm -rf /`.
@@ -193,6 +200,29 @@ The two failure directions are deliberately different:
 The variable is test-only. It is read by `providers/topsailai/src/repopath_test.go` and by no Server,
 Endpoint or CLI process, which is why it carries the `AGENT_CLUSTER_TEST_` prefix rather than the
 product prefix. It is listed with the other test-only variables in `Environment_Variables.md`.
+
+## Manual harnesses
+
+`tests/manual/` holds the suites that drive real processes through tmux: the live-tmux service
+starter, the S4 mutation harness, the S5 real-start harness and the S6 lifecycle harness. They are not
+part of any `make` target, because they start real Server, Endpoint, Provider and business-CLI
+processes and need an operator watching the run.
+
+The S5 and S6 harnesses drive the real TopsailAI business CLI, so they need two variables and refuse
+to start when either is unset:
+
+| Variable | Meaning |
+|---|---|
+| `TOPSAILAI_REPO` | the TopsailAI source root, the directory containing `bin/topsailai` |
+| `TOPSAILAI_PYTHON` | a `python3` interpreter (3.9 or newer) used to launch the loopback mock LLM wrapper and the harness helpers |
+
+Neither has a default. A personal absolute path committed into a script is a site value, and a wrong
+default would silently run the harness against a checkout nobody chose, so the scripts fail with the
+variable name instead of guessing. The provider guards above use a different rule because they are
+read-only checks that can skip visibly; a manual harness that starts processes must not.
+
+Both variables are test-only and are listed with the other test-only variables in
+`Environment_Variables.md`.
 
 ## Directory layout
 

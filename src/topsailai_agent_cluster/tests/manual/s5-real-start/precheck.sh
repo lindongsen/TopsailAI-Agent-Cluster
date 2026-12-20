@@ -10,6 +10,8 @@
 # started by exact PID / exact tmux session.
 #
 # Usage: tests/manual/s5-real-start/precheck.sh <absolute-run-dir>
+# Requires TOPSAILAI_REPO (the TopsailAI source root) and TOPSAILAI_PYTHON
+# (a python3 >= 3.9 interpreter); both are refused when unset.
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -19,7 +21,11 @@ case "${RUN_DIR}/" in
   *) echo "run dir must live under ${PROJECT_DIR}/.tmp/: ${RUN_DIR}" >&2; exit 1 ;;
 esac
 
-TOPSAILAI_REPO=${TOPSAILAI_REPO:-/TopsailAI/src/topsailai}
+# The TopsailAI source root is required, never defaulted: a personal absolute
+# path in a committed script is a site value, and a wrong default would silently
+# run the harness against the wrong checkout.
+: "${TOPSAILAI_REPO:?set TOPSAILAI_REPO to the TopsailAI source root (the directory containing bin/topsailai)}"
+: "${TOPSAILAI_PYTHON:?set TOPSAILAI_PYTHON to a python3 interpreter (>= 3.9) used to launch the loopback mock LLM}"
 TOPSAILAI_BIN="${TOPSAILAI_REPO}/bin/topsailai"
 MOCK_LLM="${TOPSAILAI_REPO}/tests/mock/llm_mock_server.py"
 MOCK_TMUX=s5-precheck-mock
@@ -59,7 +65,7 @@ mkdir -p "${RUN_DIR}/runtime" "${RUN_DIR}/provider-home/workspace/task" \
 
 PORT_FILE="${RUN_DIR}/runtime/mock-llm.port"
 tmux new-session -d -s "${MOCK_TMUX}" \
-  "python3 '${PROJECT_DIR}/tests/manual/s5-real-start/mock_llm.py' --server '${MOCK_LLM}' --port-file '${PORT_FILE}' --log '${RUN_DIR}/logs/mock-llm.log'"
+  "'${TOPSAILAI_PYTHON}' '${PROJECT_DIR}/tests/manual/s5-real-start/mock_llm.py' --server '${MOCK_LLM}' --port-file '${PORT_FILE}' --log '${RUN_DIR}/logs/mock-llm.log'"
 deadline=$(( $(date +%s) + 60 ))
 while [ ! -f "${PORT_FILE}" ]; do
   [ "$(date +%s)" -ge "${deadline}" ] && { echo "mock LLM port not reported" >&2; exit 1; }
@@ -87,7 +93,7 @@ environment:
 SETTINGS
 
 set +e
-env -i PATH="/TopsailAI/.venv/bin:${TOPSAILAI_REPO}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+env -i PATH="$(dirname "${TOPSAILAI_PYTHON}"):${TOPSAILAI_REPO}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
   HOME="${RUN_DIR}/home" \
   TOPSAILAI_HOME="${RUN_DIR}/provider-home" \
   TOPSAILAI_PROJECT_WORKSPACE="${FOLDER}" \

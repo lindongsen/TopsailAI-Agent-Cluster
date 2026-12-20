@@ -6,6 +6,8 @@
 # cleanup is by exact PID or exact tmux session name.
 #
 # Usage: tests/manual/s5-real-start/start.sh <absolute-run-dir>
+# Requires TOPSAILAI_REPO (the TopsailAI source root) and TOPSAILAI_PYTHON
+# (a python3 >= 3.9 interpreter); both are refused when unset.
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -22,7 +24,11 @@ esac
 STARTUP_TIMEOUT_SECONDS=${STARTUP_TIMEOUT_SECONDS:-120}
 CLI_TMUX=${S5_CLI_TMUX:-s5-real-start-cli}
 CAPABILITIES="${PROJECT_DIR}/tests/manual/s5-real-start/capabilities.json"
-TOPSAILAI_REPO=${TOPSAILAI_REPO:-/TopsailAI/src/topsailai}
+# The TopsailAI source root is required, never defaulted: a personal absolute
+# path in a committed script is a site value, and a wrong default would silently
+# run the harness against the wrong checkout.
+: "${TOPSAILAI_REPO:?set TOPSAILAI_REPO to the TopsailAI source root (the directory containing bin/topsailai)}"
+: "${TOPSAILAI_PYTHON:?set TOPSAILAI_PYTHON to a python3 interpreter (>= 3.9) used to launch the loopback mock LLM}"
 TOPSAILAI_BIN="${TOPSAILAI_REPO}/bin/topsailai"
 MOCK_LLM="${TOPSAILAI_REPO}/tests/mock/llm_mock_server.py"
 
@@ -45,7 +51,7 @@ echo "BUILD_OK"
 
 echo "== mock llm =="
 PORT_FILE="${RUN_DIR}/runtime/mock-llm.port"
-python3 "${PROJECT_DIR}/tests/manual/s5-real-start/mock_llm.py" \
+"${TOPSAILAI_PYTHON}" "${PROJECT_DIR}/tests/manual/s5-real-start/mock_llm.py" \
   --server "${MOCK_LLM}" \
   --port-file "${PORT_FILE}" \
   --log "${RUN_DIR}/logs/mock-llm.log" \
@@ -97,7 +103,7 @@ EOF
 echo "SETTINGS_OK"
 
 echo "== services =="
-python3 "${PROJECT_DIR}/tests/manual/live-tmux/start_services.py" \
+"${TOPSAILAI_PYTHON}" "${PROJECT_DIR}/tests/manual/live-tmux/start_services.py" \
   --runtime "${RUN_DIR}/runtime" \
   --bin-dir "${RUN_DIR}/bin" \
   --provider-home "${RUN_DIR}/provider-home" \

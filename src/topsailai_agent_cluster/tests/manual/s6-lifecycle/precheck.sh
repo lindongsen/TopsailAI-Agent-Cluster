@@ -14,6 +14,8 @@
 # Everything this script starts is stopped by exact PID in the EXIT trap.
 #
 # Usage: tests/manual/s6-lifecycle/precheck.sh <absolute-run-dir>
+# Requires TOPSAILAI_REPO (the TopsailAI source root) and TOPSAILAI_PYTHON
+# (a python3 >= 3.9 interpreter); both are refused when unset.
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -23,7 +25,11 @@ case "${RUN_DIR}/" in
   *) echo "run dir must live under ${PROJECT_DIR}/.tmp/: ${RUN_DIR}" >&2; exit 1 ;;
 esac
 
-TOPSAILAI_REPO=${TOPSAILAI_REPO:-/TopsailAI/src/topsailai}
+# The TopsailAI source root is required, never defaulted: a personal absolute
+# path in a committed script is a site value, and a wrong default would silently
+# run the harness against the wrong checkout.
+: "${TOPSAILAI_REPO:?set TOPSAILAI_REPO to the TopsailAI source root (the directory containing bin/topsailai)}"
+: "${TOPSAILAI_PYTHON:?set TOPSAILAI_PYTHON to a python3 interpreter (>= 3.9) used to launch the loopback mock LLM}"
 TOPSAILAI_BIN="${TOPSAILAI_REPO}/bin/topsailai"
 REPLIES_FILE=${S6_REPLIES_FILE:-"${PROJECT_DIR}/tests/manual/s6-lifecycle/replies.json"}
 FOLDER="${RUN_DIR}/proj-root/proj-a"
@@ -54,7 +60,7 @@ mkdir -p "${RUN_DIR}/runtime" "${TASK_DIR}" "${RUN_DIR}/home" "${RUN_DIR}/logs" 
   "${RUN_DIR}/out" "${FOLDER}/.topsailai"
 
 PORT_FILE="${RUN_DIR}/runtime/mock-llm.port"
-python3 "${PROJECT_DIR}/tests/manual/s6-lifecycle/mock_llm.py" \
+"${TOPSAILAI_PYTHON}" "${PROJECT_DIR}/tests/manual/s6-lifecycle/mock_llm.py" \
   --repo "${TOPSAILAI_REPO}" \
   --port-file "${PORT_FILE}" \
   --log "${RUN_DIR}/logs/mock-llm.log" \
@@ -93,7 +99,7 @@ environment:
 SETTINGS
 
 set +e
-env -i PATH="/TopsailAI/.venv/bin:${TOPSAILAI_REPO}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+env -i PATH="$(dirname "${TOPSAILAI_PYTHON}"):${TOPSAILAI_REPO}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
   HOME="${RUN_DIR}/home" \
   TOPSAILAI_HOME="${RUN_DIR}/provider-home" \
   TOPSAILAI_PROJECT_WORKSPACE="${FOLDER}" \
@@ -124,8 +130,8 @@ if [ -z "${META}" ]; then
   echo "no session meta found" >&2
   exit 1
 fi
-SESSION_ID=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["session_id"])' "${META}")
-AGENT_PID=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["pid"])' "${META}")
+SESSION_ID=$("${TOPSAILAI_PYTHON}" -c 'import json,sys;print(json.load(open(sys.argv[1]))["session_id"])' "${META}")
+AGENT_PID=$("${TOPSAILAI_PYTHON}" -c 'import json,sys;print(json.load(open(sys.argv[1]))["pid"])' "${META}")
 echo "SESSION_ID=${SESSION_ID} AGENT_PID=${AGENT_PID}"
 echo "${AGENT_PID}" > "${RUN_DIR}/agent-pid.txt"
 
@@ -138,7 +144,7 @@ fi
 
 echo "--- one runtime send ---"
 set +e
-env -i PATH="/TopsailAI/.venv/bin:${TOPSAILAI_REPO}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+env -i PATH="$(dirname "${TOPSAILAI_PYTHON}"):${TOPSAILAI_REPO}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
   HOME="${RUN_DIR}/home" \
   TOPSAILAI_HOME="${RUN_DIR}/provider-home" \
   TOPSAILAI_PROJECT_WORKSPACE="${FOLDER}" \
@@ -164,7 +170,7 @@ while [ "$(date +%s)" -lt "${deadline}" ]; do
   sleep 1
 done
 echo "SECOND_COMPLETION=${second}"
-python3 - "${RUN_DIR}/out/mock-state.json" <<'PY'
+"${TOPSAILAI_PYTHON}" - "${RUN_DIR}/out/mock-state.json" <<'PY'
 import json, sys
 state = json.load(open(sys.argv[1]))
 bodies = state.get("request_bodies", [])
