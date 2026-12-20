@@ -311,6 +311,7 @@ DEB_SITE_ARGS = $(call deb_arg,--site,$(DEB_SITE)) \
         test-bdd test-integration test-packaging test-harness test-live-smoke \
         test-live-smoke-bearer test-live-smoke-hmac test-live-smoke-hmac-no-grant \
         test-live-smoke-modes \
+        test-cli-standalone-contract test-cli-standalone-cluster \
         test-clean \
         bdd integration \
         deb deb-all deb-version-guard deb-config-guard-server deb-config-guard-endpoint deb-node deb-server deb-endpoint deb-config-server deb-config-endpoint deb-provider deb-plugin \
@@ -347,6 +348,8 @@ help:
 	@echo "  test-clean        remove the test build cache and leftover scenario roots"
 	@echo "  test-live-smoke   run the bounded live smoke: real Server, Endpoint and"
 	@echo "                    Provider CLI, one asserted CLI answer, exact-PID stop"
+	@echo "  test-cli-standalone-contract run the offline standalone CLI contract and harness self-tests"
+	@echo "  test-cli-standalone-cluster  run the real isolated-cluster read-only standalone CLI tests"
 	@echo ""
 	@echo "  Test by component (unit tests)"
 	@echo "  test-unit-common  run the shared packages: protocol, provider CLI, config,"
@@ -694,6 +697,24 @@ test-live-smoke-modes: test-live-smoke-bearer test-live-smoke-hmac test-live-smo
 test-harness:
 	@mkdir -p "$(TEST_TMP_DIR)"
 	TMPDIR="$(TEST_TMP_DIR)" go test -count=1 ./tests/harness
+
+# The standalone CLI evolution suite is tagged `clievolution` so it stays out of
+# the default `go test ./...` run. The two targets below partition the existing
+# 23 tests: the offline contract target runs the harness self-tests and the
+# standalone grammar/help/stdin/JSON/exit-status tests, and the cluster target
+# runs the real isolated-cluster read-only tests. The mock-LLM and evolution
+# targets proposed by the plan are deferred: no automated test or corpus exists
+# for them, and an empty target would advertise a check nobody runs.
+test-cli-standalone-contract:
+	@mkdir -p "$(TEST_TMP_DIR)"
+	TMPDIR="$(TEST_TMP_DIR)" go test -tags clievolution -count=1 -timeout 500s \
+		-run '^(TestStandalone|TestEnvironment|TestRunRoot|TestPreflight|TestHungChild|TestNoOpStartStop|TestRepeatRun|TestSweepRuns|TestBoundLogs)' \
+		./tests/cli_evolution
+
+test-cli-standalone-cluster:
+	@mkdir -p "$(TEST_TMP_DIR)"
+	TMPDIR="$(TEST_TMP_DIR)" go test -tags clievolution -count=1 -timeout 500s \
+		-run '^TestReadOnly' ./tests/cli_evolution
 
 # The default suite is every untagged test, which is what `go test ./...` already
 # covers: the unit groups, the harness package, the packaging tests and the BDD

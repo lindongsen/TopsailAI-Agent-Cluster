@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# Start the isolated S5 real-provider start-path manual test: real Server,
+# Endpoint, CLI and the real TopsailAI Provider driving the real TopsailAI
+# business CLI against a loopback mock LLM, driven through tmux. Every artifact
+# stays inside the run directory, listeners bind loopback on dynamic ports, and
+# cleanup is by exact PID or exact tmux session name.
+#
+# Usage: tests/manual/s5-real-start/start.sh <absolute-run-dir>
+set -euo pipefail
+
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+RUN_DIR=${1:-"${PROJECT_DIR}/.tmp/s5-real-start/run"}
+case "${RUN_DIR}" in
+  /*) ;;
+  *) echo "run dir must be absolute: ${RUN_DIR}" >&2; exit 1 ;;
+esac
+case "${RUN_DIR}/" in
+  "${PROJECT_DIR}/.tmp/"*) ;;
+  *) echo "run dir must live under ${PROJECT_DIR}/.tmp/: ${RUN_DIR}" >&2; exit 1 ;;
+esac
+
+STARTUP_TIMEOUT_SECONDS=${STARTUP_TIMEOUT_SECONDS:-120}
+CLI_TMUX=${S5_CLI_TMUX:-s5-real-start-cli}
+CAPABILITIES="${PROJECT_DIR}/tests/manual/s5-real-start/capabilities.json"
+TOPSAILAI_REPO=${TOPSAILAI_REPO:-/TopsailAI/src/topsailai}
+TOPSAILAI_BIN="${TOPSAILAI_REPO}/bin/topsailai"
+MOCK_LLM="${TOPSAILAI_REPO}/tests/mock/llm_mock_server.py"
+
+if tmux has-session -t "${CLI_TMUX}" 2>/dev/null; then
+  echo "tmux session already exists: ${CLI_TMUX}" >&2
+  exit 1
+fi
+
+rm -rf "${RUN_DIR}"
+mkdir -p "${RUN_DIR}/bin" "${RUN_DIR}/runtime" "${RUN_DIR}/provider-home/workspace/task" \
+  "${RUN_DIR}/project-root/proj-a" "${RUN_DIR}/evidence" "${RUN_DIR}/out" "${RUN_DIR}/logs" \
+  "${RUN_DIR}/home"
+
+echo "== build =="
+( cd "${PROJECT_DIR}" && go build -o "${RUN_DIR}/bin/agent-cluster-server" ./src/main/agent-cluster-server )
+( cd "${PROJECT_DIR}" && go build -o "${RUN_DIR}/bin/agent-cluster-endpoint" ./src/main/agent-cluster-endpoint )
+( cd "${PROJECT_DIR}" && go build -o "${RUN_DIR}/bin/agent-cluster-cli" ./src/main/agent-cluster-cli )
+( cd "${PROJECT_DIR}/providers/topsailai" && go build -o "${RUN_DIR}/bin/agent-cluster-provider-topsailai" ./src )
+echo "BUILD_OK"
+
+echo "== mock llm =="
+PORT_FILE="${RUN_DIR}/runtime/mock-llm.port"
+python3 "${PROJECT_DIR}/tests/manual/s5-real-start/mock_llm.py" \
+  --server "${MOCK_LLM}" \
+  --port-file "${PORT_FILE}" \
+  --log "${RUN_DIR}/logs/mock-llm.log" \
+  > "${RUN_DIR}/start-mock.log" 2>&1 &
+MOCK_PID=$!
+printf '%s\n' "${MOCK_PID}" > "${RUN_DIR}/mock-llm.pid"
+deadline=$(( $(date +%s) + STARTUP_TIMEOUT_SECONDS ))
+while [ ! -f "${PORT_FILE}" ]; do
+  if ! kill -0 "${MOCK_PID}" 2>/dev/null; then
+    cat "${RUN_DIR}/logs/mock-llm.log" >&2 || true
+    echo "mock LLM exited before reporting a port" >&2
+    exit 1
+  fi
+  if [ "$(date +%s)" -ge "${deadline}" ]; then
+    echo "mock LLM port not reported within ${STARTUP_TIMEOUT_SECONDS}s" >&2
+    exit 1
+  fi
+  sleep 0.2
+done
+LLM_PORT=$(cat "${PORT_FILE}")
+echo "MOCK_LLM_READY port=${LLM_PORT} pid=${MOCK_PID}"
+
+echo "== project settings =="
+mkdir -p "${RUN_DIR}/project-root/proj-a/.topsailai"
+cat > "${RUN_DIR}/project-root/proj-a/.topsailai/settings.yaml" <<EOF
+# The launcher requires ai_agent_driver; without it it exits 1 with
+# "ai_agent_driver is not defined in settings.yaml" and the CLI reports
+# spawn_failed. workspace "." is the project folder (the business CLI chdirs
+# into it before launching). context.default suppresses the non-interactive
+# fallback warning, and context._ stays empty for a deterministic baseline.
+ai_agent_driver: "topsailai_agent_chats"
+workspace: "."
+context:
+  _: []
+  default: []
+environment:
+  _:
+    OPENAI_API_BASE: "http://127.0.0.1:${LLM_PORT}/v1"
+    OPENAI_BASE_URL: "http://127.0.0.1:${LLM_PORT}/v1"
+    OPENAI_API_KEY: "mock-key"
+    OPENAI_MODEL: "topsailai-mock"
+    LLM_RESPONSE_STREAM: "0"
+    # The auto session-name call always streams (workspace/llm_shell.py:119)
+    # regardless of LLM_RESPONSE_STREAM, and the mock LLM CLI has no stream
+    # configuration, so disable the naming call the same way the TopsailAI BDD
+    # harnesses do (tests/bdd/tool_prompt_message_role_harness.py:123).
+    TOPSAILAI_AUTO_SESSION_NAME_ENABLED: "0"
+EOF
+echo "SETTINGS_OK"
+
+echo "== services =="
+python3 "${PROJECT_DIR}/tests/manual/live-tmux/start_services.py" \
+  --runtime "${RUN_DIR}/runtime" \
+  --bin-dir "${RUN_DIR}/bin" \
+  --provider-home "${RUN_DIR}/provider-home" \
+  --project "${RUN_DIR}/project-root/proj-a" \
+  --provider "${RUN_DIR}/bin/agent-cluster-provider-topsailai" \
+  --home "${RUN_DIR}/home" \
+  --endpoint-env "AGENT_CLUSTER_TOPSAILAI_EXECUTABLE=${TOPSAILAI_BIN}" \
+  --capabilities "${CAPABILITIES}" \
+  --endpoint-auth-mode bearer \
+  --project-root "${RUN_DIR}/project-root" \
+  --startup-timeout-seconds "${STARTUP_TIMEOUT_SECONDS}" \
+  --timeout-seconds 0 \
+  > "${RUN_DIR}/start.log" 2>&1 &
+START_PID=$!
+echo "start_services pid ${START_PID}"
+printf '%s\n' "${START_PID}" > "${RUN_DIR}/start-services.pid"
+
+cleanup_on_fail() {
+  if kill -0 "${START_PID}" 2>/dev/null; then
+    kill -TERM "${START_PID}" 2>/dev/null || true
+    for _ in $(seq 1 20); do kill -0 "${START_PID}" 2>/dev/null || break; sleep 0.5; done
+    kill -0 "${START_PID}" 2>/dev/null && kill -KILL "${START_PID}" 2>/dev/null || true
+  fi
+  echo "--- start.log ---" >&2
+  cat "${RUN_DIR}/start.log" >&2 || true
+}
+
+deadline=$(( $(date +%s) + STARTUP_TIMEOUT_SECONDS ))
+while ! grep -q '^READY ' "${RUN_DIR}/start.log" 2>/dev/null; do
+  if ! kill -0 "${START_PID}" 2>/dev/null; then
+    cleanup_on_fail
+    echo "start_services exited before reporting readiness" >&2
+    exit 1
+  fi
+  if [ "$(date +%s)" -ge "${deadline}" ]; then
+    cleanup_on_fail
+    echo "no READY line within ${STARTUP_TIMEOUT_SECONDS}s" >&2
+    exit 1
+  fi
+  sleep 0.2
+done
+grep '^READY ' "${RUN_DIR}/start.log"
+
+# The CLI loads .env.local beside its executable. Inherited AGENT_CLUSTER_* take
+# precedence over it, so the runner clears them exactly as start_services prints.
+RUNNER="${RUN_DIR}/cli-runner.sh"
+EXIT_MARKER="${RUN_DIR}/cli-exit"
+rm -f "${EXIT_MARKER}"
+cat > "${RUNNER}" <<'RUNNER'
+#!/usr/bin/env bash
+set -u
+cli_path=$1
+exit_marker=$2
+env -u AGENT_CLUSTER_CLI_SERVER_URL -u AGENT_CLUSTER_CLI_SERVER_TOKEN \
+    -u AGENT_CLUSTER_CLI_SERVER_PROFILES -u AGENT_CLUSTER_CLI_SERVER_PROFILE_TOKENS \
+    -u AGENT_CLUSTER_CLI_SERVER_PROFILE -u AGENT_CLUSTER_CLI_AUTH_MODE \
+    "${cli_path}" interactive
+status=$?
+printf '%s\n' "${status}" > "${exit_marker}"
+sleep 2
+exit "${status}"
+RUNNER
+chmod 700 "${RUNNER}"
+
+tmux new-session -d -s "${CLI_TMUX}" -c "${RUN_DIR}" "${RUNNER}" "${RUN_DIR}/bin/agent-cluster-cli" "${EXIT_MARKER}"
+tmux resize-window -t "${CLI_TMUX}" -x 240 -y 40
+echo "cli tmux ${CLI_TMUX} pane_pid $(tmux display-message -p -t "${CLI_TMUX}" '#{pane_pid}')"
+
+CAPTURE="${RUN_DIR}/out/start-pane.txt"
+deadline=$(( $(date +%s) + STARTUP_TIMEOUT_SECONDS ))
+while :; do
+  tmux capture-pane -p -t "${CLI_TMUX}" > "${CAPTURE}" 2>/dev/null || true
+  if grep -Fq 'workspace>' "${CAPTURE}"; then break; fi
+  if [ -f "${EXIT_MARKER}" ]; then
+    cat "${CAPTURE}" >&2
+    echo "CLI exited before ready (code $(cat "${EXIT_MARKER}"))" >&2
+    exit 1
+  fi
+  if [ "$(date +%s)" -ge "${deadline}" ]; then
+    cat "${CAPTURE}" >&2
+    echo "prompt not ready within ${STARTUP_TIMEOUT_SECONDS}s" >&2
+    exit 1
+  fi
+  sleep 0.2
+done
+echo "READY OK: ${CLI_TMUX}"

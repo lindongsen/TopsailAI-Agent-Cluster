@@ -1,0 +1,28 @@
+{
+  "revision": "mock-s4-r1",
+  "capabilities": [
+    {"name": "message.send", "version": "v1", "target_kinds": ["session"], "safety_class": "mutating", "required_permission": "control"},
+    {"name": "context.inject", "version": "v1", "target_kinds": ["session"], "safety_class": "mutating", "required_permission": "control"},
+    {"name": "execution.interrupt", "version": "v1", "target_kinds": ["session"], "safety_class": "mutating", "required_permission": "control"},
+    {"name": "agent.start", "version": "v1", "target_kinds": ["endpoint"], "safety_class": "mutating", "required_permission": "control"},
+    {"name": "agent.resume", "version": "v1", "target_kinds": ["session"], "safety_class": "mutating", "required_permission": "control"},
+    {"name": "agent.stop", "version": "v1", "target_kinds": ["session"], "safety_class": "mutating", "required_permission": "control"},
+    {"name": "agent.drive.start", "version": "v1", "target_kinds": ["session"], "safety_class": "mutating", "required_permission": "control"},
+    {"name": "agent.drive.stop", "version": "v1", "target_kinds": ["session"], "safety_class": "mutating", "required_permission": "control"},
+    {"name": "workspace.clean", "version": "v1", "target_kinds": ["session"], "safety_class": "mutating", "required_permission": "control"},
+    {"name": "command.exec", "version": "1", "target_kinds": ["session", "endpoint"], "safety_class": "mutating", "required_permission": "control"},
+    {"name": "agent.model.select", "version": "1", "target_kinds": ["session"], "safety_class": "mutating", "required_permission": "control"},
+    {"name": "agent.model.set", "version": "1", "target_kinds": ["endpoint"], "safety_class": "mutating", "required_permission": "control"},
+    {"name": "ctl.fixture_probe", "version": "v1", "target_kinds": ["session"], "safety_class": "mutating", "required_permission": "control"},
+    {"name": "ctl.get_session_messages", "version": "v1", "target_kinds": ["session"], "safety_class": "mutating", "required_permission": "read_output"},
+    {"name": "ctl.heartbeat", "version": "v1", "target_kinds": ["session"], "safety_class": "mutating", "required_permission": "control"},
+    {"name": "project.add", "version": "v1", "target_kinds": ["endpoint"], "safety_class": "mutating", "required_permission": "control"},
+    {"name": "project.remove", "version": "v1", "target_kinds": ["project"], "safety_class": "mutating", "required_permission": "control"},
+    {"name": "project.list", "version": "v1", "target_kinds": ["endpoint"], "safety_class": "read_only", "required_permission": "view"},
+    {"name": "agent.model.registry", "version": "v1", "target_kinds": ["endpoint"], "safety_class": "read_only", "required_permission": "view"},
+    {"name": "agent.model.list", "version": "v1", "target_kinds": ["session"], "safety_class": "read_only", "required_permission": "view"},
+    {"name": "output.read", "version": "v1", "target_kinds": ["session"], "safety_class": "read_only", "required_permission": "read_output"},
+    {"name": "output.follow", "version": "v1", "target_kinds": ["session"], "safety_class": "read_only", "required_permission": "read_output"},
+    {"name": "events.stream", "version": "v1", "target_kinds": ["session"], "safety_class": "read_only", "required_permission": "view"}
+  ]
+}

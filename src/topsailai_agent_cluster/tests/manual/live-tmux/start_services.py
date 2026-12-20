@@ -172,7 +172,35 @@ def main() -> int:
         type=Path,
         help="optional working directory for endpoint-scope command execution",
     )
+    # The project root confines remote project registration. It is opt-in so
+    # every existing scenario keeps the fail-closed behaviour of an endpoint
+    # with no root configured; a project.add or project.remove scenario needs
+    # it set to an existing directory.
+    parser.add_argument(
+        "--project-root",
+        type=Path,
+        help="optional root that confines project registration for the endpoint",
+    )
     parser.add_argument("--capabilities", type=Path, help="optional capability descriptor file the endpoint declares")
+    # An isolated HOME keeps providers that resolve a per-user directory away
+    # from the operator's real home. It is opt-in so every existing scenario
+    # keeps inheriting the caller's HOME unchanged.
+    parser.add_argument(
+        "--home",
+        type=Path,
+        help="optional HOME directory for every child process",
+    )
+    # Extra Endpoint environment variables are needed for a Provider whose own
+    # configuration arrives through the process environment. start_services.py
+    # strips every AGENT_CLUSTER_* key from the inherited environment, so such a
+    # variable cannot be inherited and must be injected here explicitly.
+    parser.add_argument(
+        "--endpoint-env",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="one extra environment entry for the Endpoint process; repeat for several",
+    )
     parser.add_argument("--startup-timeout-seconds", type=float, default=30.0, help="how long to wait for the API port to accept a connection")
     parser.add_argument("--timeout-seconds", type=float, default=0.0, help="stop after this many seconds; zero waits until interrupted")
     # The Endpoint authentication mode is opt-in so every existing scenario keeps
@@ -248,6 +276,15 @@ def main() -> int:
         "PYTHONDONTWRITEBYTECODE": "1",
         "AGENT_CLUSTER_TLS_CA_FILE": str(certs / "ca.pem"),
     })
+    # An isolated HOME is opt-in: when it is supplied it must be an existing
+    # directory, because a provider that writes a per-user file would otherwise
+    # fail on a path nobody created.
+    if args.home is not None:
+        if not args.home.is_absolute():
+            parser.error("--home must be an absolute path")
+        if not args.home.is_dir():
+            parser.error("--home must name an existing directory")
+        base["HOME"] = str(args.home)
     server_env = base | {
         "AGENT_CLUSTER_SERVER_API_LISTEN_ADDR": f"127.0.0.1:{api_port}",
         "AGENT_CLUSTER_SERVER_CHANNEL_LISTEN_ADDR": f"127.0.0.1:{channel_port}",
@@ -335,6 +372,25 @@ def main() -> int:
         if not args.command_dir.is_dir():
             parser.error("--command-dir must name an existing directory")
         endpoint_env["AGENT_CLUSTER_ENDPOINT_COMMAND_DIR"] = str(args.command_dir)
+    # A project root is optional so the same harness can prove the refusal an
+    # endpoint returns when remote project registration is disabled. It must be
+    # an existing directory because a configured root that is missing would make
+    # the confinement boundary depend on a path nobody created.
+    if args.project_root is not None:
+        if not args.project_root.is_absolute():
+            parser.error("--project-root must be an absolute path")
+        if not args.project_root.is_dir():
+            parser.error("--project-root must name an existing directory")
+        endpoint_env["AGENT_CLUSTER_ENDPOINT_PROJECT_ROOT"] = str(args.project_root)
+    # Extra Endpoint environment entries are validated here so a malformed entry
+    # fails at startup rather than silently becoming part of the process
+    # environment. A Provider's own configuration arrives this way and cannot be
+    # inherited, because every AGENT_CLUSTER_* key was stripped from base above.
+    for entry in args.endpoint_env:
+        key, separator, value = entry.partition("=")
+        if not separator or not key:
+            parser.error("--endpoint-env entries must be KEY=VALUE")
+        endpoint_env[key] = value
     # The CLI loads .env.local from the directory of its own executable, so the
     # isolated configuration must live beside the binary rather than in runtime.
     #
