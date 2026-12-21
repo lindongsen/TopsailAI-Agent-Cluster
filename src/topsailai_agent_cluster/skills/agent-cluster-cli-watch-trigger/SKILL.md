@@ -181,6 +181,7 @@ never from the environment.
 | Output | Captured and discarded. The editor is the only writer, so a script that printed could corrupt the table. |
 | Failure | Reported once as a diagnostic. It is never retried, because the transition was already consumed. |
 | Overlap | A transition that arrives while a script is still running is dropped with one diagnostic. It is never queued, because a backlog would describe states the operator already saw. |
+| Concurrency | Two watch instances armed on the same trigger script do not both run it. Before a script runs, the instance takes a non-blocking exclusive operating-system file lock on a lock file in the directory of the configured trigger script, so the lock follows the trigger path instead of a fixed location. The instance that wins the lock runs the script; an instance that finds the lock held skips the transition silently, with no diagnostic, no retry and no wait. The lock is released when the script finishes, and the operating system releases it when the holding process dies, so a crashed watch cannot leave the path blocked. A lock that cannot be taken stops the script and reports one diagnostic instead of running unlocked. |
 | Stop | Pressing any key cancels the in-flight script and waits for it, so no orphan process survives the loop. |
 
 ## Writing a Script

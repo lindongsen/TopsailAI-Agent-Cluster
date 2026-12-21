@@ -26,6 +26,7 @@ The Server remains a router and the Endpoint remains the local authority. A chan
 | `S-04` | Operator and any installed binary | request to standard output | process argv and stdout | `internal/version` and each provider module |
 | `S-05` | TopsailAI Provider and Endpoint inventory | provider observation to standard inventory | Provider CLI stateless control action | `providers/topsailai` and `internal/protocol` |
 | `S-06` | Standalone CLI and Endpoint mutation authority | inventory read to immutable intent | Server HTTP read and command submission | `src/main/agent-cluster-cli` and `internal/endpoint` |
+| `S-07` | Two operator CLI processes on one trigger path | concurrent trigger attempt to exclusive run | operating-system file lock beside the trigger script | `internal/tui` |
 
 ## S-01 Established peer writes
 
@@ -239,3 +240,45 @@ The wire target and generation checks do not change. Existing automation may kee
 `--generation`. Positional generation spellings are intentionally removed because retaining them
 preserves the text/generation ambiguity this seam exists to eliminate. The interactive REPL remains
 unchanged.
+
+## S-07 Trigger path exclusivity
+
+### Exchanged semantics
+
+Two operator CLI processes on one host may arm `watch --trigger` on the same trigger script. The
+trigger path is the coordination key: before a script runs, the process takes a non-blocking
+exclusive operating-system file lock on a lock file in the directory of the configured trigger
+script. The process that wins the lock runs the script; a process that finds the lock held skips
+the transition silently, with no diagnostic, no retry and no wait.
+
+### Ownership
+
+The trigger path owns the lock, and the lock file lives beside the script, so a configured path
+carries its own lock instead of a fixed location. Each script has its own lock file, so two
+scripts in one directory do not block each other. The operating system owns the lock lifetime:
+the kernel releases it when the holding process dies, so no hand-written PID file is used and a
+crashed watch cannot leave the path blocked.
+
+### Invariants
+
+- At most one trigger run per trigger path is in flight at a time across processes.
+- The lock is released when the script finishes, before the in-flight slot is cleared.
+- The lock file is never removed, because unlinking it would let a second process lock a
+  different inode at the same path.
+- A lock that cannot be created or taken stops the script and reports one diagnostic; the script
+  never runs unlocked.
+- A transition that arrives while this same process's script is still running keeps the existing
+  dropped-overlap diagnostic.
+
+### Failure behavior
+
+Contention is not a failure: the losing process skips the transition with no diagnostic. A lock
+file that cannot be opened or locked is reported once through the existing de-duplicating
+diagnostic path, and the script does not run. A platform with no operating-system file lock
+fails closed the same way rather than running unlocked.
+
+### Compatibility rule
+
+The trigger command surface, the payload variables, the child environment whitelist, the timeout
+and the script execution contract do not change. The lock file is hidden and ends in `.lock`, so
+a trigger directory that is also a repository ignores it without a second rule.

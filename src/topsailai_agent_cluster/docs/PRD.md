@@ -44,6 +44,7 @@ Agent Cluster must bound channel writes, report slow and failed writes without e
 | `PRD-M02` | One version document reported by every binary | active | `internal/version` and each provider module |
 | `PRD-M03` | Session list shows each agent's LLM activity from the periodic inventory | active | `internal/protocol`, `providers/topsailai`, `internal/tui` |
 | `PRD-M04` | Standalone mutations resolve live-process generation without positional generation arguments | active | `src/main/agent-cluster-cli` |
+| `PRD-M05` | One trigger run per trigger path across concurrent watch instances | active | `internal/tui` |
 
 ## PRD-M02 One version document reported by every binary
 
@@ -144,6 +145,30 @@ Acceptance criteria:
   but the standalone human-readable surface emits a direct diagnostic explaining that no mutation ran
   and that automatic resolution is available.
 - Interactive REPL grammar and behavior do not change.
+
+## PRD-M05 One trigger run per trigger path
+
+Two interactive `watch --trigger` instances that name the same trigger script must not both run
+it for the same transition. Before a trigger runs, the instance takes a non-blocking exclusive
+operating-system file lock whose file lives beside the trigger script, so the lock follows the
+configurable trigger path instead of a fixed location. The instance that wins the lock runs the
+script; an instance that finds the lock held skips the transition silently, with no diagnostic,
+no retry and no wait. The lock is released when the script finishes, and the operating system
+releases it when the holding process dies, so a crashed watch cannot leave the trigger path
+blocked.
+
+Acceptance criteria:
+
+- Two watch instances armed on the same trigger script observe the same transition, and exactly
+  one runs the script while the other skips it without a diagnostic.
+- The lock file is created in the directory of the configured trigger script, not at a fixed
+  path, and two different scripts in one directory do not block each other.
+- The lock is released when the script finishes, so a later transition runs again.
+- A process that dies while holding the lock does not leave the trigger path blocked.
+- A lock that cannot be created or taken stops the script and reports one diagnostic naming the
+  lock failure, instead of running the script unlocked.
+- A transition that arrives while this same instance's script is still running keeps the
+  existing dropped-overlap diagnostic.
 
 ## Priority
 

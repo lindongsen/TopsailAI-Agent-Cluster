@@ -82,6 +82,15 @@ func triggerRow(endpointID, clusterSessionID, generation, state string) SessionR
 	}
 }
 
+// triggerScriptPath returns a trigger script path inside the test's own
+// temporary directory. The controller takes a lock file beside the script, so a
+// fixed path such as /tmp/run.trigger would write outside the test's temporary
+// directory and let two tests share one lock.
+func triggerScriptPath(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), "run.trigger")
+}
+
 // TestShouldTriggerOnlyFiresOnRunningToWaitingInput pins the single transition
 // the mechanism watches today. Every other pair must stay silent, because a
 // trigger that fires on a state rather than a transition would fire on every
@@ -532,7 +541,7 @@ func TestWatchControllerRunsTriggerOnTransition(t *testing.T) {
 	controller := newWatchController(context.Background(), stub, "", watchRequest{
 		Interval:      time.Second,
 		TriggerSet:    true,
-		TriggerScript: "/tmp/run.trigger",
+		TriggerScript: triggerScriptPath(t),
 	}, ticks.ticker, ColorPolicy{}, staticLayout(TableLayout{}), recorder)
 	defer controller.Stop()
 	waitForResult(t, controller)
@@ -583,7 +592,7 @@ func TestWatchControllerDropsTransitionWhileScriptRuns(t *testing.T) {
 	controller := newWatchController(context.Background(), stub, "", watchRequest{
 		Interval:      time.Second,
 		TriggerSet:    true,
-		TriggerScript: "/tmp/run.trigger",
+		TriggerScript: triggerScriptPath(t),
 	}, ticks.ticker, ColorPolicy{}, staticLayout(TableLayout{}), recorder)
 	defer controller.Stop()
 	waitForResult(t, controller)
@@ -616,7 +625,7 @@ func TestWatchControllerReportsScriptFailure(t *testing.T) {
 	controller := newWatchController(context.Background(), stub, "", watchRequest{
 		Interval:      time.Second,
 		TriggerSet:    true,
-		TriggerScript: "/tmp/run.trigger",
+		TriggerScript: triggerScriptPath(t),
 	}, ticks.ticker, ColorPolicy{}, staticLayout(TableLayout{}), recorder)
 	defer controller.Stop()
 	waitForResult(t, controller)

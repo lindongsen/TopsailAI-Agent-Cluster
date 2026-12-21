@@ -475,7 +475,7 @@ observes whatever the Endpoint last collected rather than subscribing to provide
 events. A caller that needs unattended reaction belongs in the Endpoint or in the
 provider's own hook surface, not in a client-side loop.
 
-Three properties keep the addition from turning `watch` into a second automation
+Four properties keep the addition from turning `watch` into a second automation
 surface:
 
 - The trigger fires only on a real transition. The first observation of a session
@@ -490,6 +490,16 @@ surface:
   the client process holds every Endpoint token. A trigger script receives the
   documented `AGENT_CLUSTER_*` payload and nothing else, so a notification script
   never receives a cluster credential it did not ask for.
+- Two watch instances armed on the same trigger script do not both run it. Before a
+  script runs, the instance takes a non-blocking exclusive operating-system file
+  lock on a lock file in the directory of the configured trigger script, so the
+  lock follows the trigger path instead of a fixed location. The instance that wins
+  the lock runs the script; an instance that finds the lock held skips the
+  transition silently, with no diagnostic, no retry and no wait. The lock is
+  released when the script finishes, and the operating system releases it when the
+  holding process dies, so a crashed watch cannot leave the path blocked. A lock
+  that cannot be taken stops the script and reports one diagnostic instead of
+  running unlocked.
 
 The delay is the Endpoint collection interval, not the watch interval, and a
 transition that completes between two collections is never observed. That is a

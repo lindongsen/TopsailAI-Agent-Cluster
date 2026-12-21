@@ -356,7 +356,22 @@ func (c *watchController) fireTriggers(rows []SessionRow) {
 			c.publishFailure(fmt.Errorf("trigger script %q is still running, so one %s transition was dropped", filepath.Base(c.request.TriggerScript), event.State))
 			continue
 		}
-		c.runTrigger(event)
+		// The trigger path is shared by every watch instance that names the same
+		// script, so the run is guarded by an operating-system file lock beside
+		// the script. An instance that finds the lock held skips this transition
+		// silently: the instance that won the lock is already running the script
+		// for the same path, and a second run would duplicate the notification.
+		release, acquired, err := tryLockTriggerPath(c.request.TriggerScript)
+		if err != nil {
+			c.endTrigger()
+			c.publishFailure(err)
+			continue
+		}
+		if !acquired {
+			c.endTrigger()
+			continue
+		}
+		c.runTrigger(event, release)
 	}
 }
 
@@ -372,25 +387,40 @@ func (c *watchController) beginTrigger() bool {
 	return true
 }
 
+// endTrigger releases the in-flight slot and closes its done channel. A caller
+// that claimed the slot and then could not run the script calls it to leave the
+// controller exactly as it found it, and a finished run calls it so Stop stops
+// waiting.
+func (c *watchController) endTrigger() {
+	c.mu.Lock()
+	done := c.triggerDone
+	c.triggerBusy = false
+	c.triggerDone = nil
+	c.mu.Unlock()
+	if done != nil {
+		close(done)
+	}
+}
+
 // runTrigger executes one script on its own goroutine and releases the in-flight
 // slot when it finishes. It must not run on the collection goroutine: a script
 // that blocks for its whole lifetime would otherwise stall the next collection
 // and freeze the table the operator is watching. A failure is reported once
 // through the same de-duplicating path as a collection failure, so a script that
 // fails on every transition cannot flood the terminal.
-func (c *watchController) runTrigger(event TriggerEvent) {
+//
+// release drops the trigger path lock taken before the run. It is called as
+// soon as the script returns, before the in-flight slot is cleared, so a caller
+// that waits for the slot also observes the path unlocked; the deferred call
+// covers a panic in the runner, and release is idempotent.
+func (c *watchController) runTrigger(event TriggerEvent, release func()) {
 	path := c.request.TriggerScript
 	runner := c.runner
 	go func() {
+		defer release()
 		err := runner.RunTrigger(c.ctx, path, triggerEnvironment(event))
-		c.mu.Lock()
-		done := c.triggerDone
-		c.triggerBusy = false
-		c.triggerDone = nil
-		c.mu.Unlock()
-		if done != nil {
-			close(done)
-		}
+		release()
+		c.endTrigger()
 		if err != nil {
 			c.publishFailure(err)
 		}
