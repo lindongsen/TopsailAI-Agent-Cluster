@@ -516,28 +516,32 @@ func writeStatusSummary(out io.Writer, rows []SessionRow, policy ColorPolicy) er
 	return err
 }
 
-// llmSummary aggregates the LLM column below the table. The request rate is
-// summed because rates are additive, while the p95 stays the worst (maximum)
-// session instead of an average: a p95 is a per-process quantile and averaging
-// quantiles across sessions is not a quantile of anything, so an average would
-// describe a latency no session measured. A component measured by no row is
-// omitted rather than rendered as zero, because zero is a measurement nobody
-// made. The value carries its own max marker, so it can never be read as an
-// average.
+// llmSummary aggregates the LLM column below the table over the running
+// sessions only: a session that is not running is not issuing model requests,
+// so its last measured value would describe a process that is no longer live.
+// The request rate is summed because rates are additive. The p95 values feed an
+// arithmetic mean, with the maximum and minimum reported beside it so the spread
+// of the individual sessions stays visible. A p95 is a per-process quantile, so
+// this mean is not a quantile of the merged samples; the avg label keeps that
+// reading honest. A component measured by no running row is omitted rather than
+// rendered as zero, because zero is a measurement nobody made.
 type llmSummary struct {
 	rateSum  int
 	rateRows int
-	p95MaxMS int64
+	p95SumMS int64
 	p95Rows  int
+	p95MaxMS int64
+	p95MinMS int64
 }
 
-// summarizeLLM aggregates the measured rate and p95 of every row. Each row is
-// counted once, so a member row that shares its parent process is its own row
-// in the table and therefore contributes its own measurement.
+// summarizeLLM aggregates the measured rate and p95 of every running row. Each
+// running row is counted once, so a member row that shares its parent process is
+// its own row in the table and therefore contributes its own measurement. A row
+// whose liveness was not verified is not running, so it never contributes.
 func summarizeLLM(rows []SessionRow) llmSummary {
 	summary := llmSummary{}
 	for _, row := range rows {
-		if row.LLMActivity == nil {
+		if rowState(row) != protocol.SessionStateRunning || row.LLMActivity == nil {
 			continue
 		}
 		if row.LLMActivity.RequestsPerMinute != nil {
@@ -545,24 +549,33 @@ func summarizeLLM(rows []SessionRow) llmSummary {
 			summary.rateRows++
 		}
 		if row.LLMActivity.RequestP95MS != nil {
-			summary.p95Rows++
-			if *row.LLMActivity.RequestP95MS > summary.p95MaxMS {
-				summary.p95MaxMS = *row.LLMActivity.RequestP95MS
+			value := *row.LLMActivity.RequestP95MS
+			if summary.p95Rows == 0 || value > summary.p95MaxMS {
+				summary.p95MaxMS = value
 			}
+			if summary.p95Rows == 0 || value < summary.p95MinMS {
+				summary.p95MinMS = value
+			}
+			summary.p95SumMS += value
+			summary.p95Rows++
 		}
 	}
 	return summary
 }
 
 // llmSummaryText renders the summary components in one plain string, or "" when
-// no row measured either component.
+// no running row measured either component.
 func llmSummaryText(summary llmSummary) string {
-	parts := make([]string, 0, 2)
+	parts := make([]string, 0, 4)
 	if summary.rateRows > 0 {
 		parts = append(parts, "rpm="+strconv.Itoa(summary.rateSum))
 	}
 	if summary.p95Rows > 0 {
-		parts = append(parts, "p95max="+formatP95Seconds(summary.p95MaxMS))
+		average := float64(summary.p95SumMS) / float64(summary.p95Rows) / 1000
+		parts = append(parts,
+			"p95avg="+formatSeconds(average),
+			"p95max="+formatP95Seconds(summary.p95MaxMS),
+			"p95min="+formatP95Seconds(summary.p95MinMS))
 	}
 	if len(parts) == 0 {
 		return ""
@@ -879,11 +892,17 @@ func llmActivityCell(row SessionRow) string {
 	return strings.Join(parts, " ")
 }
 
-// formatP95Seconds renders a millisecond duration as seconds with one decimal
-// place, so "18.2" means 18200 ms and a half-second latency is not rounded to
-// the same text as a zero one.
+// formatSeconds renders a duration in seconds as whole seconds with no decimal
+// point. Only the display rounds: the measured millisecond value stays exact in
+// the protocol and in the persisted inventory, so nothing downstream loses
+// precision.
+func formatSeconds(seconds float64) string {
+	return strconv.FormatFloat(seconds, 'f', 0, 64) + "s"
+}
+
+// formatP95Seconds renders a millisecond duration as displayed whole seconds.
 func formatP95Seconds(milliseconds int64) string {
-	return strconv.FormatFloat(float64(milliseconds)/1000, 'f', 1, 64) + "s"
+	return formatSeconds(float64(milliseconds) / 1000)
 }
 
 // dataStatus combines collection outcome and data freshness for table display.

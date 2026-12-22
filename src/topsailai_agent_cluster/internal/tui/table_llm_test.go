@@ -16,8 +16,8 @@ func int64Ptr(value int64) *int64 { return &value }
 // The two components are independent measurements, so the cell prints each one
 // only when it was measured: an absent component is omitted rather than replaced
 // by a zero, because zero is a measurement nobody made. A summary with nothing
-// measured renders a dash, and the p95 is printed in seconds at one decimal place
-// so a sub-second latency is not rounded to the same text as a zero one.
+// measured renders a dash, and the p95 is printed as displayed whole seconds:
+// only the display rounds, the protocol keeps milliseconds.
 func TestLLMActivityCellRendersRateAndP95(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -28,7 +28,7 @@ func TestLLMActivityCellRendersRateAndP95(t *testing.T) {
 		{
 			name: "rate and p95 render together",
 			row:  SessionRow{LLMActivity: &protocol.LLMActivity{RequestsPerMinute: intPtr(3), RequestP95MS: int64Ptr(18200)}},
-			want: "3/m 18.2s",
+			want: "3/m 18s",
 		},
 		{
 			name: "measured zero rate is not a dash",
@@ -38,12 +38,12 @@ func TestLLMActivityCellRendersRateAndP95(t *testing.T) {
 		{
 			name: "p95 only omits the absent rate",
 			row:  SessionRow{LLMActivity: &protocol.LLMActivity{RequestP95MS: int64Ptr(500)}},
-			want: "0.5s",
+			want: "0s",
 		},
 		{
 			name: "a measured zero p95 is printed",
 			row:  SessionRow{LLMActivity: &protocol.LLMActivity{RequestsPerMinute: intPtr(3), RequestP95MS: int64Ptr(0)}},
-			want: "3/m 0.0s",
+			want: "3/m 0s",
 		},
 		{
 			name: "failures append in fixed order",
@@ -51,7 +51,7 @@ func TestLLMActivityCellRendersRateAndP95(t *testing.T) {
 				RequestsPerMinute: intPtr(3), RequestP95MS: int64Ptr(18200),
 				RequestFailures5M: intPtr(2), ToolCallFailures5M: intPtr(3), ContentMistakes5M: intPtr(4),
 			}},
-			want: "3/m 18.2s ERR/5m:2,3,4",
+			want: "3/m 18s ERR/5m:2,3,4",
 		},
 		{
 			name: "a summary that measured neither component is a dash",
@@ -117,8 +117,8 @@ func TestLLMColumnRendersInTable(t *testing.T) {
 		t.Fatalf("unmeasured llm cell=%q want=-", got)
 	}
 	present := strings.Split(lines[4], " │ ")
-	if got := strings.TrimSpace(present[llmIndex]); got != "3/m 18.2s" {
-		t.Fatalf("measured llm cell=%q want=3/m 18.2s", got)
+	if got := strings.TrimSpace(present[llmIndex]); got != "3/m 18s" {
+		t.Fatalf("measured llm cell=%q want=3/m 18s", got)
 	}
 }
 
@@ -163,10 +163,10 @@ func TestLLMFailureSuffixColoring(t *testing.T) {
 	if err := RenderTable(&plain, &diagnostics, []SessionRow{row}, nil, TableOptions{Full: true}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(colored.String(), ansiGreen+"3/m 18.2s "+ansiReset+ansiRed+"ERR/5m:2,3,4"+ansiReset) {
+	if !strings.Contains(colored.String(), ansiGreen+"3/m 18s "+ansiReset+ansiRed+"ERR/5m:2,3,4"+ansiReset) {
 		t.Fatalf("failure suffix is not isolated in red: %q", colored.String())
 	}
-	if strings.Contains(colored.String(), ansiRed+"3/m") || strings.Contains(colored.String(), ansiRed+"18.2s") {
+	if strings.Contains(colored.String(), ansiRed+"3/m") || strings.Contains(colored.String(), ansiRed+"18s") {
 		t.Fatalf("rate or p95 is red: %q", colored.String())
 	}
 	cell := tableCells(row, time.UTC)[columnLLM]
@@ -178,7 +178,7 @@ func TestLLMFailureSuffixColoring(t *testing.T) {
 	if err := writeTableCell(&plainCell, cell, column, "running", ansiGreen, ColorPolicy{}); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := stripANSI(coloredCell.String()), plainCell.String(); got != want || want != "3/m 18.2s ERR/5m:2,3,4" {
+	if got, want := stripANSI(coloredCell.String()), plainCell.String(); got != want || want != "3/m 18s ERR/5m:2,3,4" {
 		t.Fatalf("colored and plain visible cells differ: colored=%q plain=%q", got, want)
 	}
 	if strings.Contains(plain.String(), "\x1b[") {
@@ -224,7 +224,7 @@ func TestNarrowLLMFailureSuffixUsesTheSameColorRule(t *testing.T) {
 	if err := writeNarrowTable(&output, [][]string{{cell}}, [][]string{{"running"}}, []string{ansiGreen}, columns, 54, ColorPolicy{Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), ansiGreen+"3/m 18.2s "+ansiReset+ansiRed+"ERR/5m:2,3,4"+ansiReset) {
+	if !strings.Contains(output.String(), ansiGreen+"3/m 18s "+ansiReset+ansiRed+"ERR/5m:2,3,4"+ansiReset) {
 		t.Fatalf("narrow suffix is not isolated in red: %q", output.String())
 	}
 }

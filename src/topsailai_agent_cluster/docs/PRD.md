@@ -104,10 +104,11 @@ summary also carries the observation time.
 Acceptance criteria:
 
 - A session whose Provider reported rate and duration shows both components in their existing
-  order, for example `3/m 18.2s`.
+  order, for example `3/m 18s`. Only the display rounds the duration to whole seconds; the
+  measured millisecond value stays exact in the protocol and the persisted inventory.
 - If any trailing-five-minute count is non-zero, the LLM cell appends all three positions in
   request-failure, tool-call-failure, content-mistake order, for example
-  `3/m 18.2s ERR/5m:2,3,4`. If all three measured counts are zero, the suffix is omitted.
+  `3/m 18s ERR/5m:2,3,4`. If all three measured counts are zero, the suffix is omitted.
 - On color-capable output, the complete `ERR/5m:2,3,4` suffix is red while rate and duration
   keep the row color. Color-disabled, non-terminal, and redirected output contains the same
   visible text without ANSI sequences.
@@ -119,7 +120,18 @@ Acceptance criteria:
 - The Provider-neutral protocol carries only normalized field names and bounds; provider field
   locations and seconds-to-milliseconds conversion stay inside the Provider project.
 - The LLM column is part of the brief column set used by `list --brief` and `lb`.
-- Below the table, one dim summary line aggregates the LLM column: request rates are summed, while the p95 is the worst session value instead of an average, because a p95 is a per-process quantile whose mean is not a quantile of anything and would describe a latency no session measured. It reads `LLM(rpm=<sum>,p95max=<seconds>s)`, omits a component no row measured, and is absent when no row measured either component. It is emitted only when the layout prints the LLM column, so a layout without that column never summarises it.
+- Below the table, one dim summary line aggregates the LLM column over the running sessions
+  only: a session that is not running (waiting_input, idle, unknown, and so on) issues no
+  model requests, so it contributes neither rate nor p95. Request rates are summed. The p95
+  values are added and divided by their count for an arithmetic mean, reported together with
+  the maximum and minimum of the individual sessions so the spread stays visible; a p95 is a
+  per-process quantile, so this mean is not a quantile of the merged samples, which is why it
+  carries the `avg` label. It reads
+  `LLM(rpm=<sum>,p95avg=<seconds>s,p95max=<seconds>s,p95min=<seconds>s)`, omits a component
+  no running row measured, and is absent when no running row measured either component. Only
+  the display rounds a duration to whole seconds; the protocol and persisted inventory keep
+  milliseconds. It is emitted only when the layout prints the LLM column, so a layout without
+  that column never summarises it.
 
 ## PRD-M04 Standalone generation resolution
 
