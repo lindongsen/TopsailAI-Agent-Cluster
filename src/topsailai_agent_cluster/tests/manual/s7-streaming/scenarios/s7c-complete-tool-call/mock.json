@@ -1,0 +1,16 @@
+{
+  "tool_call_responses": [
+    [
+      {"id": "call_s7c_complete_1", "type": "function",
+       "function": {"name": "time_tool-get_local_time", "arguments": "{}"}}
+    ],
+    null
+  ],
+  "tool_call_response_content": "[{\"step_name\": \"thought\", \"raw_text\": \"checking local time\"}]",
+  "complete_response_replies": [
+    "[{\"step_name\": \"thought\", \"raw_text\": \"checking local time\"}]",
+    "[{\"step_name\": \"final_answer\", \"raw_text\": \"s7c complete tool call done\"}]"
+  ],
+  "request_body_capacity": 32,
+  "lifecycle_capacity": 32
+}

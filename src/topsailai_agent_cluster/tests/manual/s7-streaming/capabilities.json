@@ -1,0 +1,386 @@
+{
+  "revision": "topsailai-v1",
+  "capabilities": [
+    {
+      "name": "message.send",
+      "version": "v1",
+      "target_kinds": [
+        "session"
+      ],
+      "safety_class": "mutating",
+      "required_permission": "send_message"
+    },
+    {
+      "name": "context.inject",
+      "version": "v1",
+      "target_kinds": [
+        "session"
+      ],
+      "safety_class": "mutating",
+      "required_permission": "send_message"
+    },
+    {
+      "name": "execution.interrupt",
+      "version": "v1",
+      "target_kinds": [
+        "session"
+      ],
+      "safety_class": "mutating",
+      "required_permission": "control"
+    },
+    {
+      "name": "agent.start",
+      "version": "v1",
+      "target_kinds": [
+        "endpoint"
+      ],
+      "safety_class": "mutating",
+      "required_permission": "control"
+    },
+    {
+      "name": "agent.resume",
+      "version": "v1",
+      "target_kinds": [
+        "session"
+      ],
+      "safety_class": "mutating",
+      "required_permission": "control"
+    },
+    {
+      "name": "agent.stop",
+      "version": "v1",
+      "target_kinds": [
+        "session"
+      ],
+      "safety_class": "mutating",
+      "required_permission": "control"
+    },
+    {
+      "name": "agent.drive.start",
+      "version": "v1",
+      "target_kinds": [
+        "session"
+      ],
+      "safety_class": "mutating",
+      "required_permission": "control"
+    },
+    {
+      "name": "agent.drive.stop",
+      "version": "v1",
+      "target_kinds": [
+        "session"
+      ],
+      "safety_class": "mutating",
+      "required_permission": "control"
+    },
+    {
+      "name": "workspace.clean",
+      "version": "v1",
+      "target_kinds": [
+        "session"
+      ],
+      "safety_class": "mutating",
+      "required_permission": "control"
+    },
+    {
+      "name": "command.exec",
+      "version": "1",
+      "target_kinds": [
+        "session",
+        "endpoint"
+      ],
+      "safety_class": "mutating",
+      "required_permission": "control"
+    },
+    {
+      "name": "agent.model.select",
+      "version": "v1",
+      "target_kinds": [
+        "session"
+      ],
+      "safety_class": "mutating",
+      "required_permission": "control"
+    },
+    {
+      "name": "agent.model.set",
+      "version": "v1",
+      "target_kinds": [
+        "endpoint"
+      ],
+      "safety_class": "mutating",
+      "required_permission": "control"
+    },
+    {
+      "name": "project.list",
+      "version": "v1",
+      "target_kinds": [
+        "endpoint"
+      ],
+      "safety_class": "read_only",
+      "required_permission": "view"
+    },
+    {
+      "name": "project.add",
+      "version": "v1",
+      "target_kinds": [
+        "endpoint"
+      ],
+      "safety_class": "mutating",
+      "required_permission": "control"
+    },
+    {
+      "name": "project.remove",
+      "version": "v1",
+      "target_kinds": [
+        "project"
+      ],
+      "safety_class": "mutating",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.agent.llm",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.agent.messages",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.agent.models",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.agent.tokens",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.agent.tools",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.call_instruction",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.clear_interrupt",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.clear_pause",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.ctx.clear",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.ctx.del_msg",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.ctx.history",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.ctx.search",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.ctx.summarize",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.env.set",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.env.get",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.get_runtime_messages",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.get_session_messages",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.git.branch",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.git.diff",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.git.log",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.git.remote",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.git.show",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.git.status",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.git.tag",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.hard_interrupt",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.heartbeat",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.llm_control",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.pause",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.session.clear_interrupt",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.session.heartbeat",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.session.instruction",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.session.interrupt",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.session.llm",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.session.messages",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.session.pause",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.session.rename",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.session.runtime_messages",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.session.soft_interrupt",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.session.unpause",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.skill.hooks",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.skill.load",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.skill.show",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.skill.unload",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.skill_repo.list",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.soft_interrupt",
+      "version": "v1",
+      "required_permission": "control"
+    },
+    {
+      "name": "ctl.stat.tool_call",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.stat.tool_call_errors",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.stat.tool_call_log",
+      "version": "v1",
+      "required_permission": "read_output"
+    },
+    {
+      "name": "ctl.stat.tool_call_reset",
+      "version": "v1",
+      "required_permission": "control"
+    }
+  ]
+}

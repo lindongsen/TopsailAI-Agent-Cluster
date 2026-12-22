@@ -1,0 +1,14 @@
+{
+  "stream_response_chunks": [
+    [
+      "[{\"step_name\": \"final_answer\", \"raw_",
+      "text\": \"s7b cut short",
+      "answer\"}]"
+    ]
+  ],
+  "faults": {
+    "disconnect_after_first_chunk": [1]
+  },
+  "request_body_capacity": 32,
+  "lifecycle_capacity": 32
+}

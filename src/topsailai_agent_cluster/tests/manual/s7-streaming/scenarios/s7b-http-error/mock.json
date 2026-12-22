@@ -1,0 +1,11 @@
+{
+  "stream_response_chunks": [
+    ["[{\"step_name\": \"final_answer\", \"raw_text\": \"s7b http error then retry\"}]"],
+    ["[{\"step_name\": \"final_answer\", \"raw_text\": \"s7b http error then retry\"}]"]
+  ],
+  "stream_http_error_responses": [
+    [500, "s7b scripted http error"]
+  ],
+  "request_body_capacity": 32,
+  "lifecycle_capacity": 32
+}

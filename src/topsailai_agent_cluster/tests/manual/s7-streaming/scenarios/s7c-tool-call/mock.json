@@ -1,0 +1,15 @@
+{
+  "stream_response_chunks": [
+    [],
+    ["[{\"step_name\": \"final_answer\", \"raw_text\": \"s7c streamed tool call done\"}]"]
+  ],
+  "stream_tool_call_deltas": [
+    [
+      {"tool_calls": [{"index": 0, "id": "call_s7c_1", "type": "function",
+                       "function": {"name": "time_tool-get_local_time", "arguments": "{}"}}]}
+    ],
+    null
+  ],
+  "request_body_capacity": 32,
+  "lifecycle_capacity": 32
+}

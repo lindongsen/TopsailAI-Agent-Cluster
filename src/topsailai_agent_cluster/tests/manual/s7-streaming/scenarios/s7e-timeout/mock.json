@@ -1,0 +1,9 @@
+{
+  "stream_response_chunks": [
+    ["[{\"step_name\": \"final_answer\", \"raw_text\": \"s7e never arrives\"}]"],
+    ["[{\"step_name\": \"final_answer\", \"raw_text\": \"s7e after resume\"}]"]
+  ],
+  "first_chunk_delays": [30, 0],
+  "request_body_capacity": 32,
+  "lifecycle_capacity": 32
+}

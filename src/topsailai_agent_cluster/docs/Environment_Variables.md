@@ -824,7 +824,7 @@ and remove it.
 | `BDD_BUILD_DIR` | `Makefile` | `.tmp/test-build` | Passed to the BDD suite as `AGENT_CLUSTER_TEST_BUILD_DIR` |
 | `TEST_TMP_DIR` | `Makefile` | `.tmp/test-tmp` | Passed to every test target as `TMPDIR` |
 | `AGENT_CLUSTER_TEST_PROVIDER_TOPSAILAI_SOURCE_ROOT` | `providers/topsailai/src/repopath_test.go` | unset | TopsailAI project source root for the provider guards that read the business CLI |
-| `TOPSAILAI_REPO` | `tests/manual/s5-real-start/*`, `tests/manual/s6-lifecycle/*` | unset (required) | TopsailAI source root for the manual real-provider harnesses; the script refuses to start when unset |
+| `TOPSAILAI_REPO` | `tests/manual/s5-real-start/*`, `tests/manual/s6-lifecycle/*`, `tests/manual/s7-streaming/*` | unset (required) | TopsailAI source root for the manual real-provider harnesses; the script refuses to start when unset |
 | `TOPSAILAI_PYTHON` | same | unset (required) | `python3` interpreter (3.9 or newer) used to launch the loopback mock LLM wrapper and the harness helpers |
 
 `AGENT_CLUSTER_TEST_BUILD_DIR` and `BDD_BUILD_DIR` default to the same path on
@@ -858,7 +858,7 @@ and names the variable, so a machine without the checkout reports a visible skip
 instead of a failure unrelated to the code under test.
 
 `TOPSAILAI_REPO` and `TOPSAILAI_PYTHON` are read by the manual harnesses under
-`tests/manual/s5-real-start/` and `tests/manual/s6-lifecycle/`, which drive the real TopsailAI
+`tests/manual/s5-real-start/`, `tests/manual/s6-lifecycle/` and `tests/manual/s7-streaming/`, which drive the real TopsailAI
 business CLI through tmux. Neither has a default: a personal absolute path committed into a script is a
 site value, and a wrong default would silently run the harness against a checkout nobody chose, so the
 scripts refuse to start and name the variable. The provider guards above use a different rule because

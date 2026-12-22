@@ -1,0 +1,23 @@
+{
+  "stream_response_chunks": [
+    ["[{\"step_name\": \"final_answer\", \"raw_text\": \"s7b after retry\"}]"],
+    ["[{\"step_name\": \"final_answer\", \"raw_text\": \"s7b after retry\"}]"],
+    ["[{\"step_name\": \"final_answer\", \"raw_text\": \"s7b after sse error\"}]"],
+    ["[{\"step_name\": \"final_answer\", \"raw_text\": \"s7b cut short\"}]"]
+  ],
+  "stream_http_error_responses": [
+    [500, "s7b scripted http error"]
+  ],
+  "stream_error_messages": [
+    null,
+    null,
+    "s7b scripted sse error",
+    null
+  ],
+  "faults": {
+    "missing_done": [3],
+    "disconnect_after_first_chunk": [4]
+  },
+  "request_body_capacity": 32,
+  "lifecycle_capacity": 32
+}

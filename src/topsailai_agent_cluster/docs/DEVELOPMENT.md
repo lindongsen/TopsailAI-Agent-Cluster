@@ -204,11 +204,12 @@ product prefix. It is listed with the other test-only variables in `Environment_
 ## Manual harnesses
 
 `tests/manual/` holds the suites that drive real processes through tmux: the live-tmux service
-starter, the S4 mutation harness, the S5 real-start harness and the S6 lifecycle harness. They are not
+starter, the S4 mutation harness, the S5 real-start harness, the S6 lifecycle harness and the S7
+streaming harness. They are not
 part of any `make` target, because they start real Server, Endpoint, Provider and business-CLI
 processes and need an operator watching the run.
 
-The S5 and S6 harnesses drive the real TopsailAI business CLI, so they need two variables and refuse
+The S5, S6 and S7 harnesses drive the real TopsailAI business CLI, so they need two variables and refuse
 to start when either is unset:
 
 | Variable | Meaning |
