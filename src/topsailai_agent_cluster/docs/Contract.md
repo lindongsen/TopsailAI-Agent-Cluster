@@ -27,6 +27,7 @@ The Server remains a router and the Endpoint remains the local authority. A chan
 | `S-05` | TopsailAI Provider and Endpoint inventory | provider observation to standard inventory | Provider CLI stateless control action | `providers/topsailai` and `internal/protocol` |
 | `S-06` | Standalone CLI and Endpoint mutation authority | inventory read to immutable intent | Server HTTP read and command submission | `src/main/agent-cluster-cli` and `internal/endpoint` |
 | `S-07` | Two operator CLI processes on one trigger path | concurrent trigger attempt to exclusive run | operating-system file lock beside the trigger script | `internal/tui` |
+| `S-08` | Endpoint and preferred Server channel listener | Endpoint probe to liveness answer | authenticated HTTPS GET of the channel listener's `/healthz` route | `internal/channel` |
 
 ## S-01 Established peer writes
 
@@ -282,3 +283,43 @@ fails closed the same way rather than running unlocked.
 The trigger command surface, the payload variables, the child environment whitelist, the timeout
 and the script execution contract do not change. The lock file is hidden and ends in `.lock`, so
 a trigger directory that is also a repository ignores it without a second rule.
+
+## S-08 Preferred Server liveness probe
+
+### Exchanged semantics
+
+The Endpoint's configured addresses are channel addresses, and the channel listener
+answers a plain `GET /healthz` with `200` and `{"status":"alive"}` before the
+WebSocket upgrade. The probe asks only whether the preferred Server is alive; it
+carries the same client certificate the dial presents, because the channel listener
+requires it, and it never installs a channel link.
+
+### Ownership
+
+The Endpoint owns the probe cadence and the decision to return. The Server owns the
+answer: the route reports liveness only, the same question the API listener's
+`/healthz` answers, and it does not report readiness, storage health, or admission.
+
+### Invariants
+
+- The probe is bounded to 5 seconds, so a Server that accepts a connection and never
+  answers cannot hold the loop open.
+- The probe never creates a peer, a generation, or a pending request.
+- A healthy answer closes the current link; the existing reconnect walks the ordered
+  address list from the first entry, so a first Server that answers a probe but
+  refuses the channel falls through to the next address.
+- The probe runs only while the Endpoint is attached to an address that is not the
+  first configured one, and only when at least two addresses are configured.
+
+### Failure behavior
+
+A probe that fails, times out, or is refused is not an error: the Endpoint stays on
+the Server it is attached to and probes again at the next interval. A probe that
+succeeds while the Endpoint is already on the preferred address does nothing.
+
+### Compatibility rule
+
+The channel frame schemas, the handshake, the fencing rules, the address list
+semantics and the existing reconnect path do not change. The route is additive: a
+Server that does not serve it answers the upgrade refusal it answered before, which
+the probe reads as "not healthy yet".

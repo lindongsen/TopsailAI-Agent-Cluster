@@ -18,6 +18,14 @@ CHANNEL_ADDRESS=wss://127.0.0.1:53943
 # the endpoint moves to the next instead of staying offline. Order is the
 # preference, and this list takes precedence over CHANNEL_ADDRESS above.
 # CHANNEL_ADDRESSES=wss://server-a:53943,wss://server-b:53943
+# Return to the first address in CHANNEL_ADDRESSES once that Server answers
+# again. On by default, because an Endpoint that failed over to a secondary
+# Server otherwise stays there for the life of the process. Set to false to
+# keep the Endpoint on whichever Server it reached.
+# CHANNEL_FAILBACK_ENABLED=true
+# How often the first address is probed while the Endpoint is attached to
+# another one, as a Go duration. A non-positive value is rejected at startup.
+# CHANNEL_FAILBACK_INTERVAL=30s
 # The operator CLI on this node is configured separately, by
 # agent-cluster-node-setup or by hand. This file deliberately carries no CLI
 # credential: the Endpoint daemon never reads one, and the Endpoint verifies its

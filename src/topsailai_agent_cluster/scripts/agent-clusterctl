@@ -389,6 +389,12 @@ function build_role_args() {
         # The list is forwarded only when set, so a single-address deployment
         # keeps exactly the argument vector it had before.
         [ -n "${CHANNEL_ADDRESSES:-}" ] && ROLE_ARGS+=(--channel-addresses "${CHANNEL_ADDRESSES}")
+        # Failback is forwarded only when set, so a node that names neither key
+        # keeps the binary's own default, which is failback on. A node that
+        # turns it off must say so here, because the binary cannot tell an
+        # unset key from a deliberate default.
+        [ -n "${CHANNEL_FAILBACK_ENABLED:-}" ] && ROLE_ARGS+=(--channel-failback-enabled "${CHANNEL_FAILBACK_ENABLED}")
+        [ -n "${CHANNEL_FAILBACK_INTERVAL:-}" ] && ROLE_ARGS+=(--channel-failback-interval "${CHANNEL_FAILBACK_INTERVAL}")
         # The allowlist is optional. Without it the endpoint refuses command.exec
         # rather than falling back to an unrestricted shell.
         [ -n "${COMMAND_ALLOWLIST_FILE:-}" ] && ROLE_ARGS+=(--command-allowlist-file "${COMMAND_ALLOWLIST_FILE}")

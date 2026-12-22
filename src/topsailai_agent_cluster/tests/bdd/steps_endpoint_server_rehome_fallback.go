@@ -60,17 +60,23 @@ const heartbeatTimeoutLog = "heartbeat acknowledgement timed out"
 //     Endpoint decided the Server was unhealthy;
 //   - the log is the only place a reconnect, a refused address or a heartbeat
 //     timeout is observable.
-func startFallbackCluster() error {
+func startFallbackCluster(failbackDisabled bool) error {
 	if activeTest == nil {
 		return fmt.Errorf("active BDD test is not initialized")
 	}
-	cluster, err := harness.StartCluster(activeTest, harness.ClusterOptions{
+	options := harness.ClusterOptions{
 		ChannelDirection:      "endpoint-initiated",
 		SecondServer:          true,
 		ChannelProxy:          true,
 		SecondaryChannelProxy: true,
 		EndpointLogFile:       true,
-	})
+	}
+	if failbackDisabled {
+		// The switch is the only way to keep the previous behaviour, so the
+		// scenario that asserts no switch-back must turn it off explicitly.
+		options.EndpointEnvironment = map[string]string{"AGENT_CLUSTER_ENDPOINT_CHANNEL_FAILBACK_ENABLED": "false"}
+	}
+	cluster, err := harness.StartCluster(activeTest, options)
 	if err != nil {
 		return err
 	}
@@ -82,7 +88,22 @@ func startFallbackCluster() error {
 func registerEndpointServerRehomeFallbackSteps(ctx *godog.ScenarioContext) {
 	ctx.Step(`^a real cluster in the endpoint-initiated channel direction with a second server behind a proxy$`, func() error {
 		activeScenario.world = &World{}
-		return startFallbackCluster()
+		return startFallbackCluster(false)
+	})
+	ctx.Step(`^a real cluster in the endpoint-initiated channel direction with a second server behind a proxy and channel failback disabled$`, func() error {
+		activeScenario.world = &World{}
+		return startFallbackCluster(true)
+	})
+	ctx.Step(`^the endpoint reports the failback decision$`, func() error {
+		cluster := activeScenario.world.realCluster
+		if cluster == nil {
+			return fmt.Errorf("real cluster is not running")
+		}
+		// The decision is logged before the link is closed, so this line is the
+		// only evidence that the Endpoint chose to return rather than merely
+		// reconnecting for an unrelated reason. The primary Server's online state
+		// alone would also become true after a reconnect caused by a failure.
+		return cluster.WaitEndpointLogAfterE(activeScenario.rehomeLogOffset, "endpoint channel failback", fallbackWait)
 	})
 	ctx.Step(`^the primary server stops$`, func() error {
 		cluster := activeScenario.world.realCluster

@@ -601,3 +601,68 @@ func TestGenericRoleRegistersChannelWriteFlagsOnce(t *testing.T) {
 		t.Fatalf("generic role channel slow write threshold = %s, want 900ms", cfg.ChannelSlowWriteThreshold)
 	}
 }
+
+// TestEndpointChannelFailbackConfiguration proves the failback switch is ON by
+// default and that both the environment and the flags can change it. The default
+// is the requirement: an Endpoint that failed over must return to the primary
+// Server without the operator changing anything.
+func TestEndpointChannelFailbackConfiguration(t *testing.T) {
+	defaults := Defaults("agent-cluster-endpoint")
+	if !defaults.ChannelFailbackEnabled {
+		t.Fatal("default channel failback is disabled, want enabled")
+	}
+	if defaults.ChannelFailbackInterval != 30*time.Second {
+		t.Fatalf("default channel failback interval = %s, want 30s", defaults.ChannelFailbackInterval)
+	}
+	t.Setenv("AGENT_CLUSTER_ENDPOINT_CHANNEL_FAILBACK_ENABLED", "false")
+	t.Setenv("AGENT_CLUSTER_ENDPOINT_CHANNEL_FAILBACK_INTERVAL", "45s")
+	cfg, err := Load(nil, "agent-cluster-endpoint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ChannelFailbackEnabled {
+		t.Fatal("environment did not disable channel failback")
+	}
+	if cfg.ChannelFailbackInterval != 45*time.Second {
+		t.Fatalf("environment failback interval = %s, want 45s", cfg.ChannelFailbackInterval)
+	}
+	cfg, err = Load([]string{"--channel-failback-enabled=true", "--channel-failback-interval", "15s"}, "agent-cluster-endpoint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.ChannelFailbackEnabled {
+		t.Fatal("flag did not enable channel failback")
+	}
+	if cfg.ChannelFailbackInterval != 15*time.Second {
+		t.Fatalf("flag failback interval = %s, want 15s", cfg.ChannelFailbackInterval)
+	}
+}
+
+// TestEndpointChannelFailbackRejectsNonPositiveInterval proves a non-positive
+// interval is refused at load time and at Validate. A zero interval would make
+// the ticker panic or the loop spin, and a silently ignored value would look
+// like a working switch.
+func TestEndpointChannelFailbackRejectsNonPositiveInterval(t *testing.T) {
+	cases := []struct {
+		name  string
+		value string
+	}{
+		{"zero", "0s"},
+		{"negative", "-1s"},
+		{"malformed", "invalid"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Setenv("AGENT_CLUSTER_ENDPOINT_CHANNEL_FAILBACK_INTERVAL", testCase.value)
+			if _, err := Load(nil, "agent-cluster-endpoint"); err == nil {
+				t.Fatalf("Load accepted failback interval %q", testCase.value)
+			}
+		})
+	}
+	base := Defaults("agent-cluster-endpoint")
+	zeroInterval := base
+	zeroInterval.ChannelFailbackInterval = 0
+	if err := zeroInterval.Validate(); err == nil {
+		t.Fatal("Validate accepted a zero channel failback interval")
+	}
+}

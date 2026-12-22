@@ -261,3 +261,17 @@ generation, because a project is not a session and has no process to revalidate.
 exact folder in the opaque `provider_target` slot, because the Cluster mapping key is a digest and
 cannot be reversed; the Provider recomputes the key from that folder and refuses a mismatch, so a slot
 naming a different folder cannot remove an entry the caller never selected.
+
+## Endpoint auto-failback to the preferred Server
+
+An Endpoint configured with an ordered address list now returns to the first entry on its own once
+that Server answers again, instead of staying on the Server it failed over to until an operator
+restarts that Server. While attached to another address the Endpoint probes the first address's
+channel listener health route (`GET /healthz`, answered before the WebSocket upgrade) with the same
+client certificate the dial presents, and when the Server answers it closes the current link so the
+existing reconnect walks the list from the first entry. No second reconnect path is introduced.
+
+The behaviour is controlled by `AGENT_CLUSTER_ENDPOINT_CHANNEL_FAILBACK_ENABLED` (default `true`)
+and `AGENT_CLUSTER_ENDPOINT_CHANNEL_FAILBACK_INTERVAL` (default `30s`), forwarded by
+`agent-clusterctl` as `--channel-failback-enabled` and `--channel-failback-interval`. A single
+configured address, or a direction in which the Endpoint does not dial, starts no probe loop.

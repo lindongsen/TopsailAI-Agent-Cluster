@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -60,8 +61,14 @@ type EndpointClient struct {
 	// process started, connected and was later killed". The reconnect path logs
 	// its own success, which makes the first connection the only silent one.
 	OnConnected func(address string, generation int64, initiator string)
-	Conn        *websocket.Conn
-	Generation  int64
+	// OnFailback is called once when the preferred Server answers again and the
+	// Endpoint decides to return to it, before the current link is closed. It
+	// exists because the decision is otherwise invisible: the operator would see
+	// a reconnect and could not tell a recovered primary Server from a link that
+	// failed on its own.
+	OnFailback func(address string)
+	Conn       *websocket.Conn
+	Generation int64
 	// ServerIdentity names the Server database behind the active connection. It
 	// is recorded from the handshake so the Endpoint can tell a restarted Server
 	// from a different one.
@@ -331,6 +338,124 @@ func (c *EndpointClient) Reconnect(ctx context.Context) error {
 		return errors.New("channel address is not configured")
 	}
 	return c.Dial(ctx, address)
+}
+
+// failbackProbeTimeout bounds one probe of the preferred Server.
+//
+// Without a bound, a preferred address that accepts a connection and then never
+// answers would hold the probe open until the caller's context expired, so the
+// Endpoint would stop noticing that the Server it is attached to is still the
+// only one working. A bounded probe is what makes "ask, then decide" a real
+// behaviour rather than a comment.
+const failbackProbeTimeout = 5 * time.Second
+
+// RunFailback returns the Endpoint to the first configured Server address once
+// that Server answers again.
+//
+// It exists because the reconnect path only walks the ordered address list after
+// the working link fails. An Endpoint that failed over to a secondary Server
+// therefore stays there for the life of the process: a recovered primary Server
+// never pulls it back, and the operator's only remedy was to restart the
+// secondary. This loop is the missing observation, not a second reconnect path:
+// when the preferred address answers it closes the current link, and the channel
+// loop's existing reconnect walks the list from the first entry.
+//
+// It does nothing in three states, each for its own reason:
+//
+//   - fewer than two addresses: there is no other Server to return to, and the
+//     single address is already the preferred one;
+//   - the active link is already on the preferred address: the Endpoint is where
+//     it wants to be, and probing would only add load;
+//   - no active link: the reconnect path owns that state, and closing nothing
+//     would race it.
+func (c *EndpointClient) RunFailback(ctx context.Context, interval time.Duration) error {
+	if interval <= 0 {
+		return errors.New("failback interval must be positive")
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			c.failbackOnce(ctx)
+		}
+	}
+}
+
+// failbackOnce probes the preferred address and closes the active link when the
+// preferred Server answers.
+//
+// The probe is a plain GET of the channel listener's health route, carrying the
+// same client certificate the dial uses. That makes the answer stronger than a
+// TCP connect: the Server accepted this Endpoint's certificate and answered,
+// which is the condition that makes a reconnect worth attempting. A Server that
+// answers but then refuses the channel costs one attempt, and DialAll falls
+// through to the next address, so the failure is self-correcting.
+func (c *EndpointClient) failbackOnce(ctx context.Context) {
+	c.mu.Lock()
+	addresses := append([]string(nil), c.Addresses...)
+	current := c.Address
+	conn := c.Conn
+	c.mu.Unlock()
+	if len(addresses) < 2 || conn == nil {
+		return
+	}
+	preferred := addresses[0]
+	if preferred == current {
+		return
+	}
+	if !c.probeHealth(ctx, preferred) {
+		return
+	}
+	if c.OnFailback != nil {
+		c.OnFailback(preferred)
+	}
+	// Closing is the whole mechanism, exactly as it is for an unhealthy Server:
+	// the channel loop treats the read error as transport loss and reconnects
+	// through the ordered address list, which starts at the preferred entry.
+	_ = conn.CloseNow()
+}
+
+// probeHealth asks one channel address whether its Server answers.
+//
+// The channel address is a WebSocket URL, so the scheme is mapped to its HTTP
+// equivalent and the listener's health route is appended. The client certificate
+// is the same one the dial presents, because the channel listener requires it:
+// a probe without it would be refused by a healthy Server and the Endpoint would
+// never return to a Server that was in fact ready.
+func (c *EndpointClient) probeHealth(ctx context.Context, address string) bool {
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return false
+	}
+	switch parsed.Scheme {
+	case "ws":
+		parsed.Scheme = "http"
+	case "wss":
+		parsed.Scheme = "https"
+	default:
+		return false
+	}
+	parsed.Path = HealthPath
+	parsed.RawQuery = ""
+	probeCtx, cancel := context.WithTimeout(ctx, failbackProbeTimeout)
+	defer cancel()
+	request, err := http.NewRequestWithContext(probeCtx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return false
+	}
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: c.TLSConfig}}
+	response, err := client.Do(request)
+	if err != nil {
+		return false
+	}
+	defer response.Body.Close()
+	// The body is drained so the connection can be reused, and bounded so a
+	// misbehaving Server cannot make the probe read an unbounded document.
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4<<10))
+	return response.StatusCode >= 200 && response.StatusCode < 300
 }
 
 // boundedWrite writes one frame under the configured write bound.

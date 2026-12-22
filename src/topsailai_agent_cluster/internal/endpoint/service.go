@@ -27,6 +27,18 @@ type ReconnectingChannel interface {
 	Reconnect(context.Context) error
 }
 
+// FailbackChannel returns the Endpoint to the first configured Server address
+// once that Server answers again.
+//
+// It is a separate optional interface because only the transport knows which
+// address it is attached to and which address it prefers. A service whose
+// channel cannot report that keeps its previous behaviour instead of failing to
+// compile, which keeps the seam honest: the preferred address is a transport
+// fact, not a service decision.
+type FailbackChannel interface {
+	RunFailback(context.Context, time.Duration) error
+}
+
 // ReadyChannel reports whether the authenticated transport is ready for delivery.
 type ReadyChannel interface {
 	Ready() bool
@@ -162,6 +174,11 @@ type ServiceDeps struct {
 	// SignatureWindow bounds how far a signed credential timestamp may differ
 	// from this Endpoint's clock. Zero selects the default.
 	SignatureWindow time.Duration
+	// FailbackInterval is how often the Endpoint probes the first configured
+	// Server address while it is attached to another one. Zero disables the
+	// loop, which is the state of a deployment that turned failback off or
+	// configured a single address: there is nothing to return to.
+	FailbackInterval time.Duration
 }
 
 // Service owns Endpoint collection, channel handling, and graceful shutdown.
@@ -174,6 +191,7 @@ type Service struct {
 	logger             *slog.Logger
 	collectionDelay    time.Duration
 	heartbeatInterval  time.Duration
+	failbackInterval   time.Duration
 	receiptDelay       time.Duration
 	accessPolicy       *AccessPolicy
 	endpointID         string
@@ -222,7 +240,7 @@ func NewService(deps ServiceDeps) (*Service, error) {
 	if window <= 0 {
 		window = security.DefaultSignatureWindow
 	}
-	return &Service{collector: deps.Collector, executor: deps.Executor, channel: deps.Channel, heartbeat: deps.Heartbeater, storage: deps.Storage, logger: deps.Logger, collectionDelay: deps.CollectionDelay, heartbeatInterval: deps.HeartbeatInterval, receiptDelay: deps.ReceiptDelay, accessPolicy: deps.AccessPolicy, endpointID: deps.EndpointID, authMode: mode, signatureWindow: window, credentialVerifier: security.NewVerifier(nil, window), pendingReceipts: make(map[string]protocol.ExecutionReceipt), activeFollows: make(map[string]context.CancelFunc), followSlots: make(chan struct{}, maxConcurrentFollows), activeEvents: make(map[string]context.CancelFunc), eventsSlots: make(chan struct{}, maxConcurrentEventsStreams), inventoryTrigger: make(chan struct{}, 1)}, nil
+	return &Service{collector: deps.Collector, executor: deps.Executor, channel: deps.Channel, heartbeat: deps.Heartbeater, storage: deps.Storage, logger: deps.Logger, collectionDelay: deps.CollectionDelay, heartbeatInterval: deps.HeartbeatInterval, failbackInterval: deps.FailbackInterval, receiptDelay: deps.ReceiptDelay, accessPolicy: deps.AccessPolicy, endpointID: deps.EndpointID, authMode: mode, signatureWindow: window, credentialVerifier: security.NewVerifier(nil, window), pendingReceipts: make(map[string]protocol.ExecutionReceipt), activeFollows: make(map[string]context.CancelFunc), followSlots: make(chan struct{}, maxConcurrentFollows), activeEvents: make(map[string]context.CancelFunc), eventsSlots: make(chan struct{}, maxConcurrentEventsStreams), inventoryTrigger: make(chan struct{}, 1)}, nil
 }
 
 // RefreshDescriptors updates cached capabilities for one provider and schedules
@@ -290,6 +308,14 @@ func (s *Service) Run(ctx context.Context) error {
 	if s.heartbeat != nil {
 		loopCount++
 	}
+	// Failback runs only when the transport supports it and an interval is
+	// configured. A deployment that turned failback off, or configured a single
+	// address, therefore starts no loop at all instead of a loop that finds
+	// nothing to do on every tick.
+	failback, failbackOK := s.channel.(FailbackChannel)
+	if failbackOK && s.failbackInterval > 0 {
+		loopCount++
+	}
 	s.wg.Add(loopCount)
 	go s.collectionLoop(runCtx)
 	go s.inventoryRetryLoop(runCtx)
@@ -298,6 +324,9 @@ func (s *Service) Run(ctx context.Context) error {
 	go s.recoverAcceptedCommands(runCtx)
 	if s.heartbeat != nil {
 		go s.heartbeatLoop(runCtx)
+	}
+	if failbackOK && s.failbackInterval > 0 {
+		go s.failbackLoop(runCtx, failback)
 	}
 	<-runCtx.Done()
 	cancel()
@@ -537,6 +566,32 @@ func (s *Service) heartbeatLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-time.After(s.heartbeatInterval):
+		}
+	}
+}
+
+// failbackLoop returns the Endpoint to the preferred Server while it is attached
+// to another one.
+//
+// The loop is a thin wrapper around the transport's own probe: the transport
+// knows which address it is attached to and which address it prefers, and the
+// service only decides whether the loop runs at all. A transport error is logged
+// and the loop continues, because a probe that failed once is not a reason to
+// stop watching for the preferred Server to come back.
+func (s *Service) failbackLoop(ctx context.Context, failback FailbackChannel) {
+	defer s.wg.Done()
+	for {
+		err := failback.RunFailback(ctx, s.failbackInterval)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			s.logError("run channel failback", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(s.failbackInterval):
 		}
 	}
 }

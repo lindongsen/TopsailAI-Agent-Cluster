@@ -173,6 +173,12 @@ func main() {
 		// The generation is included because it is the value the Server fences on,
 		// so a reconnect that adopted a lower generation is visible here.
 		logger.Info("endpoint channel connected", "address", address, "generation", generation, "initiator", initiator)
+	}, OnFailback: func(address string) {
+		// The decision is logged before the link is closed, because the reconnect
+		// that follows looks like any other reconnect. Without this line an
+		// operator cannot tell "the preferred Server came back" from "the Server
+		// we were on went away", which are opposite events.
+		logger.Info("endpoint channel failback", "address", address)
 	}}
 	if listens {
 		// The Endpoint accepts the Server connection, so it must verify the
@@ -430,7 +436,15 @@ func main() {
 		_ = store.Close()
 		os.Exit(1)
 	}
-	service, err := endpointservice.NewService(endpointservice.ServiceDeps{Collector: collector, Executor: executor, Channel: client, Heartbeater: client, Storage: store, Logger: logger, CollectionDelay: runtime.CollectionDelay, HeartbeatInterval: 5 * time.Second, ReceiptDelay: runtime.ReceiptDelay, AccessPolicy: accessPolicy.Policy, EndpointID: cfg.EndpointID, AuthMode: cfg.AuthMode, SignatureWindow: cfg.SignatureWindow})
+	// Failback is expressed as an interval because zero is the one value that
+	// means "do not run the loop". Folding the switch into the interval here keeps
+	// the service from reading a second flag and makes the disabled state a
+	// deployment that starts no loop at all.
+	failbackInterval := cfg.ChannelFailbackInterval
+	if !cfg.ChannelFailbackEnabled {
+		failbackInterval = 0
+	}
+	service, err := endpointservice.NewService(endpointservice.ServiceDeps{Collector: collector, Executor: executor, Channel: client, Heartbeater: client, Storage: store, Logger: logger, CollectionDelay: runtime.CollectionDelay, HeartbeatInterval: 5 * time.Second, ReceiptDelay: runtime.ReceiptDelay, AccessPolicy: accessPolicy.Policy, EndpointID: cfg.EndpointID, AuthMode: cfg.AuthMode, SignatureWindow: cfg.SignatureWindow, FailbackInterval: failbackInterval})
 	if err != nil {
 		logger.Error("create endpoint service", "error", err)
 		_ = client.Close()

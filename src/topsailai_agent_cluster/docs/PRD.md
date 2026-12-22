@@ -45,6 +45,7 @@ Agent Cluster must bound channel writes, report slow and failed writes without e
 | `PRD-M03` | Session list shows each agent's LLM activity from the periodic inventory | active | `internal/protocol`, `providers/topsailai`, `internal/tui` |
 | `PRD-M04` | Standalone mutations resolve live-process generation without positional generation arguments | active | `src/main/agent-cluster-cli` |
 | `PRD-M05` | One trigger run per trigger path across concurrent watch instances | active | `internal/tui` |
+| `PRD-M06` | Endpoint returns to the first configured Server after it recovers | active | `internal/channel`, `internal/endpoint` |
 
 ## PRD-M02 One version document reported by every binary
 
@@ -170,6 +171,30 @@ Acceptance criteria:
   lock failure, instead of running the script unlocked.
 - A transition that arrives while this same instance's script is still running keeps the
   existing dropped-overlap diagnostic.
+
+## PRD-M06 Endpoint returns to the first configured Server after it recovers
+
+An Endpoint configured with an ordered list of Server addresses prefers the first
+entry. When that Server is unreachable the Endpoint moves to the next one, and it
+must return to the first entry once that Server answers again, without an operator
+restarting the Server it is attached to. The behaviour is controlled by one
+configuration switch that is on by default, so a deployment that prefers the
+Endpoint to stay where it reached can turn it off.
+
+Acceptance criteria:
+
+- While attached to a Server that is not the first configured address, the Endpoint
+  probes the first address periodically and returns to it when it answers.
+- The return uses the existing reconnect path: the ordered address list is walked
+  from the first entry, so a first Server that answers a probe but refuses the
+  channel falls through to the next address instead of leaving the Endpoint offline.
+- The switch is on by default; setting it to false starts no probe loop at all.
+- A single configured address, or a direction in which the Endpoint does not dial,
+  starts no probe loop, because there is no other Server to return to.
+- A probe is bounded, carries the same client certificate the dial presents, and
+  never installs a channel link of its own.
+- The return is logged with the address it returned to, so an operator can tell it
+  from a reconnect caused by the Server it was on going away.
 
 ## Priority
 

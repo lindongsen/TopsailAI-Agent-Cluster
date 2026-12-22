@@ -322,3 +322,112 @@ func TestChannelLoopResendsPendingInventoryAfterReconnect(t *testing.T) {
 	cancel()
 	service.wg.Wait()
 }
+
+// failbackServiceChannel is a channel that also reports the failback seam, so
+// the service can start its failback loop against it.
+type failbackServiceChannel struct {
+	*serviceChannel
+	mu       sync.Mutex
+	calls    int
+	interval time.Duration
+	started  chan struct{}
+}
+
+func newFailbackServiceChannel() *failbackServiceChannel {
+	return &failbackServiceChannel{serviceChannel: newServiceChannel(), started: make(chan struct{}, 1)}
+}
+
+func (c *failbackServiceChannel) RunFailback(ctx context.Context, interval time.Duration) error {
+	c.mu.Lock()
+	c.calls++
+	c.interval = interval
+	c.mu.Unlock()
+	select {
+	case c.started <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (c *failbackServiceChannel) failbackCalls() (int, time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls, c.interval
+}
+
+// TestServiceRunsFailbackLoopWithTheConfiguredInterval proves the service starts
+// the transport's failback loop and passes the configured interval through. The
+// interval is the operator's switch: a service that ignored it would either
+// never return to the preferred Server or probe at a rate nobody configured.
+func TestServiceRunsFailbackLoopWithTheConfiguredInterval(t *testing.T) {
+	store, err := endpointstorage.Open(context.Background(), t.TempDir()+"/endpoint.sqlite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	transport := newFailbackServiceChannel()
+	service, err := NewService(ServiceDeps{Collector: &serviceCollector{}, Channel: transport, Storage: store, CollectionDelay: 10 * time.Millisecond, FailbackInterval: 25 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- service.Run(ctx) }()
+	select {
+	case <-transport.started:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("the failback loop never started")
+	}
+	calls, interval := transport.failbackCalls()
+	if calls == 0 {
+		cancel()
+		t.Fatal("RunFailback was not called")
+	}
+	if interval != 25*time.Millisecond {
+		cancel()
+		t.Fatalf("failback interval = %s, want 25ms", interval)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the service did not stop after cancellation")
+	}
+}
+
+// TestServiceSkipsFailbackLoopWhenDisabled proves a zero interval starts no
+// failback loop at all. That is the state of a deployment that turned the
+// switch off: the Endpoint must keep the previous behaviour and pay no probe
+// load.
+func TestServiceSkipsFailbackLoopWhenDisabled(t *testing.T) {
+	store, err := endpointstorage.Open(context.Background(), t.TempDir()+"/endpoint.sqlite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	transport := newFailbackServiceChannel()
+	service, err := NewService(ServiceDeps{Collector: &serviceCollector{}, Channel: transport, Storage: store, CollectionDelay: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- service.Run(ctx) }()
+	select {
+	case <-transport.started:
+		cancel()
+		t.Fatal("the failback loop started although the interval was zero")
+	case <-time.After(150 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the service did not stop after cancellation")
+	}
+	if calls, _ := transport.failbackCalls(); calls != 0 {
+		t.Fatalf("RunFailback was called %d times although failback was disabled", calls)
+	}
+}

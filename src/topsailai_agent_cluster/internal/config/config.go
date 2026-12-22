@@ -142,6 +142,19 @@ type Config struct {
 	// than retired, and nothing is installed yet, so the silent-peer sweep cannot
 	// see it. A non-positive value falls back to the built-in default.
 	ChannelHandshakeTimeout time.Duration
+	// ChannelFailbackEnabled makes the Endpoint return to the first configured
+	// Server address after that Server answers again. It is on by default
+	// because an Endpoint that failed over to a secondary Server otherwise stays
+	// there for the life of the process: the reconnect path only walks the
+	// address list after the working link fails, so a recovered primary Server
+	// never pulls the Endpoint back on its own. An operator who prefers the
+	// Endpoint to stay on the Server it reached sets this to false.
+	ChannelFailbackEnabled bool
+	// ChannelFailbackInterval is how often the Endpoint probes the first
+	// configured address while it is attached to another one. It is separate
+	// from the enabled switch so the probe cadence can be tuned without
+	// disabling the behaviour.
+	ChannelFailbackInterval time.Duration
 	// TLSSharedCertificate means every Endpoint presents the same Server
 	// certificate, so the certificate no longer proves which Endpoint is
 	// connecting. It is opt-in because that binding is a real security property.
@@ -225,7 +238,14 @@ func Defaults(role string) Config {
 	// authentication mode is HMAC, which cannot use a bare secret. A default
 	// token without a key_id would make the default mode unusable, so a Server
 	// started with no configuration would exit at startup instead of serving.
-	return Config{Role: role, LogOutput: "stderr", LogMaxSize: 100, LogBackups: 10, LogMaxAge: 30, APIListenAddress: ":8080", ChannelListenAddress: ":8443", DatabasePath: databasePath, AuthToken: "development.key", EndpointExpiry: 24 * time.Hour, CommandRetention: 720 * time.Hour, EndpointDegradedRetention: 720 * time.Hour, FollowTimeout: followTimeout, WriteLivenessBudget: 2 * time.Minute, WriteLivenessInterval: 5 * time.Second, InstanceID: "default", ChannelDirection: DirectionEndpointInitiated, ServerName: "agent-cluster-server", HeartbeatAckTimeout: 3 * time.Second, UnhealthyWindow: 30 * time.Second, ChannelWriteTimeout: 10 * time.Second, ChannelSlowWriteThreshold: 2 * time.Second, ChannelHandshakeTimeout: 10 * time.Second, AuthMode: string(security.DefaultAuthMode), SignatureWindow: security.DefaultSignatureWindow}
+	// Failback is on by default because the alternative is the state the
+	// operator complained about: an Endpoint that failed over to a secondary
+	// Server stays there after the primary recovers, and only a restart of the
+	// secondary moves it back. The probe interval is long enough that a healthy
+	// link is not disturbed and short enough that a recovered primary Server is
+	// noticed within a minute.
+	failbackInterval := 30 * time.Second
+	return Config{Role: role, LogOutput: "stderr", LogMaxSize: 100, LogBackups: 10, LogMaxAge: 30, APIListenAddress: ":8080", ChannelListenAddress: ":8443", DatabasePath: databasePath, AuthToken: "development.key", EndpointExpiry: 24 * time.Hour, CommandRetention: 720 * time.Hour, EndpointDegradedRetention: 720 * time.Hour, FollowTimeout: followTimeout, WriteLivenessBudget: 2 * time.Minute, WriteLivenessInterval: 5 * time.Second, InstanceID: "default", ChannelDirection: DirectionEndpointInitiated, ServerName: "agent-cluster-server", HeartbeatAckTimeout: 3 * time.Second, UnhealthyWindow: 30 * time.Second, ChannelWriteTimeout: 10 * time.Second, ChannelSlowWriteThreshold: 2 * time.Second, ChannelHandshakeTimeout: 10 * time.Second, ChannelFailbackEnabled: true, ChannelFailbackInterval: failbackInterval, AuthMode: string(security.DefaultAuthMode), SignatureWindow: security.DefaultSignatureWindow}
 }
 
 // Load parses command-line flags and applies environment configuration.
@@ -406,6 +426,25 @@ func Load(args []string, role string) (Config, error) {
 			}
 			cfg.ChannelHandshakeTimeout = parsed
 		}
+		// Failback is Endpoint configuration because only the Endpoint knows
+		// which Server it is attached to and which address it prefers. A
+		// malformed value is rejected at startup instead of falling back to the
+		// default, because an Endpoint running with an unintended failback
+		// setting is indistinguishable from one the operator configured.
+		if value := os.Getenv("AGENT_CLUSTER_ENDPOINT_CHANNEL_FAILBACK_ENABLED"); value != "" {
+			parsed, err := strconv.ParseBool(value)
+			if err != nil {
+				return Config{}, fmt.Errorf("parse AGENT_CLUSTER_ENDPOINT_CHANNEL_FAILBACK_ENABLED: %w", err)
+			}
+			cfg.ChannelFailbackEnabled = parsed
+		}
+		if value := os.Getenv("AGENT_CLUSTER_ENDPOINT_CHANNEL_FAILBACK_INTERVAL"); value != "" {
+			parsed, err := time.ParseDuration(value)
+			if err != nil {
+				return Config{}, fmt.Errorf("parse AGENT_CLUSTER_ENDPOINT_CHANNEL_FAILBACK_INTERVAL: %w", err)
+			}
+			cfg.ChannelFailbackInterval = parsed
+		}
 		// The Endpoint verifies the endpoint-token, so it owns its own mode and
 		// window. The two roles are separate processes, so one field pair serves
 		// whichever role is running; a single process never verifies both
@@ -578,6 +617,8 @@ func registerFlags(flags *flag.FlagSet, cfg *Config, role string) {
 		flags.IntVar(&cfg.DetailMaxBytes, "detail-max-bytes", cfg.DetailMaxBytes, "maximum accepted size of one provider detail document in bytes; zero uses the protocol default")
 		flags.IntVar(&cfg.TaskMaxBytes, "task-max-bytes", cfg.TaskMaxBytes, "maximum accepted size of one agent.start task in bytes; zero uses the protocol default")
 		flags.DurationVar(&cfg.FollowTimeout, "follow-timeout", cfg.FollowTimeout, "how long one streaming follow may run before it is stopped; zero uses the adapter call timeout")
+		flags.BoolVar(&cfg.ChannelFailbackEnabled, "channel-failback-enabled", cfg.ChannelFailbackEnabled, "return to the first configured Server address after it answers again while attached to another Server")
+		flags.DurationVar(&cfg.ChannelFailbackInterval, "channel-failback-interval", cfg.ChannelFailbackInterval, "how often the Endpoint probes the first configured Server address while attached to another one")
 	}
 	// The credential mode and window belong to whichever role verifies a
 	// credential, so both roles register them. Registering them once outside the
@@ -798,6 +839,14 @@ func (c Config) Validate() error {
 	}
 	if c.ChannelSlowWriteThreshold < 0 {
 		return fmt.Errorf("channel slow write threshold must not be negative")
+	}
+	// A non-positive failback interval would probe the preferred Server in a
+	// tight loop, which turns a diagnostic into a load source on the very Server
+	// it is watching. The switch is a boolean and needs no bound; the interval is
+	// validated even when the switch is off, because a value that is wrong is a
+	// configuration mistake whether or not it is currently in force.
+	if c.ChannelFailbackInterval <= 0 {
+		return fmt.Errorf("channel failback interval must be positive")
 	}
 	// A negative write-liveness budget is a configuration mistake, not a request to
 	// disable the watchdog: zero is the documented way to disable it. Accepting a

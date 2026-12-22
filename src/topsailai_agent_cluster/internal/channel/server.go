@@ -252,8 +252,25 @@ func NewServer(tlsConfig *tls.Config) *Server {
 	return &Server{TLSConfig: tlsConfig, Fence: NewFence(), Active: make(map[string]*Peer), HeartbeatTimeout: 30 * time.Second, RevokedSerials: make(map[string]bool), pendingOutput: make(map[string]pendingOutputRequest), pendingRefresh: make(map[string]pendingRefreshRequest), pendingFollow: make(map[string]pendingFollowRequest), pendingEvents: make(map[string]pendingEventsRequest), pendingHistory: make(map[string]pendingHistoryRequest), pendingMessages: make(map[string]pendingMessagesRequest), pendingModelCatalog: make(map[string]pendingModelCatalogRequest), pendingModelRegistry: make(map[string]pendingModelRegistryRequest), pendingProjectCatalog: make(map[string]pendingProjectCatalogRequest), pendingMetrics: make(map[string]pendingMetricsRequest), pendingDetail: make(map[string]pendingDetailRequest)}
 }
 
+// HealthPath is the route the channel listener answers liveness on.
+//
+// It exists because the Endpoint's configured addresses are channel addresses,
+// and the API listener's /healthz is on a different port the Endpoint has no
+// address for. Without this route the only way to ask whether a preferred Server
+// is back is to open a channel, which would install a link the Endpoint does not
+// want yet. The route answers liveness only, the same question /healthz answers
+// on the API listener, and it is answered before the WebSocket upgrade so a plain
+// GET is a valid question rather than a protocol violation.
+const HealthPath = "/healthz"
+
 // Handler accepts Endpoint-initiated WebSocket upgrades and fences older peers.
 func (s *Server) Handler(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == HealthPath {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"alive"}`))
+		return
+	}
 	var certificate *x509.Certificate
 	var err error
 	if s.TLSConfig != nil {
