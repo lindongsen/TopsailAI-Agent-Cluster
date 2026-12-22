@@ -348,6 +348,11 @@ func RenderTable(out, errors io.Writer, rows []SessionRow, failures []EndpointFa
 		if err := writeStatusSummary(out, rows, options.Color); err != nil {
 			return err
 		}
+		if layoutPrintsColumn(options, columnLLM) {
+			if err := writeLLMSummary(out, rows, options.Color); err != nil {
+				return err
+			}
+		}
 	}
 	if len(rows) == 0 {
 		if len(failures) == 0 {
@@ -506,6 +511,74 @@ func writeStatusSummary(out io.Writer, rows []SessionRow, policy ColorPolicy) er
 		if err := writeStyled(out, stateStyle(count.State), label, policy); err != nil {
 			return err
 		}
+	}
+	_, err := io.WriteString(out, "\n")
+	return err
+}
+
+// llmSummary aggregates the LLM column below the table. The request rate is
+// summed because rates are additive, while the p95 stays the worst (maximum)
+// session instead of an average: a p95 is a per-process quantile and averaging
+// quantiles across sessions is not a quantile of anything, so an average would
+// describe a latency no session measured. A component measured by no row is
+// omitted rather than rendered as zero, because zero is a measurement nobody
+// made. The value carries its own max marker, so it can never be read as an
+// average.
+type llmSummary struct {
+	rateSum  int
+	rateRows int
+	p95MaxMS int64
+	p95Rows  int
+}
+
+// summarizeLLM aggregates the measured rate and p95 of every row. Each row is
+// counted once, so a member row that shares its parent process is its own row
+// in the table and therefore contributes its own measurement.
+func summarizeLLM(rows []SessionRow) llmSummary {
+	summary := llmSummary{}
+	for _, row := range rows {
+		if row.LLMActivity == nil {
+			continue
+		}
+		if row.LLMActivity.RequestsPerMinute != nil {
+			summary.rateSum += *row.LLMActivity.RequestsPerMinute
+			summary.rateRows++
+		}
+		if row.LLMActivity.RequestP95MS != nil {
+			summary.p95Rows++
+			if *row.LLMActivity.RequestP95MS > summary.p95MaxMS {
+				summary.p95MaxMS = *row.LLMActivity.RequestP95MS
+			}
+		}
+	}
+	return summary
+}
+
+// llmSummaryText renders the summary components in one plain string, or "" when
+// no row measured either component.
+func llmSummaryText(summary llmSummary) string {
+	parts := make([]string, 0, 2)
+	if summary.rateRows > 0 {
+		parts = append(parts, "rpm="+strconv.Itoa(summary.rateSum))
+	}
+	if summary.p95Rows > 0 {
+		parts = append(parts, "p95max="+formatP95Seconds(summary.p95MaxMS))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "LLM(" + strings.Join(parts, ",") + ")"
+}
+
+// writeLLMSummary writes the aggregated LLM line below the table, in the same
+// dim style as the status summary, so the two summary lines read as one block.
+func writeLLMSummary(out io.Writer, rows []SessionRow, policy ColorPolicy) error {
+	text := llmSummaryText(summarizeLLM(rows))
+	if text == "" {
+		return nil
+	}
+	if err := writeStyled(out, ansiDim, text, policy); err != nil {
+		return err
 	}
 	_, err := io.WriteString(out, "\n")
 	return err

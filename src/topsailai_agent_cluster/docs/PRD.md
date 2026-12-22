@@ -118,6 +118,7 @@ Acceptance criteria:
 - The Provider-neutral protocol carries only normalized field names and bounds; provider field
   locations and seconds-to-milliseconds conversion stay inside the Provider project.
 - The LLM column is part of the brief column set used by `list --brief` and `lb`.
+- Below the table, one dim summary line aggregates the LLM column: request rates are summed, while the p95 is the worst session value instead of an average, because a p95 is a per-process quantile whose mean is not a quantile of anything and would describe a latency no session measured. It reads `LLM(rpm=<sum>,p95max=<seconds>s)`, omits a component no row measured, and is absent when no row measured either component. It is emitted only when the layout prints the LLM column, so a layout without that column never summarises it.
 
 ## PRD-M04 Standalone generation resolution
 
