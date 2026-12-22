@@ -223,10 +223,20 @@ func applyModelSetRow(parent context.Context, api InteractiveAPI, state *interac
 	revalidate := func(revalidateCtx context.Context) error {
 		return revalidateEndpointOnline(revalidateCtx, api, endpointID)
 	}
-	postSubmit := func(context.Context, map[string]any) error {
+	postSubmit := func(_ context.Context, result map[string]any) error {
 		// The registry the operator saw no longer describes the machine, so its
 		// numbers are dropped rather than left to address a stale row.
 		state.modelRegistry = nil
+		state.commandID = pinned.commandID
+		// The success sentence is a claim about the machine, so it is printed only
+		// when the receipt carries positive effect evidence. A receipt whose effect
+		// is unknown or not applied means the provider never confirmed the write,
+		// and claiming the change then sends the operator to a registry that still
+		// shows the old default.
+		if ReceiptForStatus(result).EffectCertainty != protocol.EffectAcknowledged {
+			_, err := fmt.Fprintf(out, "model %q was not confirmed as the launch default; run status %s to query\n", modelRegistryRowLabel(row), state.commandID)
+			return err
+		}
 		_, err := fmt.Fprintf(out, "model %q is now the launch default; run model to see the updated registry\n", modelRegistryRowLabel(row))
 		return err
 	}

@@ -63,13 +63,15 @@ func validateRequest(value request) error {
 // the Cluster validator, and because a caller may reach dispatch without passing
 // through the Cluster request builder.
 //
-// project.add is the single named exception to the target requirement: the
-// resource it creates does not exist yet, so it has no identity to address. The
-// exception is spelled here as well as in validateExecuteRequest because this
-// function runs first, on the real process entry point, and a request refused here
-// never reaches the handler that would have accepted it. Every other execute still
-// requires a target, so a missing target remains a defect this Provider reports
-// rather than a form it accepts.
+// project.add and agent.model.set are the two named exceptions to the target
+// requirement: project.add creates a resource that does not exist yet, so it has
+// no identity to address, and agent.model.set declares a machine-wide default, so
+// it addresses the Endpoint rather than any resource on it. The exception is
+// spelled here through the same predicate validateExecuteRequest uses, because
+// this function runs first, on the real process entry point, and a request refused
+// here never reaches the handler that would have accepted it. Every other execute
+// still requires a target, so a missing target remains a defect this Provider
+// reports rather than a form it accepts.
 func validateExecuteEnvelope(value request) error {
 	if value.InvocationID == "" {
 		return errors.New("invocation_id is required for execute")
@@ -77,7 +79,7 @@ func validateExecuteEnvelope(value request) error {
 	if value.Operation == nil {
 		return errors.New("operation is required for execute")
 	}
-	if value.Target == nil && value.Operation.Name != operationProjectAdd {
+	if value.Target == nil && !targetlessMutation(value.Operation.Name) {
 		return errors.New("target is required for execute")
 	}
 	if value.Query != nil {

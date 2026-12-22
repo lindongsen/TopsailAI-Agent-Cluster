@@ -20,6 +20,24 @@ type modelSetStub struct {
 	registryCalls int
 	endpointsRead []string
 	registry      protocol.ModelRegistry
+	// commandResult is the durable receipt the wait loop observes. A nil value
+	// keeps the shared fixture's finished receipt, so a test that only cares about
+	// the submitted intent is unaffected; a test about the reported outcome sets
+	// the effect certainty it wants to prove.
+	commandResult map[string]any
+}
+
+// GetCommand serves the receipt the model-set wait loop observes.
+//
+// The success sentence is a claim about the machine, so the receipt's effect
+// certainty decides whether it is printed. A fixture that always reported a
+// finished command could not express the case where the provider never confirmed
+// the write.
+func (s *modelSetStub) GetCommand(context.Context, string) (map[string]any, error) {
+	if s.commandResult != nil {
+		return s.commandResult, nil
+	}
+	return map[string]any{"status": string(protocol.StatusFinished), "effect_certainty": string(protocol.EffectAcknowledged)}, nil
 }
 
 // GetCapabilities advertises the registry read and the model-set mutation.
@@ -489,5 +507,40 @@ func TestModelSetWithoutASelectorRejectsAnOption(t *testing.T) {
 	}
 	if !strings.Contains(diagnostics, "available only in non-interactive mode") {
 		t.Fatalf("the refusal does not name the option restriction: %q", diagnostics)
+	}
+}
+
+// TestModelSetDoesNotClaimSuccessWithoutEffectEvidence proves the success sentence
+// is printed only when the receipt carries positive effect evidence.
+//
+// The receipt the operator saw in the field reported Status executing with
+// EffectCertainty unknown, because the provider refused the request before any
+// write happened. The REPL still printed "is now the launch default", so the
+// operator read a claim about the machine that the receipt contradicted and the
+// registry still showed the old default. The assertion is that an unconfirmed
+// receipt names the uncertainty and the command ID to query instead of claiming
+// the change.
+func TestModelSetDoesNotClaimSuccessWithoutEffectEvidence(t *testing.T) {
+	stub := modelSetFixture()
+	stub.commandResult = map[string]any{
+		"status":            string(protocol.StatusExecuting),
+		"delivery_boundary": string(protocol.DeliveryNotStarted),
+		"effect_certainty":  string(protocol.EffectUnknown),
+	}
+	output, diagnostics := runScope(t, stub, "cd host-one/endpoint-1\nmodel\nmodel set 2\ny\nexit\n", ColorPolicy{})
+	if diagnostics != "" {
+		t.Fatalf("unexpected diagnostics: %q", diagnostics)
+	}
+	if stub.admit != 1 {
+		t.Fatalf("admitted=%d, want 1", stub.admit)
+	}
+	if strings.Contains(output, "is now the launch default") {
+		t.Fatalf("an unconfirmed receipt must not claim the change: %q", output)
+	}
+	if !strings.Contains(output, "was not confirmed as the launch default") {
+		t.Fatalf("the unconfirmed outcome is not reported: %q", output)
+	}
+	if !strings.Contains(output, "run status ") {
+		t.Fatalf("the unconfirmed outcome does not name the query command: %q", output)
 	}
 }

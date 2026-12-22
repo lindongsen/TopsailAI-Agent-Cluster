@@ -29,6 +29,29 @@ func TestDecodeRequestAdmitsTheTargetlessProjectAdd(t *testing.T) {
 	}
 }
 
+// TestDecodeRequestAdmitsTheTargetlessModelSet verifies the real process entry
+// point accepts agent.model.set without a target.
+//
+// The operation declares a machine-wide default, so it addresses the Endpoint and
+// names no resource. The handler validator and the argv builder already agreed on
+// that, and the envelope check did not: it exempted only project.add, so the
+// binary refused every target-less model set before dispatch and the operator saw
+// a success message for a command that never ran. This test drives decodeRequest,
+// the layer that refused, and stops there so no provider command runs.
+func TestDecodeRequestAdmitsTheTargetlessModelSet(t *testing.T) {
+	document := encodeRequest(t, modelSetRequest(modelSetPayloadDocument("my-model")))
+	decoded, err := decodeRequest(document)
+	if err != nil {
+		t.Fatalf("decode agent.model.set: %v", err)
+	}
+	if decoded.Target != nil {
+		t.Fatalf("target = %+v, want nil", decoded.Target)
+	}
+	if decoded.Operation == nil || decoded.Operation.Name != operationAgentModelSet {
+		t.Fatalf("operation = %+v", decoded.Operation)
+	}
+}
+
 // TestDecodeRequestStillRequiresATargetForEveryOtherExecute verifies the exception
 // did not become a general relaxation.
 //
