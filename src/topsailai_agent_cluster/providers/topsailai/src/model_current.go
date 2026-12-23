@@ -155,6 +155,57 @@ func modelCurrentState(profileName, currentName string) string {
 	return modelCurrentNo
 }
 
+// modelCurrentProfile resolves which listed profile the session is using now.
+//
+// A registry entry carries two names: the display name used as the registry key,
+// and the API model id in `model`. The running model name holds the API id, so a
+// comparison on the display name alone marks nothing whenever an entry declares a
+// separate `model` field. The resolution order follows the convention the provider
+// already uses: the provider's own per-row marker wins, then an exact display-name
+// match, then a match on the entry's `model` or `model_name` id.
+//
+// An empty return means the profile could not be resolved, and the caller reports
+// unknown for every row rather than a definite negative. A name that matches both
+// nothing and several entries is not reported as one chosen entry: picking the
+// first would state as fact something that cannot be known.
+func modelCurrentProfile(entries []modelEntry, currentName string) string {
+	marked, markedCount := "", 0
+	for _, entry := range entries {
+		if entry.Current {
+			marked = entry.Name
+			markedCount++
+		}
+	}
+	if markedCount == 1 {
+		return marked
+	}
+	if markedCount > 1 || currentName == "" {
+		return ""
+	}
+	for _, entry := range entries {
+		if entry.Name == currentName {
+			return entry.Name
+		}
+	}
+	matched, matchedCount := "", 0
+	for _, entry := range entries {
+		if entry.Model == currentName || entry.ModelName == currentName {
+			matched = entry.Name
+			matchedCount++
+		}
+	}
+	if matchedCount == 1 {
+		return matched
+	}
+	if matchedCount > 1 {
+		return ""
+	}
+	// The observed name is absent from the registry: the session is using
+	// something other than every published profile, which is an observation and
+	// therefore a definite negative for each row.
+	return currentName
+}
+
 // modelInstructionArgs builds the provider argv for one registered instruction.
 //
 // Every instruction this executable invokes goes through the same provider surface,

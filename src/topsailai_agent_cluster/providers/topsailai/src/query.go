@@ -102,9 +102,12 @@ type historyResult struct {
 }
 
 type modelEntry struct {
-	Name     string `json:"name"`
-	Protocol string `json:"protocol"`
-	Enabled  *bool  `json:"enabled"`
+	Name      string `json:"name"`
+	Protocol  string `json:"protocol"`
+	Enabled   *bool  `json:"enabled"`
+	Model     string `json:"model"`
+	ModelName string `json:"model_name"`
+	Current   bool   `json:"current"`
 }
 type modelProfileFact struct {
 	ResourceKind        string `json:"resource_kind"`
@@ -402,7 +405,7 @@ func (p *provider) onlineModels(ctx context.Context, target providerSessionTarge
 	entries := make([]modelEntry, 0, len(document.Models))
 	enabled := true
 	for _, item := range document.Models {
-		entries = append(entries, modelEntry{Name: item.Name, Enabled: &enabled})
+		entries = append(entries, modelEntry{Name: item.Name, Enabled: &enabled, Current: item.Current})
 	}
 	return p.modelResult(entries, document.CurrentModel, true)
 }
@@ -455,6 +458,7 @@ func (p *provider) modelResult(entries []modelEntry, currentName string, online 
 	}
 	entries = collapseModels(entries)
 	result := modelResult{Profiles: make([]modelProfileFact, 0, len(entries)), ObservedAtMS: p.now().UnixMilli()}
+	currentProfile := modelCurrentProfile(entries, currentName)
 	seen := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
 		if strings.TrimSpace(entry.Name) == "" {
@@ -472,13 +476,14 @@ func (p *provider) modelResult(entries []modelEntry, currentName string, online 
 		if !online {
 			available, reason = modelAvailability(entry)
 		}
-		// The current profile is named by the same comparison that produces
-		// current_state, so the key and the per-row marker cannot disagree. At most
-		// one entry can match, because collapseModels keeps one entry per name and
-		// the comparison is exact name equality; an unobserved current name yields
-		// unknown and therefore no key, which is an observation rather than a
-		// missing field.
-		state := modelCurrentState(entry.Name, currentName)
+		// The current profile is named by the same resolution that produces
+		// current_state, so the key and the per-row marker cannot disagree. The
+		// resolution is done once for the whole list rather than per row, because a
+		// running model name may be the registry entry's API model id instead of its
+		// display name, and a per-row comparison on the display name alone would mark
+		// nothing. An unresolved profile yields unknown and therefore no key, which is
+		// an observation rather than a missing field.
+		state := modelCurrentState(entry.Name, currentProfile)
 		if state == modelCurrentYes {
 			result.CurrentProviderResourceKey = key
 		}
