@@ -60,6 +60,7 @@ const (
 	columnState      = "state"
 	columnMessages   = "messages"
 	columnLLM        = "llm"
+	columnModel      = "model"
 	columnName       = "name"
 	columnID         = "id"
 	columnWorkspace  = "workspace"
@@ -78,6 +79,12 @@ const (
 // column back towards the complete path (see growColumns), so a wide screen shows
 // the whole value while a narrow one still keeps the identifying tail.
 const workspaceColumnCap = 23
+
+// modelColumnCap bounds the MODEL column. A model name is a descriptive fact
+// about the row rather than a selector, so it must not push the fleet table past
+// the terminal: 24 display cells keep an ordinary provider model identifier
+// visible while leaving room for the columns that address a row.
+const modelColumnCap = 24
 
 // tableColumn describes one column: its header, its width cap, whether it is
 // never truncated, whether it keeps its own warning colour, whether it may spend
@@ -106,6 +113,7 @@ var allColumns = []tableColumn{
 	{key: columnID, header: "SESSION_ID", cap: 36},
 	{key: columnMessages, header: "MSG", cap: 13},
 	{key: columnLLM, header: "LLM", cap: 54},
+	{key: columnModel, header: "MODEL", cap: modelColumnCap},
 	{key: columnWorkspace, header: "PROJECT_WORKSPACE", cap: workspaceColumnCap, grow: true, leftClip: true},
 	{key: columnEndpoint, header: "ENDPOINT", cap: 20},
 	{key: columnDataStatus, header: "DATA_STATUS", cap: 35, warn: true},
@@ -134,17 +142,18 @@ func columnsFor(policy ColorPolicy) []tableColumn {
 // column added later is absent from a brief table by default instead of silently
 // widening it.
 //
-// MESSAGES and LLM are included because they are runtime facts an operator scans
-// while choosing a session, and both are carried by persisted inventory, so printing
-// them costs no provider read. The columns that stay out are the ones that either
-// duplicate the row colour (SESSION_STATUS), widen the table with an opaque value
-// (SESSION_ID), or describe the row rather than identify it (PROJECT_WORKSPACE,
-// DATA_STATUS).
+// MESSAGES, LLM and MODEL are included because they are runtime facts an operator
+// scans while choosing a session, and all three are carried by persisted
+// inventory, so printing them costs no provider read. The columns that stay out
+// are the ones that either duplicate the row colour (SESSION_STATUS), widen the
+// table with an opaque value (SESSION_ID), or describe the row rather than
+// identify it (PROJECT_WORKSPACE, DATA_STATUS).
 var briefColumnKeys = map[string]bool{
 	columnNo:       true,
 	columnName:     true,
 	columnMessages: true,
 	columnLLM:      true,
+	columnModel:    true,
 	columnEndpoint: true,
 }
 
@@ -644,6 +653,7 @@ func tableCells(row SessionRow, location *time.Location) map[string]string {
 		columnState:      escapeCell(row.State),
 		columnMessages:   escapeCell(messagesCell(row)),
 		columnLLM:        escapeCell(llmActivityCell(row)),
+		columnModel:      escapeCell(sessionModelCell(row)),
 		columnName:       escapeCell(sessionTableDisplayName(row)),
 		columnID:         escapeCell(row.ProviderSessionID),
 		columnWorkspace:  escapeCell(row.ProviderProjectWorkspace),
@@ -846,6 +856,18 @@ func messagesCell(row SessionRow) string {
 		return "-"
 	}
 	return strconv.Itoa(row.Messages.Inbound) + "/" + strconv.Itoa(row.Messages.Outbound)
+}
+
+// sessionModelCell renders the bounded model name the provider resolved for this
+// session. An absent name renders as "-" rather than an empty cell, because an
+// empty cell in a table reads as a clipped value while the provider reports
+// every row in the layout. The cluster never chooses a name itself: which source
+// won is the provider's decision, and this cell only prints what arrived.
+func sessionModelCell(row SessionRow) string {
+	if row.ModelName == "" {
+		return "-"
+	}
+	return row.ModelName
 }
 
 // llmActivityCell renders measured rate and latency first, then the fixed-order

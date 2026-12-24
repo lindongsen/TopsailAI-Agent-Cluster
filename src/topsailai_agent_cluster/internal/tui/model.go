@@ -52,6 +52,12 @@ type SessionRow struct {
 	// zero. It is populated from the persisted inventory only, so rendering a
 	// table never reads a provider.
 	LLMActivity *protocol.LLMActivity `json:"llm_activity,omitempty"`
+	// ModelName carries the bounded model name the provider resolved for this
+	// session, preferring the runtime observation over the metafile record. An
+	// empty value means the provider reported no model name, which is not a
+	// model called "-"; it renders as a dash. It is populated from the persisted
+	// inventory only, so rendering a table never reads a provider.
+	ModelName string `json:"model_name,omitempty"`
 }
 
 // stateNoSessions is the placeholder state of a row that stands for an Endpoint
@@ -107,6 +113,7 @@ func ListRows(endpoints []protocol.Endpoint, reports map[string]protocol.Invento
 				Drive:                    session.Drive,
 				Messages:                 session.Messages,
 				LLMActivity:              session.LLMActivity,
+				ModelName:                session.ModelName,
 			})
 		}
 	}
