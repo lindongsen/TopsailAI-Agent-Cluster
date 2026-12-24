@@ -80,7 +80,20 @@ type Session struct {
 	// which is a different fact from a session with no requests, so a consumer
 	// must render absence as unknown rather than as zero.
 	LLMActivity *LLMActivity `json:"llm_activity,omitempty"`
+	// ModelName is the bounded provider-neutral model name the session is using
+	// now, as the adapter resolved it from the provider's own observation. It is a
+	// reported fact like LLMActivity: `list` renders it from the Server's stored
+	// inventory without reading the provider. An absent value means no model name
+	// was reported, which is a different fact from a session with no model, so a
+	// consumer must render absence as unknown rather than inventing a value.
+	ModelName string `json:"model_name,omitempty"`
 }
+
+// MaxSessionModelNameBytes bounds the model name one session may carry. It
+// matches the bound the model registry applies to one entry's display name, so
+// the session column and the registry cannot disagree about how long a model
+// name may be.
+const MaxSessionModelNameBytes = 256
 
 // DriveSummary describes the standard controller state of one session.
 //

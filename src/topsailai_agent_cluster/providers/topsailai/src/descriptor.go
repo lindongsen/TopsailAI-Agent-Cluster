@@ -20,7 +20,7 @@ func topsailaiDescriptor(control controlCatalog, platform platformCapabilities) 
 	return descriptor{
 		ProviderType:       "topsailai",
 		ProviderVersion:    providerVersion,
-		DescriptorRevision: "topsailai-provider-v8",
+		DescriptorRevision: "topsailai-provider-v9",
 		ProtocolRange: protocolRange{
 			Protocol: protocolName,
 			Major:    protocolMajor,

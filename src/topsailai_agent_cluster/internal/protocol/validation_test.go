@@ -1,6 +1,9 @@
 package protocol
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func validInventory() InventoryReport {
 	return InventoryReport{SchemaVersion: "v1", SourceGeneration: "g1", SnapshotRevision: 1, ObservedAtMS: 1, ReportComplete: true, CollectionStatus: CollectionSucceeded, Adapters: []AdapterSummary{{AdapterID: "a1", ProviderType: "test", DataKnown: true}}, Sessions: []Session{{ClusterSessionID: "s1", AdapterID: "a1"}}}
@@ -84,5 +87,24 @@ func TestInventoryValidation(t *testing.T) {
 		if err := report.Validate(); err == nil {
 			t.Errorf("invalid inventory accepted: %+v", report)
 		}
+	}
+}
+
+// TestInventoryValidationBoundsTheSessionModelName proves a reported model name
+// stays inside the one bound the model registry also applies, and that an
+// absent name remains a valid observation. An oversized value is refused rather
+// than truncated, because a cut name would be presented as a real model.
+func TestInventoryValidationBoundsTheSessionModelName(t *testing.T) {
+	report := validInventory()
+	if err := report.Validate(); err != nil {
+		t.Fatalf("absent model name rejected: %v", err)
+	}
+	report.Sessions[0].ModelName = strings.Repeat("m", MaxSessionModelNameBytes)
+	if err := report.Validate(); err != nil {
+		t.Fatalf("model name at the bound rejected: %v", err)
+	}
+	report.Sessions[0].ModelName = strings.Repeat("m", MaxSessionModelNameBytes+1)
+	if err := report.Validate(); err == nil {
+		t.Fatal("an oversized model name was accepted")
 	}
 }

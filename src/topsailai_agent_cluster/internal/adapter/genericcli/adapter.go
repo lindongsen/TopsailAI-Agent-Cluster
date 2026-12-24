@@ -1135,6 +1135,7 @@ func (a *Adapter) mapSession(ctx context.Context, observation providercli.Provid
 		AdapterID: a.config.AdapterID, State: observation.State, StateReason: observation.StateReason,
 		ObservedAtMS: observation.ObservedAtMS, Drive: attributes.Drive,
 		Messages: attributes.Messages, LLMActivity: attributes.LLMActivity,
+		ModelName: attributes.ModelName,
 	}, nil
 }
 
@@ -1157,6 +1158,11 @@ type sessionAttributes struct {
 	// the session, and an absent value must stay absent: rendering it as zero
 	// would state a measurement nobody made.
 	LLMActivity *protocol.LLMActivity `json:"llm_activity,omitempty"`
+	// ModelName carries the model name the Provider resolved for this session,
+	// preferring the runtime observation over the metafile record. It is a
+	// provider-neutral bounded string; the Cluster stores and forwards it without
+	// interpreting the name, because which model is in use is the Provider's fact.
+	ModelName string `json:"model_name,omitempty"`
 }
 
 // providerContractKind names one of the four contract lists a Provider CLI

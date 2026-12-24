@@ -41,7 +41,11 @@ type workspaceItem struct {
 	// round trip would drop every field this provider does not model. The facts
 	// are decoded at the one place that needs them, so the raw bytes stay
 	// available to the seam.
-	Runtime        json.RawMessage `json:"runtime"`
+	Runtime json.RawMessage `json:"runtime"`
+	// Metafile keeps the row's own metadata record bytes. The model name is read
+	// from it as a fallback for a row whose runtime could not report one; the
+	// record itself is provider detail and is never forwarded wholesale.
+	Metafile       json.RawMessage `json:"metafile"`
 	LLMRequestStat json.RawMessage `json:"llm_request_stat"`
 	ToolStat       json.RawMessage `json:"tool_stat"`
 }
@@ -62,12 +66,13 @@ type workspaceRuntime struct {
 
 // runtimeFacts is the directly readable fact set the provider publishes.
 //
-// Only the two message layers are modelled here, because they are the only
-// fields this provider reads. The provider's document carries more, and adding a
-// field here is a deliberate act rather than an automatic consequence of the
-// provider growing.
+// Only the two message layers and the model observation are modelled here,
+// because they are the fields this provider reads. The provider's document
+// carries more, and adding a field here is a deliberate act rather than an
+// automatic consequence of the provider growing.
 type runtimeFacts struct {
-	OK        bool `json:"ok"`
+	OK        bool          `json:"ok"`
+	Model     *runtimeModel `json:"model"`
 	Agent2LLM struct {
 		Messages int `json:"messages"`
 	} `json:"agent2llm"`
@@ -152,6 +157,11 @@ type sessionAttributes struct {
 	// that really issued zero requests: an absent value renders as "-", while a
 	// measured zero renders as a real number.
 	LLMActivity *llmActivityFact `json:"llm_activity,omitempty"`
+	// ModelName carries the model the session is using now, resolved with the
+	// runtime observation first and the session metafile second. It is absent when
+	// neither source reported a usable name, which renders as "-" rather than as a
+	// value nobody measured.
+	ModelName string `json:"model_name,omitempty"`
 }
 
 type driveSummary struct {
@@ -314,6 +324,7 @@ func (p *provider) observation(item workspaceItem) (providerObservation, error) 
 		ProviderDisplayName: item.SessionName, ProviderSessionQualifier: item.SessionQualifier,
 		ProviderProjectWorkspace: item.ProjectWorkspace, ProviderPwd: item.Pwd, ProviderAgentID: item.AgentID,
 		Drive: mapDrive(item.Driver, now), Messages: messages, LLMActivity: llmActivity,
+		ModelName: rowModelName(item),
 	})
 	if err != nil {
 		return providerObservation{}, err

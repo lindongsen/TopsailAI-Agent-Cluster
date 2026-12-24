@@ -113,7 +113,7 @@ func TestDebProviderManifestDescribesTheShippedBinary(t *testing.T) {
 	for field, want := range map[string]string{
 		"provider_type":       debProviderType,
 		"provider_version":    debTestVersion,
-		"descriptor_revision": "topsailai-provider-v8",
+		"descriptor_revision": "topsailai-provider-v9",
 		"protocol":            "agent-cluster-adapter",
 		"package_version":     debProviderVersion,
 	} {

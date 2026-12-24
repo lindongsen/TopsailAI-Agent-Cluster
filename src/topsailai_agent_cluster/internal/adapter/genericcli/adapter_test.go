@@ -1314,3 +1314,38 @@ func TestEventsStreamPayloadKeepsABoundedCount(t *testing.T) {
 		t.Fatalf("max_events %d, want 7", decoded.MaxEvents)
 	}
 }
+
+// TestAdapterMapsTheProviderModelNameIntoTheSession proves the provider-resolved
+// model name reaches the standard Session unchanged and that an absent one stays
+// absent. The adapter never chooses a model name itself: which source wins is the
+// Provider's decision, so the adapter only copies the attribute it was given.
+func TestAdapterMapsTheProviderModelNameIntoTheSession(t *testing.T) {
+	provider := newFakeProvider(t)
+	provider.invoke = func(request providercli.Request) (providercli.Response, error) {
+		if request.Function == providercli.FunctionDescribe {
+			return describeResponse(request), nil
+		}
+		return response(request, &providercli.DiscoveryResult{Complete: true, Observations: []providercli.ProviderObservation{{ProviderResourceKey: "native", ResourceKind: protocol.ResourceSession, State: "running", ObservedAtMS: 10, Attributes: json.RawMessage(`{"provider_session_id":"s1","model_name":"DeepSeek-V4-Flash-Preview"}`)}}}), nil
+	}
+	binding := mustAdapter(t, provider)
+	result, err := binding.Discover(context.Background(), adapter.DiscoverRequest{TimeoutMS: 1000})
+	if err != nil || len(result.Sessions) != 1 {
+		t.Fatalf("discover = %+v, %v", result, err)
+	}
+	if result.Sessions[0].ModelName != "DeepSeek-V4-Flash-Preview" {
+		t.Fatalf("model name = %q", result.Sessions[0].ModelName)
+	}
+	provider.invoke = func(request providercli.Request) (providercli.Response, error) {
+		if request.Function == providercli.FunctionDescribe {
+			return describeResponse(request), nil
+		}
+		return response(request, &providercli.DiscoveryResult{Complete: true, Observations: []providercli.ProviderObservation{{ProviderResourceKey: "native", ResourceKind: protocol.ResourceSession, State: "running", ObservedAtMS: 10, Attributes: json.RawMessage(`{"provider_session_id":"s1"}`)}}}), nil
+	}
+	result, err = binding.Discover(context.Background(), adapter.DiscoverRequest{TimeoutMS: 1000})
+	if err != nil || len(result.Sessions) != 1 {
+		t.Fatalf("discover = %+v, %v", result, err)
+	}
+	if result.Sessions[0].ModelName != "" {
+		t.Fatalf("unmeasured session gained a model name: %q", result.Sessions[0].ModelName)
+	}
+}

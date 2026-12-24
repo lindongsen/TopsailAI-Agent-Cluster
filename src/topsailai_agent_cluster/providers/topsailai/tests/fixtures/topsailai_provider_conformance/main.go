@@ -37,6 +37,10 @@ const (
 	// being mistaken for one another.
 	fixtureInboundMessages  = 5
 	fixtureOutboundMessages = 11
+	// fixtureModelName is a real string, not the provider's `unavailable`
+	// sentinel, so a Provider that reads either model source reports the name and
+	// a Provider that never reads one reports nothing.
+	fixtureModelName = "fixture-model"
 )
 
 func main() {
@@ -114,11 +118,13 @@ func workspace(args []string) {
 			"state":                 "available",
 			"tool_call_failures_5m": 3,
 		}
+		row["metafile"] = map[string]any{"model_name": fixtureModelName}
 		row["runtime"] = map[string]any{
 			"state": "ok",
 			"pid":   fixturePID,
 			"data": map[string]any{
 				"ok":         true,
+				"model":      map[string]any{"name": fixtureModelName},
 				"user2agent": map[string]any{"messages": fixtureInboundMessages},
 				"agent2llm":  map[string]any{"messages": fixtureOutboundMessages},
 			},

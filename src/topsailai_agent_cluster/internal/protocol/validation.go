@@ -37,6 +37,13 @@ func (r InventoryReport) Validate() error {
 		if session.LLMActivity != nil && !session.LLMActivity.Valid() {
 			return fmt.Errorf("session %q has an invalid llm activity summary", session.ClusterSessionID)
 		}
+		// A reported model name must stay inside the one bound the model registry
+		// also applies, so a session column and a catalog entry cannot disagree
+		// about how long a model name may be. An oversized value is refused rather
+		// than truncated, because a cut name would be presented as a real model.
+		if len(session.ModelName) > MaxSessionModelNameBytes {
+			return fmt.Errorf("session %q model name exceeds %d bytes", session.ClusterSessionID, MaxSessionModelNameBytes)
+		}
 	}
 	return nil
 }
