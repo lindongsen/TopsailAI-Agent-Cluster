@@ -684,6 +684,56 @@ it.
 The route is forwarded through the existing Endpoint channel, bound to the exact connection
 generation and request ID, and waits at most 10 seconds.
 
+## Personalization
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/v1/personalization` | Read the markdown one Endpoint injects into an agent's system prompt at startup |
+
+`GET /api/v1/personalization` requires `endpoint_id` and deliberately accepts no `resource_id`.
+Personalization belongs to one machine: it is that machine's own configuration, so a resource
+identifier would let a caller believe the answer was about one session while the Endpoint answered
+about the machine.
+
+The response `data` carries `files` and `observed_at_ms`:
+
+| Field | Meaning |
+|---|---|
+| `files` | the configured markdown files in injection order; each carries `path`, `size_bytes`, `readable`, `read_error`, `content` and `truncated` |
+| `observed_at_ms` | when the Endpoint composed the document, in UTC epoch milliseconds |
+
+`size_bytes` is `-1` when the size could not be read, because zero is a measurement nobody made.
+`readable` is false when the file could not be read at composition time, and `read_error` then
+carries the bounded reason. A file that cannot be read is reported per entry rather than failing the
+whole document, because one unreadable file must not hide the rest of the configuration the operator
+is inspecting. `truncated` is true when `content` is a capped window rather than the whole file, so a
+bounded window is never presented as a complete document.
+
+An empty `files` list is a real answer meaning the Endpoint injects no personalization. It is
+deliberately not an error and not an unsupported code: an Endpoint with no configured list is a
+healthy node whose operator wrote no personalization.
+
+This is a live read of the Endpoint's own configuration, not a stored projection and not a provider
+read. The Server holds no copy of the configured list, so the read never consults an adapter and
+never starts a provider process.
+
+Reading personalization requires the `personalization.read` operation permission on the Endpoint
+access policy. The check runs at the Endpoint before the filesystem is read, so a refused caller
+cannot infer whether this Endpoint has personalization configured at all. The Server forwards the
+caller token without interpreting it.
+
+| Status | Code | Meaning |
+|---|---|---|
+| 400 | `invalid_target` | `endpoint_id` is missing |
+| 403 | `policy_denied` | The Endpoint token does not hold the `personalization.read` permission |
+| 404 | `endpoint_not_found` | The endpoint identifier is not registered |
+| 502 | `personalization_too_large` | The assembled document exceeded the configured bound |
+| 503 | `unavailable` | The Server has no personalization channel configured |
+| 503 | `endpoint_unavailable` | The endpoint is registered but has no live connection |
+
+The route is forwarded through the existing Endpoint channel, bound to the exact connection
+generation and request ID, and waits at most 10 seconds.
+
 ## Declaring the launch model
 
 `agent.model.set` is a standard mutating command operation, so it uses `POST /api/v1/commands` rather

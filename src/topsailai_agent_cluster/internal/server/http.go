@@ -141,6 +141,7 @@ func (h *Handler) routes() http.Handler {
 	mux.HandleFunc("/api/v1/detail", h.detail)
 	mux.HandleFunc("/api/v1/model-catalog", h.modelCatalog)
 	mux.HandleFunc("/api/v1/model-registry", h.modelRegistry)
+	mux.HandleFunc("/api/v1/personalization", h.personalization)
 	mux.HandleFunc("/api/v1/project-catalog", h.projectCatalog)
 	mux.HandleFunc("/api/v1/commands/", h.commandResource)
 	if h.Broker != nil {

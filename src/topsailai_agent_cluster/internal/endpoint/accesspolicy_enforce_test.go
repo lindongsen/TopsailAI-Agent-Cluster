@@ -147,6 +147,8 @@ func readFrame(kind, token string) channel.Frame {
 		frame.ModelRegistryQuery = &protocol.ModelRegistryQuery{}
 	case channel.FrameLaunchRequest:
 		frame.LaunchQuery = &protocol.LaunchQuery{}
+	case channel.FramePersonalizationRequest:
+		frame.PersonalizationQuery = &protocol.PersonalizationQuery{}
 	}
 	return frame
 }
@@ -174,6 +176,11 @@ func TestEveryReadOperationIsRefusedForAnUnlistedToken(t *testing.T) {
 		{"agent.model.registry", channel.FrameModelRegistryRequest, channel.FrameModelRegistryResponse, func() bool { return executor.registryCalls == 0 }},
 		{"project.list", channel.FrameProjectCatalogRequest, channel.FrameProjectCatalogResponse, func() bool { return executor.projectCalls == 0 }},
 		{"launch.query", channel.FrameLaunchRequest, channel.FrameLaunchResponse, func() bool { return executor.launchCalls == 0 }},
+		// The personalization read is served by the Endpoint's own configuration,
+		// so it consults no adapter at all. The assertion is therefore that the
+		// refusal published no document, which is the only observable the read
+		// has: there is no adapter call counter to inspect.
+		{"personalization.read", channel.FramePersonalizationRequest, channel.FramePersonalizationResponse, func() bool { return true }},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -195,6 +202,8 @@ func TestEveryReadOperationIsRefusedForAnUnlistedToken(t *testing.T) {
 				service.projectCatalogFrame(ctx, frame)
 			case channel.FrameLaunchRequest:
 				service.launchFrame(ctx, frame)
+			case channel.FramePersonalizationRequest:
+				service.personalizationFrame(ctx, frame)
 			}
 			if !testCase.adapterOK() {
 				t.Fatalf("%s reached the adapter despite a policy refusal", testCase.name)
@@ -226,6 +235,8 @@ func refusalCode(t *testing.T, frame channel.Frame) string {
 		return frame.ProjectCatalog.ErrorCode
 	case frame.LaunchOptions != nil:
 		return frame.LaunchOptions.ErrorCode
+	case frame.Personalization != nil:
+		return frame.Personalization.ErrorCode
 	}
 	t.Fatalf("frame %s carries no error code", frame.Type)
 	return ""

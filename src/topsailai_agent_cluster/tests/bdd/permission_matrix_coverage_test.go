@@ -27,31 +27,32 @@ import (
 // A marker is the shortest phrase that identifies the operation's own steps and
 // cannot be satisfied by another operation's steps.
 var operationScenarioMarkers = map[string]string{
-	protocolOperationMessageSend:        "the message send command is submitted",
-	protocolOperationContextInject:      "the context inject command is submitted",
-	protocolOperationExecutionInterrupt: "the execution interrupt command is submitted",
-	protocolOperationAgentStart:         "the agent start command is submitted",
-	protocolOperationAgentResume:        "the agent resume command is submitted",
-	protocolOperationAgentStop:          "the agent stop command is submitted",
-	protocolOperationWorkspaceClean:     "the workspace clean command is submitted",
-	protocolOperationAgentDriveStart:    "the agent drive start command is submitted",
-	protocolOperationAgentDriveStop:     "the agent drive stop command is submitted",
-	protocolOperationAgentModelList:     "the model catalog is read with the",
-	protocolOperationAgentModelRegistry: "the model registry is read with the",
-	protocolOperationProjectList:        "the project catalog is read with the",
-	protocolOperationAgentModelSelect:   "the agent model select command is submitted",
-	protocolOperationAgentModelSet:      "the agent model set command is submitted",
-	protocolOperationOutputRead:         "the output snapshot is read with the",
-	protocolOperationOutputFollow:       "the output follow is read with the",
-	protocolOperationEventsStream:       "the events stream is read with the",
-	protocolOperationCommandExec:        "the command exec operation is submitted",
-	protocolOperationProjectAdd:         "the project add command is submitted",
-	protocolOperationProjectRemove:      "the project remove command is submitted",
-	protocolOperationLaunchQuery:        "the launch options is read with the",
-	protocolOperationHistoryRead:        "the history is read with the",
-	protocolOperationMessagesRead:       "the messages is read with the",
-	protocolOperationMetricsRead:        "the metrics is read with the",
-	protocolOperationDetailRead:         "the detail is read with the",
+	protocolOperationMessageSend:         "the message send command is submitted",
+	protocolOperationContextInject:       "the context inject command is submitted",
+	protocolOperationExecutionInterrupt:  "the execution interrupt command is submitted",
+	protocolOperationAgentStart:          "the agent start command is submitted",
+	protocolOperationAgentResume:         "the agent resume command is submitted",
+	protocolOperationAgentStop:           "the agent stop command is submitted",
+	protocolOperationWorkspaceClean:      "the workspace clean command is submitted",
+	protocolOperationAgentDriveStart:     "the agent drive start command is submitted",
+	protocolOperationAgentDriveStop:      "the agent drive stop command is submitted",
+	protocolOperationAgentModelList:      "the model catalog is read with the",
+	protocolOperationAgentModelRegistry:  "the model registry is read with the",
+	protocolOperationProjectList:         "the project catalog is read with the",
+	protocolOperationAgentModelSelect:    "the agent model select command is submitted",
+	protocolOperationAgentModelSet:       "the agent model set command is submitted",
+	protocolOperationOutputRead:          "the output snapshot is read with the",
+	protocolOperationOutputFollow:        "the output follow is read with the",
+	protocolOperationEventsStream:        "the events stream is read with the",
+	protocolOperationCommandExec:         "the command exec operation is submitted",
+	protocolOperationProjectAdd:          "the project add command is submitted",
+	protocolOperationProjectRemove:       "the project remove command is submitted",
+	protocolOperationLaunchQuery:         "the launch options is read with the",
+	protocolOperationHistoryRead:         "the history is read with the",
+	protocolOperationMessagesRead:        "the messages is read with the",
+	protocolOperationMetricsRead:         "the metrics is read with the",
+	protocolOperationDetailRead:          "the detail is read with the",
+	protocolOperationPersonalizationRead: "the personalization is read with the",
 }
 
 // The production operation names the markers are keyed by.
@@ -60,31 +61,32 @@ var operationScenarioMarkers = map[string]string{
 // literals, so a renamed constant breaks this file at compile time instead of
 // leaving a stale key that silently matches nothing.
 const (
-	protocolOperationMessageSend        = protocol.OperationMessageSend
-	protocolOperationContextInject      = protocol.OperationContextInject
-	protocolOperationExecutionInterrupt = protocol.OperationExecutionInterrupt
-	protocolOperationAgentStart         = protocol.OperationAgentStart
-	protocolOperationAgentResume        = protocol.OperationAgentResume
-	protocolOperationAgentStop          = protocol.OperationAgentStop
-	protocolOperationWorkspaceClean     = protocol.OperationWorkspaceClean
-	protocolOperationAgentDriveStart    = protocol.OperationAgentDriveStart
-	protocolOperationAgentDriveStop     = protocol.OperationAgentDriveStop
-	protocolOperationAgentModelList     = protocol.OperationAgentModelList
-	protocolOperationProjectList        = protocol.OperationProjectList
-	protocolOperationAgentModelRegistry = protocol.OperationAgentModelRegistry
-	protocolOperationAgentModelSet      = protocol.OperationAgentModelSet
-	protocolOperationAgentModelSelect   = protocol.OperationAgentModelSelect
-	protocolOperationOutputRead         = protocol.OperationOutputRead
-	protocolOperationOutputFollow       = protocol.OperationOutputFollow
-	protocolOperationEventsStream       = protocol.OperationEventsStream
-	protocolOperationCommandExec        = protocol.OperationCommandExec
-	protocolOperationProjectAdd         = protocol.OperationProjectAdd
-	protocolOperationProjectRemove      = protocol.OperationProjectRemove
-	protocolOperationLaunchQuery        = endpoint.OperationLaunchQuery
-	protocolOperationHistoryRead        = endpoint.OperationHistoryRead
-	protocolOperationMessagesRead       = endpoint.OperationMessagesRead
-	protocolOperationMetricsRead        = endpoint.OperationMetricsRead
-	protocolOperationDetailRead         = endpoint.OperationDetailRead
+	protocolOperationMessageSend         = protocol.OperationMessageSend
+	protocolOperationContextInject       = protocol.OperationContextInject
+	protocolOperationExecutionInterrupt  = protocol.OperationExecutionInterrupt
+	protocolOperationAgentStart          = protocol.OperationAgentStart
+	protocolOperationAgentResume         = protocol.OperationAgentResume
+	protocolOperationAgentStop           = protocol.OperationAgentStop
+	protocolOperationWorkspaceClean      = protocol.OperationWorkspaceClean
+	protocolOperationAgentDriveStart     = protocol.OperationAgentDriveStart
+	protocolOperationAgentDriveStop      = protocol.OperationAgentDriveStop
+	protocolOperationAgentModelList      = protocol.OperationAgentModelList
+	protocolOperationProjectList         = protocol.OperationProjectList
+	protocolOperationAgentModelRegistry  = protocol.OperationAgentModelRegistry
+	protocolOperationAgentModelSet       = protocol.OperationAgentModelSet
+	protocolOperationAgentModelSelect    = protocol.OperationAgentModelSelect
+	protocolOperationOutputRead          = protocol.OperationOutputRead
+	protocolOperationOutputFollow        = protocol.OperationOutputFollow
+	protocolOperationEventsStream        = protocol.OperationEventsStream
+	protocolOperationCommandExec         = protocol.OperationCommandExec
+	protocolOperationProjectAdd          = protocol.OperationProjectAdd
+	protocolOperationProjectRemove       = protocol.OperationProjectRemove
+	protocolOperationLaunchQuery         = endpoint.OperationLaunchQuery
+	protocolOperationHistoryRead         = endpoint.OperationHistoryRead
+	protocolOperationMessagesRead        = endpoint.OperationMessagesRead
+	protocolOperationMetricsRead         = endpoint.OperationMetricsRead
+	protocolOperationDetailRead          = endpoint.OperationDetailRead
+	protocolOperationPersonalizationRead = protocol.OperationPersonalizationRead
 )
 
 // permissionMatrixFeatureFiles are the two feature files that together must

@@ -452,7 +452,7 @@ func main() {
 	if !cfg.ChannelFailbackEnabled {
 		failbackInterval = 0
 	}
-	service, err := endpointservice.NewService(endpointservice.ServiceDeps{Collector: collector, Executor: executor, Channel: client, Heartbeater: client, Storage: store, Logger: logger, CollectionDelay: runtime.CollectionDelay, HeartbeatInterval: 5 * time.Second, ReceiptDelay: runtime.ReceiptDelay, AccessPolicy: accessPolicy.Policy, EndpointID: cfg.EndpointID, AuthMode: cfg.AuthMode, SignatureWindow: cfg.SignatureWindow, FailbackInterval: failbackInterval})
+	service, err := endpointservice.NewService(endpointservice.ServiceDeps{Collector: collector, Executor: executor, Channel: client, Heartbeater: client, Storage: store, Logger: logger, CollectionDelay: runtime.CollectionDelay, HeartbeatInterval: 5 * time.Second, ReceiptDelay: runtime.ReceiptDelay, AccessPolicy: accessPolicy.Policy, PersonalizationFiles: cfg.PersonalizationFiles, EndpointID: cfg.EndpointID, AuthMode: cfg.AuthMode, SignatureWindow: cfg.SignatureWindow, FailbackInterval: failbackInterval})
 	if err != nil {
 		logger.Error("create endpoint service", "error", err)
 		_ = client.Close()

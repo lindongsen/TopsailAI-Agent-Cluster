@@ -181,7 +181,7 @@ func TestUnitCStartStandaloneHelpMatchesCurrentPreCContract(t *testing.T) {
 		target, digest string
 		size           int
 	}{
-		{"", "2fffe06952587e7c0d5f068f24a6369adcafef4b3600eb3600ecb76ecda84f58", 9322},
+		{"", "60de3f2a5a6c634501b27ed5a6cd858d7375816852a79fd1d2646193008ad21f", 9700},
 		{"list", "731ad79e27d26b1a0b11f52695124f92dbe46b22aa288542e8b81da7f072c47a", 6250},
 		{"start", "f603121b8db5c52797e9455e2b0ea79fa5d23ac0ae7eb4b1b3f8fdbd3faed69e", 2126},
 		{"btw", "dc23dccbdc22f96c8152eaf6bc96f905ecbfb201a7943cde38629b4c24ac89ed", 1181},

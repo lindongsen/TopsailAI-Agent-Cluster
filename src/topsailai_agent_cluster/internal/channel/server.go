@@ -67,20 +67,21 @@ type Server struct {
 	// OnSlowWrite receives one call per write that succeeded but crossed
 	// SlowWriteThreshold. It exists so a caller can assert the diagnostic without
 	// parsing log output; Logger records the same event for an operator.
-	OnSlowWrite           func(endpointID, frameType string, elapsed time.Duration)
-	pendingOutput         map[string]pendingOutputRequest
-	pendingLaunch         map[string]pendingLaunchRequest
-	pendingRefresh        map[string]pendingRefreshRequest
-	pendingFollow         map[string]pendingFollowRequest
-	pendingEvents         map[string]pendingEventsRequest
-	pendingHistory        map[string]pendingHistoryRequest
-	pendingMessages       map[string]pendingMessagesRequest
-	pendingModelCatalog   map[string]pendingModelCatalogRequest
-	pendingModelRegistry  map[string]pendingModelRegistryRequest
-	pendingProjectCatalog map[string]pendingProjectCatalogRequest
-	pendingMetrics        map[string]pendingMetricsRequest
-	pendingMetricsBatch   map[string]pendingMetricsBatchRequest
-	pendingDetail         map[string]pendingDetailRequest
+	OnSlowWrite            func(endpointID, frameType string, elapsed time.Duration)
+	pendingOutput          map[string]pendingOutputRequest
+	pendingLaunch          map[string]pendingLaunchRequest
+	pendingRefresh         map[string]pendingRefreshRequest
+	pendingFollow          map[string]pendingFollowRequest
+	pendingEvents          map[string]pendingEventsRequest
+	pendingHistory         map[string]pendingHistoryRequest
+	pendingMessages        map[string]pendingMessagesRequest
+	pendingModelCatalog    map[string]pendingModelCatalogRequest
+	pendingModelRegistry   map[string]pendingModelRegistryRequest
+	pendingPersonalization map[string]pendingPersonalizationRequest
+	pendingProjectCatalog  map[string]pendingProjectCatalogRequest
+	pendingMetrics         map[string]pendingMetricsRequest
+	pendingMetricsBatch    map[string]pendingMetricsBatchRequest
+	pendingDetail          map[string]pendingDetailRequest
 }
 
 // pendingOutputRequest tracks one output request so read-limit failures can be reported.
@@ -249,7 +250,7 @@ func (s *Server) stopWorker(peer *Peer) {
 
 // NewServer constructs a channel server.
 func NewServer(tlsConfig *tls.Config) *Server {
-	return &Server{TLSConfig: tlsConfig, Fence: NewFence(), Active: make(map[string]*Peer), HeartbeatTimeout: 30 * time.Second, RevokedSerials: make(map[string]bool), pendingOutput: make(map[string]pendingOutputRequest), pendingRefresh: make(map[string]pendingRefreshRequest), pendingFollow: make(map[string]pendingFollowRequest), pendingEvents: make(map[string]pendingEventsRequest), pendingHistory: make(map[string]pendingHistoryRequest), pendingMessages: make(map[string]pendingMessagesRequest), pendingModelCatalog: make(map[string]pendingModelCatalogRequest), pendingModelRegistry: make(map[string]pendingModelRegistryRequest), pendingProjectCatalog: make(map[string]pendingProjectCatalogRequest), pendingMetrics: make(map[string]pendingMetricsRequest), pendingDetail: make(map[string]pendingDetailRequest)}
+	return &Server{TLSConfig: tlsConfig, Fence: NewFence(), Active: make(map[string]*Peer), HeartbeatTimeout: 30 * time.Second, RevokedSerials: make(map[string]bool), pendingOutput: make(map[string]pendingOutputRequest), pendingRefresh: make(map[string]pendingRefreshRequest), pendingFollow: make(map[string]pendingFollowRequest), pendingEvents: make(map[string]pendingEventsRequest), pendingHistory: make(map[string]pendingHistoryRequest), pendingMessages: make(map[string]pendingMessagesRequest), pendingModelCatalog: make(map[string]pendingModelCatalogRequest), pendingModelRegistry: make(map[string]pendingModelRegistryRequest), pendingPersonalization: make(map[string]pendingPersonalizationRequest), pendingProjectCatalog: make(map[string]pendingProjectCatalogRequest), pendingMetrics: make(map[string]pendingMetricsRequest), pendingDetail: make(map[string]pendingDetailRequest)}
 }
 
 // HealthPath is the route the channel listener answers liveness on.
@@ -462,6 +463,9 @@ func (s *Server) readLoop(ctx context.Context, peer *Peer) {
 		}
 		if frame.Type == FrameModelRegistryResponse {
 			s.deliverModelRegistry(peer, frame)
+		}
+		if frame.Type == FramePersonalizationResponse {
+			s.deliverPersonalization(peer, frame)
 		}
 		if frame.Type == FrameProjectCatalogResponse {
 			s.deliverProjectCatalog(peer, frame)
@@ -1261,6 +1265,7 @@ func (s *Server) finishDisconnect(peer *Peer, observedAtMS int64) {
 	s.failPendingMessages(peer.EndpointID)
 	s.failPendingModelCatalog(peer.EndpointID)
 	s.failPendingModelRegistry(peer.EndpointID)
+	s.failPendingPersonalization(peer.EndpointID)
 	s.failPendingProjectCatalog(peer.EndpointID)
 	s.failPendingMetrics(peer.EndpointID)
 	s.failPendingMetricsBatch(peer.EndpointID)

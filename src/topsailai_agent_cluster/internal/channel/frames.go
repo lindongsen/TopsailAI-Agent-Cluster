@@ -91,6 +91,12 @@ const (
 	FrameModelRegistryRequest = "model_registry_request"
 	// FrameModelRegistryResponse returns one bounded model registry.
 	FrameModelRegistryResponse = "model_registry_response"
+	// FramePersonalizationRequest requests the personalization markdown one
+	// Endpoint injects into the agents it starts. It is a read-only query
+	// addressed by the machine, so it carries no target and no generation.
+	FramePersonalizationRequest = "personalization_request"
+	// FramePersonalizationResponse returns one bounded personalization document.
+	FramePersonalizationResponse = "personalization_response"
 	// FrameProjectCatalogRequest requests the managed projects of one Endpoint.
 	FrameProjectCatalogRequest = "project_catalog_request"
 	// FrameProjectCatalogResponse returns one bounded project catalog.
@@ -158,6 +164,8 @@ type Frame struct {
 	ModelCatalog         *protocol.ModelCatalog             `json:"model_catalog,omitempty"`
 	ModelRegistryQuery   *protocol.ModelRegistryQuery       `json:"model_registry_query,omitempty"`
 	ModelRegistry        *protocol.ModelRegistry            `json:"model_registry,omitempty"`
+	PersonalizationQuery *protocol.PersonalizationQuery     `json:"personalization_query,omitempty"`
+	Personalization      *protocol.Personalization          `json:"personalization,omitempty"`
 	ProjectCatalogQuery  *protocol.ProjectCatalogQuery      `json:"project_catalog_query,omitempty"`
 	ProjectCatalog       *protocol.ProjectCatalog           `json:"project_catalog,omitempty"`
 	Type                 string                             `json:"type"`

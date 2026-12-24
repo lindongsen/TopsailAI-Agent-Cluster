@@ -179,34 +179,39 @@ type ServiceDeps struct {
 	// loop, which is the state of a deployment that turned failback off or
 	// configured a single address: there is nothing to return to.
 	FailbackInterval time.Duration
+	// PersonalizationFiles are the markdown files this Endpoint serves as its
+	// personalization content. Empty means the Endpoint serves none, which is
+	// the state of a deployment that configured no personalization.
+	PersonalizationFiles []string
 }
 
 // Service owns Endpoint collection, channel handling, and graceful shutdown.
 type Service struct {
-	collector          ReportCollector
-	executor           CommandExecutor
-	channel            ChannelClient
-	heartbeat          Heartbeater
-	storage            *endpointstorage.Store
-	logger             *slog.Logger
-	collectionDelay    time.Duration
-	heartbeatInterval  time.Duration
-	failbackInterval   time.Duration
-	receiptDelay       time.Duration
-	accessPolicy       *AccessPolicy
-	endpointID         string
-	authMode           string
-	signatureWindow    time.Duration
-	credentialVerifier *security.Verifier
-	cancel             context.CancelFunc
-	wg                 sync.WaitGroup
-	closeOnce          sync.Once
-	closeErr           error
-	receiptsMu         sync.Mutex
-	pendingReceipts    map[string]protocol.ExecutionReceipt
-	followMu           sync.Mutex
-	activeFollows      map[string]context.CancelFunc
-	followSlots        chan struct{}
+	collector            ReportCollector
+	executor             CommandExecutor
+	channel              ChannelClient
+	heartbeat            Heartbeater
+	storage              *endpointstorage.Store
+	logger               *slog.Logger
+	collectionDelay      time.Duration
+	heartbeatInterval    time.Duration
+	failbackInterval     time.Duration
+	receiptDelay         time.Duration
+	accessPolicy         *AccessPolicy
+	personalizationFiles []string
+	endpointID           string
+	authMode             string
+	signatureWindow      time.Duration
+	credentialVerifier   *security.Verifier
+	cancel               context.CancelFunc
+	wg                   sync.WaitGroup
+	closeOnce            sync.Once
+	closeErr             error
+	receiptsMu           sync.Mutex
+	pendingReceipts      map[string]protocol.ExecutionReceipt
+	followMu             sync.Mutex
+	activeFollows        map[string]context.CancelFunc
+	followSlots          chan struct{}
 	// eventsMu, activeEvents and eventsSlots are a second, independent stream
 	// family. They are deliberately not shared with the follow fields above: an
 	// events stream and an output follow are different capabilities with different
@@ -240,7 +245,7 @@ func NewService(deps ServiceDeps) (*Service, error) {
 	if window <= 0 {
 		window = security.DefaultSignatureWindow
 	}
-	return &Service{collector: deps.Collector, executor: deps.Executor, channel: deps.Channel, heartbeat: deps.Heartbeater, storage: deps.Storage, logger: deps.Logger, collectionDelay: deps.CollectionDelay, heartbeatInterval: deps.HeartbeatInterval, failbackInterval: deps.FailbackInterval, receiptDelay: deps.ReceiptDelay, accessPolicy: deps.AccessPolicy, endpointID: deps.EndpointID, authMode: mode, signatureWindow: window, credentialVerifier: security.NewVerifier(nil, window), pendingReceipts: make(map[string]protocol.ExecutionReceipt), activeFollows: make(map[string]context.CancelFunc), followSlots: make(chan struct{}, maxConcurrentFollows), activeEvents: make(map[string]context.CancelFunc), eventsSlots: make(chan struct{}, maxConcurrentEventsStreams), inventoryTrigger: make(chan struct{}, 1)}, nil
+	return &Service{collector: deps.Collector, executor: deps.Executor, channel: deps.Channel, heartbeat: deps.Heartbeater, storage: deps.Storage, logger: deps.Logger, collectionDelay: deps.CollectionDelay, heartbeatInterval: deps.HeartbeatInterval, failbackInterval: deps.FailbackInterval, receiptDelay: deps.ReceiptDelay, accessPolicy: deps.AccessPolicy, personalizationFiles: deps.PersonalizationFiles, endpointID: deps.EndpointID, authMode: mode, signatureWindow: window, credentialVerifier: security.NewVerifier(nil, window), pendingReceipts: make(map[string]protocol.ExecutionReceipt), activeFollows: make(map[string]context.CancelFunc), followSlots: make(chan struct{}, maxConcurrentFollows), activeEvents: make(map[string]context.CancelFunc), eventsSlots: make(chan struct{}, maxConcurrentEventsStreams), inventoryTrigger: make(chan struct{}, 1)}, nil
 }
 
 // RefreshDescriptors updates cached capabilities for one provider and schedules
@@ -763,6 +768,8 @@ func (s *Service) channelLoop(ctx context.Context) {
 			s.dispatchBusiness(ctx, frame, s.modelCatalogFrame)
 		case channel.FrameModelRegistryRequest:
 			s.dispatchBusiness(ctx, frame, s.modelRegistryFrame)
+		case channel.FramePersonalizationRequest:
+			s.dispatchBusiness(ctx, frame, s.personalizationFrame)
 		case channel.FrameProjectCatalogRequest:
 			s.dispatchBusiness(ctx, frame, s.projectCatalogFrame)
 		case channel.FrameOutputRequest:

@@ -417,6 +417,11 @@ func runWithIO(args []string, input io.Reader, output, errors io.Writer, termina
 			return fmt.Errorf("usage: messages <endpoint-id-or-hostname> <session-id> [-c N|--max-chars N]")
 		}
 		return messages(ctx, api, output, errors, flags.Arg(1), flags.Arg(2), messageBound, tokenBound, *jsonMode, tui.OutputColorPolicy(output))
+	case "personalization":
+		if flags.NArg() != 2 {
+			return fmt.Errorf("usage: personalization <endpoint-id-or-hostname>")
+		}
+		return personalization(ctx, api, output, errors, flags.Arg(1), *jsonMode, tui.OutputColorPolicy(output))
 	case "model":
 		// The read form stays the default so an existing invocation keeps working.
 		// A subcommand is recognised only as the first argument, because an endpoint

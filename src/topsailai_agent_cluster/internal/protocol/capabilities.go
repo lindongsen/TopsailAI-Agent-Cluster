@@ -66,6 +66,16 @@ const (
 	// select", while a registry answers "which profiles does this machine offer".
 	// It is a frame-level read and therefore never appears in an immutable intent.
 	OperationAgentModelRegistry = "agent.model.registry"
+	// OperationPersonalizationRead returns the personalization markdown one
+	// Endpoint injects into the agents it starts.
+	//
+	// It is a frame-level read served by the Endpoint's own configuration rather
+	// than by a provider, so it never appears in an immutable intent and no
+	// adapter implements it. It is a separate operation from
+	// OperationAgentModelRegistry because the two answer different questions
+	// about the same machine: a registry describes what a launch would use, while
+	// personalization describes what the machine adds to an agent's prompt.
+	OperationPersonalizationRead = "personalization.read"
 	// OperationAgentModelSet declares which model a launch from one Endpoint
 	// should use. It changes a machine-wide declaration rather than a running
 	// process, so it carries no target: the thing it changes is not a live

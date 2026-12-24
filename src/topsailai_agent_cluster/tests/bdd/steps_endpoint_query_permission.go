@@ -23,9 +23,9 @@ import (
 // while proving nothing about authorization.
 func registerEndpointQueryPermissionSteps(ctx *godog.ScenarioContext) {
 	ctx.Step(`^a real cluster whose endpoint policy separates view from read output$`, startQueryMatrixCluster)
-	ctx.Step(`^the (model catalog|model registry|project catalog|launch options|history|messages|metrics|detail|output snapshot|output follow|events stream) is read with the (view|read output) credential$`, performQueryRead)
-	ctx.Step(`^the (model catalog|model registry|project catalog|launch options|history|messages|metrics|detail|output snapshot|output follow|events stream) read is allowed and reaches the provider$`, assertQueryAllowed)
-	ctx.Step(`^the (model catalog|model registry|project catalog|launch options|history|messages|metrics|detail|output snapshot|output follow|events stream) read is refused with policy denied and exposes nothing$`, assertQueryRefused)
+	ctx.Step(`^the (model catalog|model registry|project catalog|launch options|history|messages|metrics|detail|output snapshot|output follow|events stream|personalization) is read with the (view|read output) credential$`, performQueryRead)
+	ctx.Step(`^the (model catalog|model registry|project catalog|launch options|history|messages|metrics|detail|output snapshot|output follow|events stream|personalization) read is allowed and reaches the provider$`, assertQueryAllowed)
+	ctx.Step(`^the (model catalog|model registry|project catalog|launch options|history|messages|metrics|detail|output snapshot|output follow|events stream|personalization) read is refused with policy denied and exposes nothing$`, assertQueryRefused)
 }
 
 // queryModelCatalogOperation is the provider operation name the mock records for
@@ -66,6 +66,10 @@ const (
 	// event payload carries tool arguments and diagnostics rather than the text an
 	// agent printed.
 	queryEventsStream = "events stream"
+	// queryPersonalization is the personalization read. It is served by the
+	// Endpoint's own configuration rather than by a provider, so its allow
+	// assertion proves the policy hook and the Endpoint read, not an adapter.
+	queryPersonalization = "personalization"
 )
 
 // The two credentials the scenarios present. Both exist in the policy directory,
@@ -277,6 +281,18 @@ func performQueryRead(operation, credential string) error {
 		outcome.content = result.ProviderSessionID
 		outcome.providerMetadata = result.ProviderMetadata
 		outcome.providerRuntime = result.ProviderRuntime
+	case queryPersonalization:
+		// The read addresses the machine, so it takes no target. The Endpoint
+		// answers from its own configuration, so no provider invocation is
+		// recorded and the invocation count cannot be asserted here.
+		result, err := api.GetPersonalization(ctx, scopedEndpointID)
+		outcome.err = err
+		outcome.errorCode = result.ErrorCode
+		outcome.payloadSize = len(result.Files)
+		outcome.observedAtMS = result.ObservedAtMS
+		for _, file := range result.Files {
+			outcome.content += file.Path + "\n"
+		}
 	case queryOutputSnapshot:
 		result, err := api.GetOutput(ctx, scopedEndpointID, queryMatrixResourceID, queryMatrixGeneration, 0, 0)
 		outcome.err = err
@@ -507,6 +523,14 @@ func assertQueryAllowed(operation string) error {
 		}
 		if count != 1 {
 			return fmt.Errorf("the provider received %d session detail invocations, want exactly one", count)
+		}
+	case queryPersonalization:
+		// The observation stamp is the only evidence the Endpoint answered,
+		// because the read consults no provider and therefore records no
+		// invocation. An empty file list is a real answer for an Endpoint with
+		// no configured personalization, so the count is not asserted.
+		if outcome.observedAtMS == 0 {
+			return fmt.Errorf("allowed personalization read carried no observation time, so the endpoint did not answer")
 		}
 	case queryOutputSnapshot:
 		// The marker is the one the harness provider actually emits. The previous
