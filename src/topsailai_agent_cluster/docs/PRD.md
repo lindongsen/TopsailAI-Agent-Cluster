@@ -46,6 +46,7 @@ Agent Cluster must bound channel writes, report slow and failed writes without e
 | `PRD-M04` | Standalone mutations resolve live-process generation without positional generation arguments | active | `src/main/agent-cluster-cli` |
 | `PRD-M05` | One trigger run per trigger path across concurrent watch instances | active | `internal/tui` |
 | `PRD-M06` | Endpoint returns to the first configured Server after it recovers | active | `internal/channel`, `internal/endpoint` |
+| `PRD-M07` | Session list marks a verified running drive controller in the session name | active | `internal/tui` |
 
 ## PRD-M02 One version document reported by every binary
 
@@ -207,6 +208,20 @@ Acceptance criteria:
   never installs a channel link of its own.
 - The return is logged with the address it returned to, so an operator can tell it
   from a reconnect caused by the Server it was on going away.
+
+## PRD-M07 Drive marker in the session list
+
+The session table marks a session whose Provider reported a verified running drive controller by prefixing its displayed session name with `[drive] `. The table does not dedicate a separate `DRIVER` column to controller detail. “Running” refers to the drive controller, not to the session lifecycle state, so a waiting-input session keeps the marker while its controller is verified running.
+
+The marker is a display projection of the existing persisted drive summary. It changes no inventory, JSON, persistence, authorization, or controller behavior. Non-running and unverified drive details remain available through `drive status` and `info` rather than occupying a column in every list row.
+
+Acceptance criteria:
+
+- A verified running drive controller prefixes `SESSION_NAME` with `[drive] ` regardless of the session lifecycle state.
+- An absent, unverified, stale, exited, failed, none, unknown, or empty drive observation adds no marker.
+- The session table has no `DRIVER` column on either the interactive or standalone surface.
+- The marker composes with the existing Provider session qualifier and remains visible under the existing table width rules.
+- The change is display-only and does not alter protocol, JSON, persisted inventory, or drive behavior.
 
 ## Priority
 

@@ -46,10 +46,10 @@ func TestMessagesCellRendersTwoCounts(t *testing.T) {
 	}
 }
 
-// TestMessagesColumnFollowsDrive pins the column position. The counts sit
-// directly after DRIVER so the runtime facts about one session are read
+// TestMessagesColumnFollowsSessionID pins the column position. The counts sit
+// directly after SESSION_ID so the runtime facts about one session are read
 // together, and the header is the field name the human asked for.
-func TestMessagesColumnFollowsDrive(t *testing.T) {
+func TestMessagesColumnFollowsSessionID(t *testing.T) {
 	index := -1
 	for position, column := range allColumns {
 		if column.key == columnMessages {
@@ -59,8 +59,8 @@ func TestMessagesColumnFollowsDrive(t *testing.T) {
 	if index < 0 {
 		t.Fatal("messages column is missing from allColumns")
 	}
-	if allColumns[index-1].key != columnDrive {
-		t.Fatalf("messages column follows %q, want %q", allColumns[index-1].key, columnDrive)
+	if allColumns[index-1].key != columnID {
+		t.Fatalf("messages column follows %q, want %q", allColumns[index-1].key, columnID)
 	}
 	if allColumns[index].header != "MSG" {
 		t.Fatalf("messages header=%q want=MSG", allColumns[index].header)

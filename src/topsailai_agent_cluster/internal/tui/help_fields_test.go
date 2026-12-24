@@ -244,7 +244,7 @@ func TestTableFieldHelpSelectsTheLayoutThatMatchesTheTable(t *testing.T) {
 	}
 	sessionKeys := fieldHelpKeySet(tableFieldHelp("list"))
 	historyKeys := fieldHelpKeySet(tableFieldHelp("history"))
-	for _, want := range []string{"DATA_STATUS", "DRIVER", "MSG"} {
+	for _, want := range []string{"DATA_STATUS", "MSG"} {
 		if !sessionKeys[want] {
 			t.Errorf("session field list is missing %q", want)
 		}

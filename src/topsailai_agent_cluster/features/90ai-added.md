@@ -125,20 +125,11 @@ row, and submit/interrupt/EOF move the cursor to the block end before writing th
 newline. A Tab completion candidate list is printed below the erased block so the
 next redraw cannot erase it. Unsafe runes are dropped, matching `sanitizeTerminal`.
 
-## Session list driver column
+## Session list drive marker
 
-`internal/tui/table.go` adds a `DRIVER` column to the session list so the
-controller state is visible without running a separate `drive` command. The
-column is a read projection of the persisted inventory: `driveCell` renders `-`
-when the provider reported no driver observation, `unverified` when a running
-state was not verified alive, `unknown` for an empty state, and otherwise the
-reported standard state. `SessionRow.Drive` carries the summary from
-`protocol.Session.Drive`, which the adapter already populated, so no protocol,
-Server, storage or adapter change was needed. The column sits directly after
-`SESSION_ID`, so the controller state is read next to the session identity it
-belongs to. A dash is deliberately distinct from `none`: `none`
-is a confirmed absence of a controller, while a dash only means the provider said
-nothing.
+`internal/tui/table.go` prefixes `SESSION_NAME` with `[drive] ` when the Provider reports a verified running drive controller. “Running” describes the controller, not the session, so the marker remains on a waiting-input session while its controller is verified running. Unverified, stale, exited, failed, none, unknown and absent drive observations add no marker; their detail remains available through `drive status` and `info`.
+
+The session list has no separate `DRIVER` column. `SessionRow.Drive` still carries the summary from `protocol.Session.Drive`, which the adapter already populated, so this display change requires no protocol, JSON, Server, storage or adapter change. The existing wide `SESSION_NAME` layout keeps the complete marked name in the narrow labelled layout, and removing the old column returns more framed-table width than the marker consumes.
 
 ## Config-file-driven ctl catalog
 

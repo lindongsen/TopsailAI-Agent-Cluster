@@ -8,268 +8,145 @@ import (
 	"topsailai_agent_cluster/internal/protocol"
 )
 
-// TestDriveCellProjectsEveryStandardState pins the table projection of the
-// controller summary. The projection must never upgrade an unverified record to
-// a running controller, and must never turn an absent observation into a
-// confirmed absence.
-func TestDriveCellProjectsEveryStandardState(t *testing.T) {
+// TestSessionTableDriveMarkerRequiresVerifiedRunning pins the complete marker
+// predicate. The session lifecycle state is deliberately not part of the rule:
+// a waiting-input session can still have a live drive controller.
+func TestSessionTableDriveMarkerRequiresVerifiedRunning(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		row  SessionRow
-		want string
-	}{
-		{
-			name: "absent observation is not a confirmed absence",
-			row:  SessionRow{},
-			want: "-",
-		},
-		{
-			name: "verified running stays running",
-			row:  SessionRow{Drive: &protocol.DriveSummary{State: protocol.DriveStateRunning, Verified: true}},
-			want: "running",
-		},
-		{
-			name: "unverified running is never presented as running",
-			row:  SessionRow{Drive: &protocol.DriveSummary{State: protocol.DriveStateRunning, Verified: false}},
-			want: "unverified",
-		},
-		{
-			name: "reported none is a confirmed absence",
-			row:  SessionRow{Drive: &protocol.DriveSummary{State: protocol.DriveStateNone}},
-			want: "none",
-		},
-		{
-			name: "stale record keeps its own state",
-			row:  SessionRow{Drive: &protocol.DriveSummary{State: protocol.DriveStateStale}},
-			want: "stale",
-		},
-		{
-			name: "exited record keeps its own state",
-			row:  SessionRow{Drive: &protocol.DriveSummary{State: protocol.DriveStateExited}},
-			want: "exited",
-		},
-		{
-			name: "failed record keeps its own state",
-			row:  SessionRow{Drive: &protocol.DriveSummary{State: protocol.DriveStateFailed}},
-			want: "failed",
-		},
-		{
-			name: "reported unknown keeps its own state",
-			row:  SessionRow{Drive: &protocol.DriveSummary{State: protocol.DriveStateUnknown}},
-			want: "unknown",
-		},
-		{
-			name: "empty state is unknown rather than blank",
-			row:  SessionRow{Drive: &protocol.DriveSummary{}},
-			want: "unknown",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := driveCell(tc.row); got != tc.want {
-				t.Fatalf("driveCell=%q want=%q", got, tc.want)
-			}
-		})
-	}
-}
-
-// TestDriveCellEscapesProviderText proves the projection is rendered through the
-// same escaping as every other cell, so a provider value cannot inject terminal
-// control sequences into the table.
-func TestDriveCellEscapesProviderText(t *testing.T) {
-	row := SessionRow{Drive: &protocol.DriveSummary{State: "run\x1b[31mning"}}
-	cells := tableCells(row, time.UTC)
-	if got := cells[columnDrive]; strings.Contains(got, "\x1b") {
-		t.Fatalf("drive cell kept a control sequence: %q", got)
-	}
-}
-
-// TestDriveColumnFollowsSessionID pins the column position. The column must sit
-// directly after SESSION_ID, so the controller state is read next to the session
-// identity it belongs to.
-func TestDriveColumnFollowsSessionID(t *testing.T) {
-	index := -1
-	for position, column := range allColumns {
-		if column.key == columnDrive {
-			index = position
-		}
-	}
-	if index < 0 {
-		t.Fatal("drive column is missing from allColumns")
-	}
-	if allColumns[index-1].key != columnID {
-		t.Fatalf("drive column follows %q, want %q", allColumns[index-1].key, columnID)
-	}
-	if allColumns[index].header != "DRIVER" {
-		t.Fatalf("drive header=%q want=DRIVER", allColumns[index].header)
-	}
-}
-
-// TestDriveColumnRendersInTable proves the column reaches the rendered table and
-// that an absent observation renders as a dash rather than an empty cell.
-func TestDriveColumnRendersInTable(t *testing.T) {
-	var out, errors strings.Builder
-	rows := []SessionRow{
-		{EndpointID: "endpoint-1", EndpointLabel: "host-1", ClusterSessionID: "res_1", ProviderSessionID: "provider-session-1", State: "running", CollectionStatus: protocol.CollectionSucceeded},
-		{EndpointID: "endpoint-1", EndpointLabel: "host-1", ClusterSessionID: "res_2", ProviderSessionID: "provider-session-2", State: "running", CollectionStatus: protocol.CollectionSucceeded, Drive: &protocol.DriveSummary{State: protocol.DriveStateRunning, Verified: true}},
-	}
-	if err := RenderTable(&out, &errors, rows, nil, TableOptions{Location: time.UTC}); err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
-	headerCells := strings.Split(lines[1], " │ ")
-	driveIndex := -1
-	for position, cell := range headerCells {
-		if strings.TrimSpace(cell) == "DRIVER" {
-			driveIndex = position
-		}
-	}
-	if driveIndex < 0 {
-		t.Fatalf("rendered header has no DRIVER column: %q", lines[1])
-	}
-	absent := strings.Split(lines[3], " │ ")
-	if got := strings.TrimSpace(absent[driveIndex]); got != "-" {
-		t.Fatalf("absent drive cell=%q want=-", got)
-	}
-	present := strings.Split(lines[4], " │ ")
-	if got := strings.TrimSpace(present[driveIndex]); got != "running" {
-		t.Fatalf("verified drive cell=%q want=running", got)
-	}
-}
-
-// renderDriveRow renders one row and returns the output, so a colour assertion
-// cannot be confused with styling produced by another row.
-func renderDriveRow(t *testing.T, row SessionRow, color ColorPolicy) string {
-	t.Helper()
-	var out, errors strings.Builder
-	if err := RenderTable(&out, &errors, []SessionRow{row}, nil, TableOptions{Location: time.UTC, Color: color}); err != nil {
-		t.Fatalf("RenderTable: %v", err)
-	}
-	return out.String()
-}
-
-// TestDriveCellEmphasisesOnlyVerifiedRunning proves the emphasis means exactly
-// "a controller is running right now". Every other state must stay unemphasised,
-// because a bold green cell reads as a live controller and would make an
-// unverified, stale, exited or failed record look healthy.
-func TestDriveCellEmphasisesOnlyVerifiedRunning(t *testing.T) {
-	cases := []struct {
 		name string
 		row  SessionRow
 		want bool
 	}{
 		{
-			name: "verified running is emphasised",
-			row:  SessionRow{Drive: &protocol.DriveSummary{State: protocol.DriveStateRunning, Verified: true}},
+			name: "running session with verified running drive",
+			row:  SessionRow{State: "running", Drive: &protocol.DriveSummary{State: protocol.DriveStateRunning, Verified: true}},
 			want: true,
 		},
 		{
-			name: "unverified running is never emphasised",
-			row:  SessionRow{Drive: &protocol.DriveSummary{State: protocol.DriveStateRunning, Verified: false}},
-			want: false,
+			name: "waiting session with verified running drive",
+			row:  SessionRow{State: "waiting_input", Drive: &protocol.DriveSummary{State: protocol.DriveStateRunning, Verified: true}},
+			want: true,
 		},
 		{
-			name: "stale record is never emphasised",
-			row:  SessionRow{Drive: &protocol.DriveSummary{State: protocol.DriveStateStale}},
-			want: false,
+			name: "unverified running drive",
+			row:  SessionRow{State: "running", Drive: &protocol.DriveSummary{State: protocol.DriveStateRunning}},
 		},
 		{
-			name: "exited record is never emphasised",
-			row:  SessionRow{Drive: &protocol.DriveSummary{State: protocol.DriveStateExited}},
-			want: false,
+			name: "stale drive",
+			row:  SessionRow{State: "running", Drive: &protocol.DriveSummary{State: protocol.DriveStateStale, Verified: true}},
 		},
 		{
-			name: "failed record is never emphasised",
-			row:  SessionRow{Drive: &protocol.DriveSummary{State: protocol.DriveStateFailed}},
-			want: false,
+			name: "exited drive",
+			row:  SessionRow{State: "running", Drive: &protocol.DriveSummary{State: protocol.DriveStateExited, Verified: true}},
 		},
 		{
-			name: "reported none is never emphasised",
-			row:  SessionRow{Drive: &protocol.DriveSummary{State: protocol.DriveStateNone}},
-			want: false,
+			name: "failed drive",
+			row:  SessionRow{State: "running", Drive: &protocol.DriveSummary{State: protocol.DriveStateFailed, Verified: true}},
 		},
 		{
-			name: "absent observation is never emphasised",
-			row:  SessionRow{},
-			want: false,
+			name: "reported none",
+			row:  SessionRow{State: "running", Drive: &protocol.DriveSummary{State: protocol.DriveStateNone, Verified: true}},
 		},
-	}
-	for _, tc := range cases {
+		{
+			name: "reported unknown",
+			row:  SessionRow{State: "running", Drive: &protocol.DriveSummary{State: protocol.DriveStateUnknown, Verified: true}},
+		},
+		{
+			name: "empty drive state",
+			row:  SessionRow{State: "running", Drive: &protocol.DriveSummary{Verified: true}},
+		},
+		{
+			name: "absent drive observation",
+			row:  SessionRow{State: "running"},
+		},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tc.row.EndpointID = "endpoint-1"
-			tc.row.EndpointLabel = "host-1"
-			tc.row.ClusterSessionID = "res_1"
-			tc.row.State = "running"
-			tc.row.CollectionStatus = protocol.CollectionSucceeded
-			rendered := renderDriveRow(t, tc.row, ColorPolicy{Enabled: true})
-			got := strings.Contains(rendered, ansiBoldGreen)
+			tc.row.ProviderDisplayName = "Daily work"
+			got := strings.HasPrefix(sessionTableDisplayName(tc.row), driveNameMarker)
 			if got != tc.want {
-				t.Fatalf("bold green present=%t want=%t output=%q", got, tc.want, rendered)
+				t.Fatalf("marker present=%t want=%t name=%q", got, tc.want, sessionTableDisplayName(tc.row))
 			}
 		})
 	}
 }
 
-// TestDriveEmphasisDoesNotRecolourTheRow proves the emphasis is confined to the
-// DRIVER cell. The row colour still reports the session state, so a controller
-// can never make one cell contradict the row it belongs to.
-func TestDriveEmphasisDoesNotRecolourTheRow(t *testing.T) {
+// TestSessionTableDriveMarkerComposesWithQualifier keeps the established Provider
+// qualifier spelling and puts the Cluster marker outside it.
+func TestSessionTableDriveMarkerComposesWithQualifier(t *testing.T) {
 	row := SessionRow{
-		EndpointID:       "endpoint-1",
-		EndpointLabel:    "host-1",
-		ClusterSessionID: "res_1",
-		State:            "running",
-		CollectionStatus: protocol.CollectionSucceeded,
-		Drive:            &protocol.DriveSummary{State: protocol.DriveStateRunning, Verified: true},
+		ProviderDisplayName:      "Daily work",
+		ProviderSessionQualifier: "task",
+		Drive:                    &protocol.DriveSummary{State: protocol.DriveStateRunning, Verified: true},
 	}
-	rendered := renderDriveRow(t, row, ColorPolicy{Enabled: true})
-	// The NO cell keeps the plain green row colour, so the row is still reported
-	// as a running session rather than being recoloured for the controller.
-	if !strings.Contains(rendered, ansiGreen+"1 ") {
-		t.Fatalf("row colour lost from the NO cell: %q", rendered)
-	}
-	if !strings.Contains(rendered, ansiBoldGreen+"running") {
-		t.Fatalf("drive cell is not emphasised: %q", rendered)
+	if got, want := sessionTableDisplayName(row), "[drive] [task]Daily work"; got != want {
+		t.Fatalf("display name=%q want=%q", got, want)
 	}
 }
 
-// TestDriveEmphasisIsAbsentWithoutColour proves the emphasis is presentation
-// only. A plain terminal, a redirected stream and a dumb terminal must still
-// carry the drive state as text, so the signal never depends on colour support.
-func TestDriveEmphasisIsAbsentWithoutColour(t *testing.T) {
-	row := SessionRow{
-		EndpointID:       "endpoint-1",
-		EndpointLabel:    "host-1",
-		ClusterSessionID: "res_1",
-		State:            "running",
-		CollectionStatus: protocol.CollectionSucceeded,
-		Drive:            &protocol.DriveSummary{State: protocol.DriveStateRunning, Verified: true},
-	}
-	rendered := renderDriveRow(t, row, ColorPolicy{})
-	if strings.Contains(rendered, "\x1b") {
-		t.Fatalf("plain output contains ANSI: %q", rendered)
-	}
-	if !strings.Contains(rendered, "running") {
-		t.Fatalf("drive state lost without colour: %q", rendered)
-	}
-}
-
-// TestDriveEmphasisSurvivesNarrowLayout proves the narrow layout emphasises the
-// same cell. Both layouts share one state projection, so a terminal width must
-// never change which fact is emphasised.
-func TestDriveEmphasisSurvivesNarrowLayout(t *testing.T) {
-	row := SessionRow{
-		EndpointID:       "endpoint-1",
-		EndpointLabel:    "host-1",
-		ClusterSessionID: "res_1",
-		State:            "running",
-		CollectionStatus: protocol.CollectionSucceeded,
-		Drive:            &protocol.DriveSummary{State: protocol.DriveStateRunning, Verified: true},
+// TestSessionTableReplacesDriveColumnWithNameMarker proves the complete visible
+// change: the header is gone and only a verified running controller marks its
+// session-name cell.
+func TestSessionTableReplacesDriveColumnWithNameMarker(t *testing.T) {
+	rows := []SessionRow{
+		{EndpointID: "endpoint-1", EndpointLabel: "host-1", ProviderSessionID: "provider-1", ProviderDisplayName: "plain", State: "running", CollectionStatus: protocol.CollectionSucceeded},
+		{EndpointID: "endpoint-1", EndpointLabel: "host-1", ProviderSessionID: "provider-2", ProviderDisplayName: "driven", State: "waiting_input", CollectionStatus: protocol.CollectionSucceeded, Drive: &protocol.DriveSummary{State: protocol.DriveStateRunning, Verified: true}},
 	}
 	var out, errors strings.Builder
-	if err := RenderTable(&out, &errors, []SessionRow{row}, nil, TableOptions{Width: 40, Location: time.UTC, Color: ColorPolicy{Enabled: true}}); err != nil {
-		t.Fatalf("RenderTable: %v", err)
+	if err := RenderTable(&out, &errors, rows, nil, TableOptions{Location: time.UTC}); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), ansiBoldGreen) {
-		t.Fatalf("narrow layout lost the emphasis: %q", out.String())
+	rendered := out.String()
+	if strings.Contains(rendered, "DRIVER") {
+		t.Fatalf("rendered table kept DRIVER: %q", rendered)
+	}
+	if !strings.Contains(rendered, driveNameMarker+"driven") {
+		t.Fatalf("rendered table omitted drive marker: %q", rendered)
+	}
+	if strings.Contains(rendered, driveNameMarker+"plain") {
+		t.Fatalf("plain row gained drive marker: %q", rendered)
+	}
+}
+
+// TestDriveMarkerStylesOnlyTheMarker keeps the old emphasis signal without
+// recolouring the Provider's session name or the rest of the row.
+func TestDriveMarkerStylesOnlyTheMarker(t *testing.T) {
+	row := SessionRow{
+		EndpointID:          "endpoint-1",
+		EndpointLabel:       "host-1",
+		ProviderDisplayName: "Daily work",
+		State:               "waiting_input",
+		CollectionStatus:    protocol.CollectionSucceeded,
+		Drive:               &protocol.DriveSummary{State: protocol.DriveStateRunning, Verified: true},
+	}
+	var out, errors strings.Builder
+	if err := RenderTable(&out, &errors, []SessionRow{row}, nil, TableOptions{Location: time.UTC, Color: ColorPolicy{Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	rendered := out.String()
+	if !strings.Contains(rendered, ansiBoldGreen+"[drive]"+ansiReset) {
+		t.Fatalf("drive marker is not emphasised: %q", rendered)
+	}
+	if !strings.Contains(rendered, ansiYellow+" Daily work") {
+		t.Fatalf("session name lost the session row colour: %q", rendered)
+	}
+}
+
+// TestDriveMarkerAndNameSurviveNarrowLayout proves that the existing wide-name
+// rule keeps the added prefix and the complete session name in a narrow terminal.
+func TestDriveMarkerAndNameSurviveNarrowLayout(t *testing.T) {
+	name := "PS11-" + strings.Repeat("segment-", 40) + "tail"
+	row := SessionRow{
+		EndpointID:          "endpoint-1",
+		ProviderDisplayName: name,
+		State:               "running",
+		CollectionStatus:    protocol.CollectionSucceeded,
+		Drive:               &protocol.DriveSummary{State: protocol.DriveStateRunning, Verified: true},
+	}
+	var out, errors strings.Builder
+	if err := RenderTable(&out, &errors, []SessionRow{row}, nil, TableOptions{Width: narrowProbeWidth(), Location: time.UTC}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), driveNameMarker+name) {
+		t.Fatalf("narrow table lost marker or name: %q", out.String())
 	}
 }

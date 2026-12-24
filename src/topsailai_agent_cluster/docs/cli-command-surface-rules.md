@@ -431,6 +431,24 @@ stays a read of the persisted projection and never admits a command, while
 before dispatch. `stop` and `drive` share one target resolver, so the two cannot
 drift into different authority checks.
 
+The session table represents a verified running drive controller by prefixing the
+rendered `SESSION_NAME` with `[drive] `; it has no separate `DRIVER` column.
+“Running” is the controller state, not the session lifecycle state, so a
+waiting-input session keeps the marker while its controller is verified running.
+Unverified, stale, exited, failed, none, unknown and absent drive observations add
+no marker; their complete persisted detail remains available through `drive status`
+and `info`. The marker decorates only the table cell: selectors, JSON output and the
+persisted Provider display name stay unchanged. It precedes an existing Provider
+qualifier, for example `[drive] [task]Daily work`, so the two presentation facts do
+not merge into one bracketed vocabulary.
+
+The `SESSION_NAME` column is already the wide table column: the narrow labelled
+layout keeps it complete, and the framed layout preserves its head when width must
+be fitted. Removing the ten-cell `DRIVER` column and its separator returns more
+width than the eight-cell marker consumes, so this change needs no second cap or
+special width rule. With colour enabled only `[drive]` is bold green; the session
+name keeps the row's session-state colour.
+
 `quit` is scope-aware, and this is a dispatch rule rather than a scope-availability
 rule. Outside workspace scope `quit` navigates back to workspace scope and
 re-renders the list, exactly like a bare `cd`; in workspace scope it leaves the

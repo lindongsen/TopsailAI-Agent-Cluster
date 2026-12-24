@@ -263,7 +263,7 @@ func TestListBriefShorthandRendersTheNarrowColumnSet(t *testing.T) {
 			t.Fatalf("brief header %q is missing %q", header, want)
 		}
 	}
-	for _, unwanted := range []string{"SESSION_STATUS", "SESSION_ID", "DRIVER", "PROJECT_WORKSPACE", "DATA_STATUS"} {
+	for _, unwanted := range []string{"SESSION_STATUS", "SESSION_ID", "PROJECT_WORKSPACE", "DATA_STATUS"} {
 		if strings.Contains(header, unwanted) {
 			t.Fatalf("brief header %q still prints %q", header, unwanted)
 		}
@@ -296,7 +296,7 @@ func TestListWideRenderKeepsTheDroppedColumns(t *testing.T) {
 	}
 	segment := segmentBeforePrompt(output, "workspace> ")
 	header := headerLineOf(t, segment)
-	for _, want := range []string{"SESSION_STATUS", "DRIVER", "PROJECT_WORKSPACE", "DATA_STATUS"} {
+	for _, want := range []string{"SESSION_STATUS", "PROJECT_WORKSPACE", "DATA_STATUS"} {
 		if !strings.Contains(header, want) {
 			t.Fatalf("wide header %q is missing %q, so the fixture cannot prove the brief layout dropped it", header, want)
 		}

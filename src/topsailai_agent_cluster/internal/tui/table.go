@@ -58,7 +58,6 @@ type TableOptions struct {
 const (
 	columnNo         = "no"
 	columnState      = "state"
-	columnDrive      = "drive"
 	columnMessages   = "messages"
 	columnLLM        = "llm"
 	columnName       = "name"
@@ -105,7 +104,6 @@ var allColumns = []tableColumn{
 	{key: columnState, header: "SESSION_STATUS", cap: 14},
 	{key: columnName, header: "SESSION_NAME", cap: 64, wide: true},
 	{key: columnID, header: "SESSION_ID", cap: 36},
-	{key: columnDrive, header: "DRIVER", cap: 10},
 	{key: columnMessages, header: "MSG", cap: 13},
 	{key: columnLLM, header: "LLM", cap: 54},
 	{key: columnWorkspace, header: "PROJECT_WORKSPACE", cap: workspaceColumnCap, grow: true, leftClip: true},
@@ -140,8 +138,8 @@ func columnsFor(policy ColorPolicy) []tableColumn {
 // while choosing a session, and both are carried by persisted inventory, so printing
 // them costs no provider read. The columns that stay out are the ones that either
 // duplicate the row colour (SESSION_STATUS), widen the table with an opaque value
-// (SESSION_ID), or describe the row rather than identify it (DRIVER,
-// PROJECT_WORKSPACE, DATA_STATUS).
+// (SESSION_ID), or describe the row rather than identify it (PROJECT_WORKSPACE,
+// DATA_STATUS).
 var briefColumnKeys = map[string]bool{
 	columnNo:       true,
 	columnName:     true,
@@ -644,10 +642,9 @@ func tableCells(row SessionRow, location *time.Location) map[string]string {
 	return map[string]string{
 		columnNo:         strconv.Itoa(row.No),
 		columnState:      escapeCell(row.State),
-		columnDrive:      escapeCell(driveCell(row)),
 		columnMessages:   escapeCell(messagesCell(row)),
 		columnLLM:        escapeCell(llmActivityCell(row)),
-		columnName:       escapeCell(providerSessionDisplayName(row.ProviderDisplayName, row.ProviderSessionQualifier)),
+		columnName:       escapeCell(sessionTableDisplayName(row)),
 		columnID:         escapeCell(row.ProviderSessionID),
 		columnWorkspace:  escapeCell(row.ProviderProjectWorkspace),
 		columnEndpoint:   escapeCell(endpoint),
@@ -664,6 +661,21 @@ func providerSessionDisplayName(name, qualifier string) string {
 	return "[" + qualifier + "]" + name
 }
 
+// driveNameMarker marks a verified running controller without dedicating a
+// separate table column to controller detail. The trailing space separates the
+// marker from both a provider qualifier and an unqualified session name.
+const driveNameMarker = "[drive] "
+
+// sessionTableDisplayName decorates only the table projection. Session identity,
+// selectors, JSON output, and persisted provider names remain unchanged.
+func sessionTableDisplayName(row SessionRow) string {
+	name := providerSessionDisplayName(row.ProviderDisplayName, row.ProviderSessionQualifier)
+	if driveRunningVerified(row) {
+		return driveNameMarker + name
+	}
+	return name
+}
+
 // projectCells orders the keyed values into one layout.
 func projectCells(values map[string]string, columns []tableColumn) []string {
 	cells := make([]string, len(columns))
@@ -676,10 +688,9 @@ func projectCells(values map[string]string, columns []tableColumn) []string {
 // tableStates derives each column's colour state from the row itself, so a
 // decorated cell such as "ok (<timestamp>)" keeps the colour of its base status.
 //
-// The DRIVER cell is the one exception: a verified running controller is marked
-// with its own state so it can be emphasised in place. The row colour already
-// carries the session state, and a controller is a separate fact, so colouring the
-// whole row for it would make one cell contradict its own row.
+// The SESSION_NAME cell is the one exception: its drive marker is emphasised when
+// the Provider verified a running controller. The row colour still reports the
+// session state, because a controller is a separate fact.
 func tableStates(row SessionRow, columns []tableColumn) []string {
 	states := make([]string, len(columns))
 	for i, column := range columns {
@@ -687,7 +698,7 @@ func tableStates(row SessionRow, columns []tableColumn) []string {
 			states[i] = dataStatus(row)
 			continue
 		}
-		if column.key == columnDrive && driveRunningVerified(row) {
+		if column.key == columnName && driveRunningVerified(row) {
 			states[i] = stateDriveRunning
 			continue
 		}
@@ -817,27 +828,6 @@ func rowState(row SessionRow) string {
 	return row.State
 }
 
-// driveCell projects the controller summary into one short table value.
-//
-// A nil summary means the provider reported no driver observation, so it renders
-// as "-" rather than "none": "none" would claim a confirmed absence of a
-// controller, which the provider never stated. A running state whose liveness was
-// not verified renders as "unverified", because presenting it as running would
-// let an operator stop supervising a session whose controller is not actually
-// alive.
-func driveCell(row SessionRow) string {
-	if row.Drive == nil {
-		return "-"
-	}
-	if row.Drive.State == protocol.DriveStateRunning && !row.Drive.Verified {
-		return "unverified"
-	}
-	if row.Drive.State == "" {
-		return "unknown"
-	}
-	return row.Drive.State
-}
-
 // messagesCell renders the two message counts as one "inbound/outbound" value.
 //
 // The order is the cluster's own: inbound first, because it is the count the
@@ -941,10 +931,9 @@ const stateModelCurrent = "model_current"
 // shares one style; a warning column keeps its own colour when it reports a
 // collection problem, because that signal must stay visible on a healthy row.
 //
-// The drive emphasis marker overrides the row colour for exactly one cell, so a
-// verified running controller is visible without recolouring the row it belongs
-// to. It is bold green rather than plain green so it stays distinguishable from a
-// running session row, which is plain green.
+// The drive emphasis marker overrides the row colour for only the marker text, so
+// a verified running controller is visible without recolouring the session name.
+// It is bold green so it stays distinguishable from a running session row.
 //
 // The model-current marker reuses that mechanism for the same reason: the current
 // profile is a separate fact from the row's availability, so colouring the whole
@@ -953,6 +942,9 @@ const stateModelCurrent = "model_current"
 // been clipped and padded. The complete LLM failure suffix is red; its prefix and
 // padding retain the row style, so separators also resume the row colour.
 func writeTableCell(w io.Writer, cell string, column tableColumn, state, rowStyle string, policy ColorPolicy) error {
+	if column.key == columnName && state == stateDriveRunning && policy.Enabled {
+		return writeDriveNameCell(w, cell, rowStyle, policy)
+	}
 	if column.key != columnLLM || !policy.Enabled {
 		return writeCellState(w, cell, column.warn, state, rowStyle, policy)
 	}
@@ -968,6 +960,20 @@ func writeTableCell(w io.Writer, cell string, column tableColumn, state, rowStyl
 		return err
 	}
 	return writeStyled(w, rowStyle, cell[end:], policy)
+}
+
+// writeDriveNameCell emphasises only the marker. A severely fitted cell can clip
+// inside the marker; that fragment stays emphasised so the active-controller signal
+// remains visible instead of being mistaken for provider text.
+func writeDriveNameCell(w io.Writer, cell, rowStyle string, policy ColorPolicy) error {
+	marker := strings.TrimSuffix(driveNameMarker, " ")
+	if !strings.HasPrefix(cell, marker) {
+		return writeStyled(w, ansiBoldGreen, cell, policy)
+	}
+	if err := writeStyled(w, ansiBoldGreen, marker, policy); err != nil {
+		return err
+	}
+	return writeStyled(w, rowStyle, cell[len(marker):], policy)
 }
 
 // validLLMFailureSuffix recognizes only the complete generated tuple, so a clipped
@@ -992,9 +998,6 @@ func writeCellState(w io.Writer, cell string, warn bool, state, rowStyle string,
 	if !policy.Enabled {
 		_, err := io.WriteString(w, cell)
 		return err
-	}
-	if state == stateDriveRunning {
-		return writeStyled(w, ansiBoldGreen, cell, policy)
 	}
 	if state == stateModelCurrent {
 		return writeStyled(w, ansiBoldGreen, cell, policy)
