@@ -28,6 +28,7 @@ The Server remains a router and the Endpoint remains the local authority. A chan
 | `S-06` | Standalone CLI and Endpoint mutation authority | inventory read to immutable intent | Server HTTP read and command submission | `src/main/agent-cluster-cli` and `internal/endpoint` |
 | `S-07` | Two operator CLI processes on one trigger path | concurrent trigger attempt to exclusive run | operating-system file lock beside the trigger script | `internal/tui` |
 | `S-08` | Endpoint and preferred Server channel listener | Endpoint probe to liveness answer | authenticated HTTPS GET of the channel listener's `/healthz` route | `internal/channel` |
+| `S-09` | TopsailAI Provider and Endpoint inventory | provider observation to standard inventory | provider attribute `model_name` on a Session observation | `providers/topsailai` and `internal/protocol` |
 
 ## S-01 Established peer writes
 
@@ -323,3 +324,36 @@ The channel frame schemas, the handshake, the fencing rules, the address list
 semantics and the existing reconnect path do not change. The route is additive: a
 Server that does not serve it answers the upgrade refusal it answered before, which
 the probe reads as "not healthy yet".
+
+## S-09 Session model name
+
+### Exchanged semantics
+
+A Session resource may carry one optional model name describing the model the session is using
+now. The Provider resolves it from the periodic workspace-list result it already reads, preferring
+the live runtime model observation and falling back to the recorded metafile model name when the
+runtime value has none. The Cluster forwards and validates the value, and operator list surfaces
+render it as one column.
+
+### Ownership
+
+The Provider owns which source wins, the extraction from its own documents, and the decision that
+an unavailable runtime value is not a name. The Cluster owns the normalized field name
+(`model_name`), its byte bound, the refusal rule, and the presentation contract. The Cluster never
+chooses or combines names, and the value never carries a Provider field path, document envelope or
+action name.
+
+### Invariants
+
+- A missing name is reported as absent, never as an empty name, a dash literal, or a guessed
+  Provider default. Operator surfaces render absence as `-`.
+- Periodic discovery performs no additional provider call: the name comes from the workspace-list
+  result already collected.
+- One row's missing or unusable name never fails the inventory.
+- The value is an observation taken at collection time; a render never reads a live value.
+- A task row carries its own model, never the manager row's value.
+
+### Compatibility rule
+
+The field is additive and optional inside the existing Session resource. Older Providers omit it
+and older Servers or CLIs ignore it, so there is no schema version bump and no migration.

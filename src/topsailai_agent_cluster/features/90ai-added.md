@@ -266,3 +266,14 @@ The behaviour is controlled by `AGENT_CLUSTER_ENDPOINT_CHANNEL_FAILBACK_ENABLED`
 and `AGENT_CLUSTER_ENDPOINT_CHANNEL_FAILBACK_INTERVAL` (default `30s`), forwarded by
 `agent-clusterctl` as `--channel-failback-enabled` and `--channel-failback-interval`. A single
 configured address, or a direction in which the Endpoint does not dial, starts no probe loop.
+
+## Session model name column
+
+The session table now carries a MODEL column showing the model each session is using now, between
+LLM and PROJECT_WORKSPACE, and the brief layout keeps it alongside MSG and LLM. The value is one
+provider-neutral bounded string (`model_name`, 256 bytes) on the Session resource, collected by the
+Provider during periodic inventory from the workspace-list result it already reads; the Provider
+prefers the runtime model observation and falls back to the recorded metafile model name when the
+runtime value has none. Inventory validation refuses an oversized value rather than truncating it,
+and an unreported row renders `-`. The column is part of the persisted inventory, so rendering never
+reads a provider.

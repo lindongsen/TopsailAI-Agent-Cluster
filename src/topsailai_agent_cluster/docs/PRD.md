@@ -47,6 +47,7 @@ Agent Cluster must bound channel writes, report slow and failed writes without e
 | `PRD-M05` | One trigger run per trigger path across concurrent watch instances | active | `internal/tui` |
 | `PRD-M06` | Endpoint returns to the first configured Server after it recovers | active | `internal/channel`, `internal/endpoint` |
 | `PRD-M07` | Session list marks a verified running drive controller in the session name | active | `internal/tui` |
+| `PRD-M08` | Session list shows the model each session is using now | active | `internal/protocol`, `providers/topsailai`, `internal/tui` |
 
 ## PRD-M02 One version document reported by every binary
 
@@ -222,6 +223,32 @@ Acceptance criteria:
 - The session table has no `DRIVER` column on either the interactive or standalone surface.
 - The marker composes with the existing Provider session qualifier and remains visible under the existing table width rules.
 - The change is display-only and does not alter protocol, JSON, persisted inventory, or drive behavior.
+
+## PRD-M08 Session model name in the operator list
+
+An operator looking at the session table wants to see which model each session is using now.
+The session list therefore carries one optional model name per session, collected by the Provider
+during periodic inventory from the workspace-list result it already reads, and rendered as one
+compact column between `LLM` and `PROJECT_WORKSPACE`.
+
+Which source wins is the Provider's decision and never the Cluster's. The Provider prefers the live
+runtime model observation and falls back to the recorded metafile model name when the runtime value
+has none, so the column names the model in use rather than a stale record. A task row reports its
+own model rather than the manager's.
+
+Acceptance criteria:
+
+- A session whose Provider reported a runtime model name shows that name in the MODEL column.
+- A session with no runtime model name, or one the Provider reports as unavailable, shows the
+  recorded metafile model name instead.
+- A session for which the Provider reported neither shows `-`, never an invented value and never
+  an empty cell.
+- The protocol carries one provider-neutral bounded string (`model_name`) on the Session resource;
+  a value longer than the bound is refused by inventory validation rather than truncated.
+- The list renders only the Server's persisted inventory; discovery obtains the name from the same
+  workspace-list result and performs no per-row provider call.
+- The MODEL column is part of the brief column set used by `list --brief` and `lb`, and `help list`
+  documents the field.
 
 ## Priority
 

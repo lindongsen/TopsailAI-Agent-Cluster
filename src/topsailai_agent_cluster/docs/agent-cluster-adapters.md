@@ -765,3 +765,32 @@ the two calls is still refused by the provider, and the receipt carries that ref
 
 The provider's `--project` flag is never passed. One standard operation must not mean two scopes,
 and a machine-wide declaration is the only thing `agent.model.set` expresses.
+
+## TopsailAI session model name mapping
+
+The standard Session resource carries one optional `model_name` for the model a session is using
+now. The Provider fills it during periodic discovery from the same
+`workspace list --json --local --include-runtime` document it already reads, so the column costs no
+provider call and `list` still renders only the persisted inventory.
+
+Provider extraction is a two-source rule, and both sources are per row:
+
+| Source | Field | When it wins |
+|---|---|---|
+| runtime observation | `runtime.data.model.name` | when the runtime envelope is `ok`, `data` is `ok`, and the name is a real value |
+| metafile record | `metafile.model_name` | when the runtime source has no usable value |
+
+Three provider details matter here and none of them crosses the Cluster boundary:
+
+- The provider emits the literal `unavailable` when the runtime attribute is missing or null. That
+  literal is not a model name, so the Provider maps it to absent and falls back to the metafile.
+- The item's top-level `model_name` is deliberately NOT used. It is the session-database column
+  merged from a batched lookup, and on live data it has disagreed with both the metafile and the
+  runtime, reporting a stale model while both per-row sources agreed. Task rows carry no
+  top-level field at all.
+- A task row resolves from its own metafile and its own runtime envelope, never from the manager
+  row that shares its session identifier.
+
+The Provider emits the resolved value as the `model_name` session attribute. The Cluster validates
+its 256-byte bound and renders it; it never decides which source wins and never combines two
+values.
