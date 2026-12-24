@@ -36,16 +36,21 @@ type provider struct {
 	// empty value disables both operations, because a default root would grant a
 	// remote caller the right to register folders nobody approved.
 	projectRoot string
+	// personalization is the markdown injected into every agent this Endpoint
+	// starts, resolved once at startup. An empty value injects nothing, so a node
+	// whose operator wrote no personalization receives content nobody chose.
+	personalization []string
 }
 
 // newProvider builds one Provider from its immutable startup configuration.
 //
-// The catalog, the platform capabilities, the task directory and the project root
-// are parameters rather than process reads, so the action surface, the operation
-// surface, the output location and the registration boundary are decided once at
-// the boundary and every later decision uses the same values.
-func newProvider(runner commandRunner, control controlCatalog, platform platformCapabilities, taskDir string, projectRoot string) *provider {
-	return &provider{runner: runner, now: time.Now, control: control, platform: platform, taskDir: taskDir, projectRoot: projectRoot}
+// The catalog, the platform capabilities, the task directory, the project root and
+// the personalization are parameters rather than process reads, so the action
+// surface, the operation surface, the output location, the registration boundary
+// and the injected markdown are decided once at the boundary and every later
+// decision uses the same values.
+func newProvider(runner commandRunner, control controlCatalog, platform platformCapabilities, taskDir string, projectRoot string, personalization []string) *provider {
+	return &provider{runner: runner, now: time.Now, control: control, platform: platform, taskDir: taskDir, projectRoot: projectRoot, personalization: personalization}
 }
 
 // dispatch handles only functions truthfully advertised by the descriptor.

@@ -26,7 +26,7 @@ func TestExecuteAttachesTheHardInterruptWarning(t *testing.T) {
 		strings.Join([]string{"workspace", "list", "--json", "--local"}, "\x00"):                                                   answer(interruptRowDocument),
 		strings.Join([]string{"runtime", "control", "hard_interrupt", "-s", "s-1", "-p", "2557392", "-a", "{}", "--json"}, "\x00"): answer(`{"ok":true,"action":"hard_interrupt","delivery_state":"control_acknowledged"}`),
 	}}
-	provider := newProvider(runner, controlCatalog{}, supportedPlatform, t.TempDir(), "")
+	provider := newProvider(runner, controlCatalog{}, supportedPlatform, t.TempDir(), "", nil)
 
 	key, err := providerSessionKey(workspaceItem{SessionID: "s-1", ProviderRowKey: "20261117162228.2557392.session.stdout"})
 	if err != nil {
@@ -65,7 +65,7 @@ func TestExecuteAttachesNoWarningForASoftInterrupt(t *testing.T) {
 		strings.Join([]string{"workspace", "list", "--json", "--local"}, "\x00"):                                                                      answer(interruptRowDocument),
 		strings.Join([]string{"runtime", "control", "soft_interrupt", "-s", "s-1", "-p", "2557392", "-a", `{"message":"wrap up"}`, "--json"}, "\x00"): answer(`{"ok":true,"action":"soft_interrupt","delivery_state":"control_acknowledged"}`),
 	}}
-	provider := newProvider(runner, controlCatalog{}, supportedPlatform, t.TempDir(), "")
+	provider := newProvider(runner, controlCatalog{}, supportedPlatform, t.TempDir(), "", nil)
 
 	key, err := providerSessionKey(workspaceItem{SessionID: "s-1", ProviderRowKey: "20261117162228.2557392.session.stdout"})
 	if err != nil {

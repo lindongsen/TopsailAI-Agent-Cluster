@@ -191,7 +191,7 @@ func (p *provider) mutationArgs(ctx context.Context, request request, operation 
 		if err := p.requireLaunchProfile(request.Target); err != nil {
 			return nil, err
 		}
-		return mutationArgs(mutationInvocation{Operation: operation, Payload: request.Payload})
+		return mutationArgs(mutationInvocation{Operation: operation, Personalization: p.personalization, Payload: request.Payload})
 	case operationAgentResume:
 		resolved, err := p.requireResumableRecord(ctx, request.Target)
 		if err != nil {

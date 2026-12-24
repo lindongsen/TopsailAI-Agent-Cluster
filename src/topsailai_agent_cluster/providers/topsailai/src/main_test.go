@@ -89,7 +89,7 @@ func TestServeRejectsExtraDocument(t *testing.T) {
 // contract: the Cluster-side Watch seam was deleted, so no constant remains and
 // the literal is what keeps this test asserting a real absence.
 func TestDispatchRejectsUnimplementedFunction(t *testing.T) {
-	response := newProvider(stubCommandRunner{}, controlCatalog{}, supportedPlatform, "", "").dispatch(context.Background(), validRequest("watch"))
+	response := newProvider(stubCommandRunner{}, controlCatalog{}, supportedPlatform, "", "", nil).dispatch(context.Background(), validRequest("watch"))
 	if response.OK || response.Error == nil {
 		t.Fatalf("response = %+v", response)
 	}

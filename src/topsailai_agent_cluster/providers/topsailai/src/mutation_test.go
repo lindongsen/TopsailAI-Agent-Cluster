@@ -704,7 +704,7 @@ func TestDescriptorOperationsMatchDispatch(t *testing.T) {
 // provider-runtime property no test here can observe, which is why the live
 // custody smoke stays open.
 func TestAgentStartArgvRequestsBackgroundCustody(t *testing.T) {
-	args, err := agentStartArgs(json.RawMessage(`{"folder":"/work/demo","task":"do it"}`))
+	args, err := agentStartArgs(nil, json.RawMessage(`{"folder":"/work/demo","task":"do it"}`))
 	if err != nil {
 		t.Fatalf("agentStartArgs: %v", err)
 	}

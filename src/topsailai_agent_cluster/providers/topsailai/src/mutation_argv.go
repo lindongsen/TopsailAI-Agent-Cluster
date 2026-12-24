@@ -20,6 +20,10 @@ type mutationInvocation struct {
 	Resolved providerSessionTarget
 	// Payload is the typed operation payload from the request.
 	Payload json.RawMessage
+	// Personalization is the markdown this Endpoint injects into a launched
+	// agent. Only agent.start consumes it, because a launch is the one operation
+	// that starts a process whose system prompt is built from scratch.
+	Personalization []string
 }
 
 // agentStartPayload is the frozen agent.start payload.
@@ -122,7 +126,7 @@ func mutationArgs(invocation mutationInvocation) ([]string, error) {
 		}
 		return []string{"workspace", "clean", "-s", invocation.Resolved.SessionID, "-p", fmt.Sprint(invocation.Resolved.PID), "--yes", "--json"}, nil
 	case operationAgentStart:
-		return agentStartArgs(invocation.Payload)
+		return agentStartArgs(invocation.Personalization, invocation.Payload)
 	case operationAgentModelSelect:
 		return modelSelectArgs(invocation.Resolved.SessionID, invocation.Resolved.PID, invocation.Resolved.IsTask, invocation.Payload)
 	case operationExecutionInterrupt:
@@ -157,7 +161,12 @@ func runtimeDeliveryArgs(action string, target providerSessionTarget) ([]string,
 }
 
 // agentStartArgs builds the provider argv for one launch.
-func agentStartArgs(payload json.RawMessage) ([]string, error) {
+//
+// personalization is the markdown this Endpoint injects into the launched agent.
+// It is appended as one launch option rather than exported into the Provider's own
+// environment, because the Provider does not launch the agent: the business CLI
+// does, and it applies --env last so the value wins over anything inherited.
+func agentStartArgs(personalization []string, payload json.RawMessage) ([]string, error) {
 	var value agentStartPayload
 	if err := decodeStrict(payload, &value); err != nil {
 		return nil, fmt.Errorf("%w: decode agent.start payload: %v", errInvalidRequest, err)
@@ -169,7 +178,7 @@ func agentStartArgs(payload json.RawMessage) ([]string, error) {
 	if value.Task != "" {
 		args = append(args, "--task="+value.Task)
 	}
-	return args, nil
+	return append(args, personalizationEnvArg(personalization)...), nil
 }
 
 // modelSelectArgs builds the provider argv for one model selection.
