@@ -83,6 +83,16 @@ type Config struct {
 	// default root would silently grant a remote caller the authority to register
 	// folders inside a location no operator chose.
 	ProjectRoot string
+	// PersonalizationFiles is the ordered list of Endpoint-local personalization
+	// markdown files injected into every agent this Endpoint starts. It is
+	// Endpoint configuration for the same reason as CommandDir and ProjectRoot:
+	// the files live on the machine that owns the filesystem, and a remote caller
+	// must never be able to name a path. An empty value disables the feature, so
+	// a node whose operator wrote no personalization injects nothing.
+	//
+	// The order is the order the files are injected in, so it is preserved rather
+	// than sorted.
+	PersonalizationFiles []string
 }
 
 type cliRunner interface {

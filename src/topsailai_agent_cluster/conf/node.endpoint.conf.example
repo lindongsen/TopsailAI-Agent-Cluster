@@ -207,6 +207,16 @@ AGENT_CLUSTER_TOPSAILAI_EXECUTABLE=/usr/local/bin/topsailai
 # node that must refuse a caller has to name a directory here.
 ENDPOINT_ACCESS_POLICY_DIR=../../policy
 
+# Personalization markdown injected into every agent this endpoint starts. The
+# value is a comma-separated list of absolute paths, and the order is the order
+# the files are injected in, so reorder it only deliberately. Each entry must be
+# an existing regular file: the agent's prompt seam opens these files while the
+# agent is starting, so a missing entry is refused here at startup instead of
+# failing every launch with an error that names neither this setting nor the file.
+# Unset this value to inject nothing, which is the fail-closed default and the
+# normal state of a node whose operator has written no personalization.
+# PERSONALIZATION_FILES=/etc/agent-cluster/personalization/ac.local.md
+
 # TLS material, relative to the bundle root.
 TLS_CA_FILE=../../certs/endpoint/ca.pem
 TLS_CERTIFICATE_FILE=../../certs/endpoint/node.pem

@@ -222,7 +222,7 @@ func main() {
 	// once and never selected by configuration. A configured provider type is
 	// validated against that one name below; it cannot choose an implementation
 	// because there is nothing to choose between.
-	if err := registerAdapter(registry, store, cfg.DetailMaxBytes, cfg.TaskMaxBytes, cfg.FollowTimeout, cfg.CommandDir, cfg.ProjectRoot); err != nil {
+	if err := registerAdapter(registry, store, cfg.DetailMaxBytes, cfg.TaskMaxBytes, cfg.FollowTimeout, cfg.CommandDir, cfg.ProjectRoot, cfg.PersonalizationFiles); err != nil {
 		logger.Error("register adapter", "error", err)
 		_ = client.Close()
 		_ = store.Close()
@@ -328,6 +328,14 @@ func main() {
 	// is the fail-closed default rather than a misconfiguration.
 	if cfg.ProjectRoot != "" {
 		logger.Info("loaded endpoint project root", "path", cfg.ProjectRoot)
+	}
+	// The personalization list is logged for the same reason: it decides whether
+	// an agent this Endpoint starts receives a personalization prompt at all, so
+	// an operator has to be able to tell from the startup log whether the feature
+	// is enabled. An absent line means no personalization is injected, which is
+	// the fail-closed default rather than a misconfiguration.
+	if len(cfg.PersonalizationFiles) > 0 {
+		logger.Info("loaded endpoint personalization files", "count", len(cfg.PersonalizationFiles), "files", cfg.PersonalizationFiles)
 	}
 	accessPolicy, err := endpointservice.LoadAccessPolicyDir(cfg.EndpointAccessPolicyDir)
 	if err != nil {

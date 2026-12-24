@@ -131,6 +131,31 @@ function resolve_path() {
     esac
 }
 
+# resolve_path_list normalises a comma-separated list of paths, one entry per
+# resolved path, preserving the configured order.
+#
+# The order is preserved rather than sorted because the list is the order the
+# files are injected into an agent's system prompt in, so reordering it silently
+# changes which file the agent reads first. Empty entries are dropped, because a
+# trailing separator is a spelling artefact rather than a path the operator
+# meant to name, and an empty entry would fail the Endpoint's startup validation
+# with an error that names no file.
+function resolve_path_list() {
+    local value="$1"
+    local entry resolved out=""
+    local IFS=','
+    for entry in ${value}; do
+        resolved=$(resolve_path "${entry}")
+        [ -z "${resolved}" ] && continue
+        if [ -n "${out}" ]; then
+            out="${out},${resolved}"
+        else
+            out="${resolved}"
+        fi
+    done
+    echo "${out}"
+}
+
 # Loads the role configuration and normalises every path against the bundle.
 function load_config() {
     if [ ! -f "${CONFIG_FILE}" ]; then
@@ -211,6 +236,12 @@ function load_config() {
     # would therefore lose remote project registration while the configuration says
     # it is available, so the value is resolved here and passed as a flag below.
     PROJECT_ROOT=$(resolve_path "${PROJECT_ROOT:-}")
+    # The personalization list is optional and fail-closed in the same way: an
+    # Endpoint that names no file injects no personalization into the agents it
+    # starts. It is a list rather than one path, so it is normalised by the
+    # list-aware resolver above, which preserves the configured order because
+    # that order is the injection order.
+    PERSONALIZATION_FILES=$(resolve_path_list "${PERSONALIZATION_FILES:-}")
     # The access policy directory is optional in the same way, but its absence is
     # not fail-closed: an Endpoint with no policy directory permits every caller.
     # A node that names the directory and never forwards it therefore loses the
@@ -301,6 +332,10 @@ function doctor() {
         echo "allowlist  : ${COMMAND_ALLOWLIST_FILE:-<disabled>}"
         echo "command dir: ${COMMAND_DIR:-<disabled>}"
         echo "project root: ${PROJECT_ROOT:-<disabled>}"
+        # Printed because an absent list is fail-closed: no agent this Endpoint
+        # starts receives a personalization prompt, which an operator must be
+        # able to see before concluding the feature is broken.
+        echo "personalization: ${PERSONALIZATION_FILES:-<disabled>}"
         # Printed because an absent policy directory is not fail-closed: it means
         # every caller is permitted, which an operator must be able to see before
         # trusting a node's authorization boundary.
@@ -406,6 +441,11 @@ function build_role_args() {
         # the endpoint refuses project.add instead of confining a remote
         # registration to a location no operator chose.
         [ -n "${PROJECT_ROOT:-}" ] && ROLE_ARGS+=(--project-root "${PROJECT_ROOT}")
+        # The personalization list is optional and fail-closed. Forwarding it is
+        # what makes the injection reachable at all: a node that names the files
+        # in node.conf but never passes them here starts every agent without a
+        # personalization prompt, and nothing in the launch output says so.
+        [ -n "${PERSONALIZATION_FILES:-}" ] && ROLE_ARGS+=(--personalization-files "${PERSONALIZATION_FILES}")
         # The access policy directory is optional, and its absence is the one
         # optional value that widens authority instead of narrowing it: an
         # Endpoint with no policy directory permits every caller. Forwarding it
@@ -453,6 +493,16 @@ function build_role_args() {
         # here, guarded by a non-empty check so an unconfigured node keeps the
         # fail-closed default instead of exporting an empty root.
         [ -n "${PROJECT_ROOT:-}" ] && export AGENT_CLUSTER_ENDPOINT_PROJECT_ROOT="${PROJECT_ROOT}"
+        # The personalization list reaches two independent readers as well, and
+        # the same reasoning applies. The Endpoint reads the flag above, which is
+        # what lets it report the configured files and validate them at startup.
+        # The Provider reads the environment variable of the same name, because
+        # it is a separate process that never sees the Endpoint's flags, and it
+        # is the Provider that builds the agent launch argv. Forwarding only the
+        # flag would therefore leave the Endpoint reporting a configured list
+        # while every launched agent received no personalization, which reads as
+        # a Provider defect rather than as a missing forwarding line.
+        [ -n "${PERSONALIZATION_FILES:-}" ] && export AGENT_CLUSTER_ENDPOINT_PERSONALIZATION_FILES="${PERSONALIZATION_FILES}"
     fi
 
     [ -n "${LOG_MAX_SIZE_MB:-}" ] && ROLE_ARGS+=(--log-max-size-mb "${LOG_MAX_SIZE_MB}")

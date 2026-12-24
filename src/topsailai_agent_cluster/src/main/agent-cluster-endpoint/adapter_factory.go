@@ -131,7 +131,7 @@ const genericCLIReadConcurrency = 4
 // not a default: it means remote project registration is unavailable on this node,
 // and the adapter refuses project.add with project_root_unconfigured instead of
 // confining the folder to a location no operator chose.
-func registerAdapter(registry *adapter.Registry, store *endpointstorage.Store, detailMaxBytes int, taskMaxBytes int, followTimeout time.Duration, commandDir string, projectRoot string) error {
+func registerAdapter(registry *adapter.Registry, store *endpointstorage.Store, detailMaxBytes int, taskMaxBytes int, followTimeout time.Duration, commandDir string, projectRoot string, personalizationFiles []string) error {
 	if registry == nil || store == nil {
 		return fmt.Errorf("registry and store are required")
 	}
@@ -163,21 +163,22 @@ func registerAdapter(registry *adapter.Registry, store *endpointstorage.Store, d
 		return genericcli.New(ctx, genericcli.Config{
 			AdapterID: local.AdapterID, DisplayName: displayName,
 			Executable: local.Command, Args: local.Args, Environment: environment,
-			Timeout:        time.Duration(local.TimeoutMS) * time.Millisecond,
-			MaxStdinBytes:  genericCLIMaxStdinBytes,
-			MaxStdoutBytes: genericCLIMaxStdoutBytes,
-			MaxStderrBytes: genericCLIMaxStderrBytes,
-			MaxRecords:     genericCLIMaxRecords,
-			MaxDetailBytes: detailMaxBytes,
-			TaskMaxBytes:   taskMaxBytes,
-			FollowTimeout:  followTimeout,
-			CommandDir:     commandDir,
-			ProjectRoot:    projectRoot,
-			EndpointLimits: genericCLIConcurrency,
-			AdapterLimits:  genericCLIConcurrency,
-			ReadLimit:      genericCLIReadConcurrency,
-			Capabilities:   capabilities,
-			Mapper:         store,
+			Timeout:              time.Duration(local.TimeoutMS) * time.Millisecond,
+			MaxStdinBytes:        genericCLIMaxStdinBytes,
+			MaxStdoutBytes:       genericCLIMaxStdoutBytes,
+			MaxStderrBytes:       genericCLIMaxStderrBytes,
+			MaxRecords:           genericCLIMaxRecords,
+			MaxDetailBytes:       detailMaxBytes,
+			TaskMaxBytes:         taskMaxBytes,
+			FollowTimeout:        followTimeout,
+			CommandDir:           commandDir,
+			ProjectRoot:          projectRoot,
+			PersonalizationFiles: personalizationFiles,
+			EndpointLimits:       genericCLIConcurrency,
+			AdapterLimits:        genericCLIConcurrency,
+			ReadLimit:            genericCLIReadConcurrency,
+			Capabilities:         capabilities,
+			Mapper:               store,
 		})
 	}
 	return registry.RegisterType(adapterProviderType, factory)

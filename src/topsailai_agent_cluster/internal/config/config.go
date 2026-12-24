@@ -89,6 +89,22 @@ type Config struct {
 	// root is revalidated by the Provider immediately before it writes its
 	// registry, so the Endpoint check and the registration cannot disagree.
 	ProjectRoot string
+	// PersonalizationFiles is the ordered list of Endpoint-local personalization
+	// markdown files injected into every agent this Endpoint starts. An empty
+	// value disables the feature entirely: the Endpoint injects nothing and the
+	// Provider sends no prompt override, which is the fail-closed default and the
+	// normal state of a node whose operator has written no personalization.
+	//
+	// The value is a list rather than one path because an endpoint may carry more
+	// than one markdown file, and the list is comma-separated in the environment
+	// exactly as the TopsailAI core prompt seam expects. Every entry must be an
+	// absolute path to an existing regular file, and it is validated at startup so
+	// a mistake fails once instead of on every launch.
+	//
+	// The order is the order the files are injected in, so it is preserved rather
+	// than sorted: a list that is reordered silently changes which file the agent
+	// reads first.
+	PersonalizationFiles []string
 	// EndpointAccessPolicyDir is the Endpoint-local directory holding one access
 	// policy file per caller token. An empty value, or a directory that holds no
 	// policy file, permits every caller, which keeps existing deployments
@@ -376,6 +392,9 @@ func Load(args []string, role string) (Config, error) {
 		if value := os.Getenv("AGENT_CLUSTER_ENDPOINT_PROJECT_ROOT"); value != "" {
 			cfg.ProjectRoot = value
 		}
+		if value := os.Getenv("AGENT_CLUSTER_ENDPOINT_PERSONALIZATION_FILES"); value != "" {
+			cfg.PersonalizationFiles = splitList(value)
+		}
 		if value := os.Getenv("AGENT_CLUSTER_ENDPOINT_ACCESS_POLICY_DIR"); value != "" {
 			cfg.EndpointAccessPolicyDir = value
 		}
@@ -602,6 +621,10 @@ func registerFlags(flags *flag.FlagSet, cfg *Config, role string) {
 		flags.StringVar(&cfg.CommandAllowlistFile, "command-allowlist-file", cfg.CommandAllowlistFile, "Endpoint-global command allowlist file")
 		flags.StringVar(&cfg.CommandDir, "command-dir", cfg.CommandDir, "Endpoint-local working directory for a command.exec request that carries no session target")
 		flags.StringVar(&cfg.ProjectRoot, "project-root", cfg.ProjectRoot, "Endpoint-local directory that bounds every folder a remote project.add may register")
+		flags.Func("personalization-files", "comma-separated absolute paths of the personalization markdown files injected into every agent this endpoint starts", func(value string) error {
+			cfg.PersonalizationFiles = splitList(value)
+			return nil
+		})
 		flags.StringVar(&cfg.EndpointAccessPolicyDir, "endpoint-access-policy-dir", cfg.EndpointAccessPolicyDir, "Endpoint-local directory holding one access policy file per caller token")
 		flags.StringVar(&cfg.ReplaceRequestFile, "replace-request-file", cfg.ReplaceRequestFile, "Endpoint-local request document that activates one Provider CLI version for one adapter")
 		flags.StringVar(&cfg.ChannelAddress, "channel-address", cfg.ChannelAddress, "Server WSS address the Endpoint dials")
@@ -779,6 +802,41 @@ func validateProjectRoot(directory string) error {
 	return nil
 }
 
+// validatePersonalizationFiles checks the Endpoint-local personalization list.
+//
+// An empty list is valid and disables the feature, which is the fail-closed
+// default and the normal state of a node whose operator wrote no personalization.
+// Every configured entry must be an absolute path to an existing regular file,
+// because the files are read by the TopsailAI core prompt seam at agent launch:
+// a missing file raises FileNotFoundError while the agent process is starting,
+// which surfaces as a launch failure that names neither this setting nor the
+// file. Validating here turns that into one startup error that names both.
+//
+// Symlinks are resolved so the path the operator configured and the path the
+// core seam opens are the same fact.
+func validatePersonalizationFiles(files []string) error {
+	for _, file := range files {
+		if file == "" {
+			return fmt.Errorf("personalization file must not be empty")
+		}
+		if !filepath.IsAbs(file) {
+			return fmt.Errorf("personalization file %q must be an absolute path", file)
+		}
+		resolved, err := filepath.EvalSymlinks(file)
+		if err != nil {
+			return fmt.Errorf("personalization file %q does not resolve: %w", file, err)
+		}
+		info, err := os.Stat(resolved)
+		if err != nil {
+			return fmt.Errorf("personalization file %q cannot be inspected: %w", file, err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("personalization file %q is not a regular file", file)
+		}
+	}
+	return nil
+}
+
 // Validate checks configuration values before service initialization.
 func (c Config) Validate() error {
 	if c.LogOutput != "stderr" && c.LogOutput != "file" {
@@ -874,6 +932,13 @@ func (c Config) Validate() error {
 	// made it is looking at startup output. An empty value is valid and means
 	// project.add is disabled, which is the fail-closed default.
 	if err := validateProjectRoot(c.ProjectRoot); err != nil {
+		return err
+	}
+	// The personalization list is validated here for the same reason: the files
+	// are opened by the core prompt seam at agent launch, so a missing or
+	// non-regular entry would surface as a launch failure that names neither the
+	// setting nor the file. An empty list is valid and disables the feature.
+	if err := validatePersonalizationFiles(c.PersonalizationFiles); err != nil {
 		return err
 	}
 	switch c.ChannelDirection {

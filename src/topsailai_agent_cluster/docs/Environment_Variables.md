@@ -246,6 +246,7 @@ the exported value, and no warning is printed, because the name is not read at a
 | `AGENT_CLUSTER_ENDPOINT_COMMAND_ALLOWLIST_FILE` | `--command-allowlist-file` | empty | Endpoint-global command allowlist file |
 | `AGENT_CLUSTER_ENDPOINT_COMMAND_DIR` | `--command-dir` | empty | Endpoint-local working directory for a `command.exec` request that carries no session target; empty disables the endpoint-scope form |
 | `AGENT_CLUSTER_ENDPOINT_PROJECT_ROOT` | `--project-root` | empty | Endpoint-local directory that bounds every folder a remote `project.add` may register and every folder `project.remove` may address; empty disables remote project registration entirely. Launcher value is `PROJECT_ROOT` |
+| `AGENT_CLUSTER_ENDPOINT_PERSONALIZATION_FILES` | `--personalization-files` | empty | Comma-separated list of absolute paths of the personalization markdown files injected into every agent this Endpoint starts; the order is the injection order, and empty injects nothing. Launcher value is `PERSONALIZATION_FILES` |
 | `AGENT_CLUSTER_ENDPOINT_ACCESS_POLICY_DIR` | `--endpoint-access-policy-dir` | empty | Endpoint-local directory holding one access policy file per caller token; empty means every caller is permitted |
 | `AGENT_CLUSTER_ENDPOINT_REPLACE_REQUEST_FILE` | `--replace-request-file` | empty | Endpoint-local request document that activates one Provider CLI version for one adapter; empty disables activation entirely |
 | `AGENT_CLUSTER_ENDPOINT_COLLECTION_DELAY_MS` | none | `5000` | Positive post-collection delay in milliseconds; launcher value is `COLLECTION_DELAY_MS` |
@@ -545,6 +546,37 @@ the registry write cannot be used to swap the target.
 
 `project.add` and `project.remove` change the registry entry only. They never create,
 modify or delete project data on disk, and `project.remove` never deletes the folder.
+
+### `AGENT_CLUSTER_ENDPOINT_PERSONALIZATION_FILES`
+
+Sets the personalization markdown injected into every agent this Endpoint starts.
+The value is a comma-separated list of absolute paths, and the launcher resolves
+each entry relative to the bundle root before forwarding the list as
+`PERSONALIZATION_FILES`.
+
+The list is a list rather than one path because an endpoint may carry more than
+one markdown file, and the separator matches the prompt seam the files are
+injected through, so the value is forwarded without a second spelling. The order
+is the order the files are injected in, so it is preserved rather than sorted:
+reordering the list silently changes which file the agent reads first.
+
+An unset value injects nothing, which is the fail-closed default and the normal
+state of a node whose operator has written no personalization. There is
+deliberately no default file: a default would inject text no operator chose into
+every agent this node starts.
+
+Every entry must be an absolute path to an existing regular file, and each one is
+validated at startup. The files are opened by the agent's prompt seam while the
+agent is starting, so a missing entry would otherwise fail every launch with an
+error that names neither this setting nor the file. Symlinks are resolved once at
+startup, so the path the operator configured and the path the seam opens are the
+same fact.
+
+The value reaches two independent readers. The Endpoint reads it to report the
+configured files and to validate them, and the Provider reads the environment
+variable of the same name because it is a separate process that never sees the
+Endpoint's flags and because it is the Provider that builds the agent launch
+argv. The launcher therefore forwards both the flag and the export.
 
 ### Control actions
 
@@ -874,6 +906,7 @@ they are read-only checks that can skip visibly; a harness that starts processes
 | `AGENT_CLUSTER_ENDPOINT_COMMAND_DIR` | The endpoint-scope form of `command.exec` is unavailable; session-scope execution is unaffected |
 | `AGENT_CLUSTER_ENDPOINT_PROJECT_ROOT` | Remote project registration is unavailable: `project.add` is refused with `project_root_unconfigured`, and `project.remove` cannot confine the folder it addresses |
 | `AGENT_CLUSTER_ENDPOINT_ADAPTERS` with no `ctl.` capability | No `ctl.` action is advertised and every `ctl.` operation is refused |
+| `AGENT_CLUSTER_ENDPOINT_PERSONALIZATION_FILES` | No personalization is injected into any agent this Endpoint starts |
 | `AGENT_CLUSTER_ENDPOINT_ACCESS_POLICY_DIR` | Every caller is permitted, so the Endpoint has no authorization boundary |
 | `AGENT_CLUSTER_TLS_*` | Remote listeners cannot verify peers |
 | `AGENT_CLUSTER_ENDPOINT_ADAPTERS` | The Endpoint has no provider to collect from |
