@@ -36,7 +36,7 @@ func stickyProfilePath(lookup func(string) string, home string) string {
 // Every failure yields an empty string rather than an error, because the file is
 // advisory. A missing file is the normal first run, an unreadable file is a
 // permissions problem the operator will notice elsewhere, and a stale name is
-// handled by preferSticky. Turning any of those into a startup failure would make
+// handled by preferStickyAfterHead. Turning any of those into a startup failure would make
 // a convenience able to break the CLI.
 func readStickyProfile(path string) string {
 	if path == "" {
@@ -72,39 +72,49 @@ func writeStickyProfile(path, name string) error {
 	return nil
 }
 
-// preferSticky moves the remembered profile to the front of the candidate list.
+// preferStickyAfterHead orders the candidates so the configured head is probed
+// first and the remembered profile is tried next.
 //
-// This is what keeps the CLI in the same world as the fleet. An Endpoint only
-// reconnects on transport failure, so after a primary recovers the fleet stays on
-// the secondary. A CLI that always probed from the head of the list would return
-// to the primary and report an empty fleet, which reads as a total outage.
+// The head keeps its place because the CLI mirrors the Endpoint's failback: an
+// Endpoint returns to the first configured Server once that Server answers again,
+// so a CLI that let a remembered secondary displace the head would read the
+// secondary while the fleet had already returned to the primary, and the empty
+// inventory would look like a total outage. Probing the head first is what keeps
+// the CLI in the same world as the fleet.
 //
-// The remaining candidates keep their configured order, so the preference is a
-// rotation rather than a reordering: the operator's stated preference still
-// decides everything after the remembered Server.
+// The remembered profile is tried next, before the remaining candidates, so the
+// operator's last working Server is still the first fallback. Everything after it
+// keeps the configured order, so the preference is a rotation of the tail rather
+// than a reordering.
 //
 // A remembered name that is not in the list is ignored. That happens when the
 // operator edits the group, and honouring it would mean probing a Server that is
 // no longer configured.
 //
 // A group of one is returned unchanged, because there is nothing to prefer.
-func preferSticky(candidates []ServerTarget, sticky string) []ServerTarget {
-	if len(candidates) < 2 || sticky == "" {
+func preferStickyAfterHead(candidates []ServerTarget, sticky string) []ServerTarget {
+	if len(candidates) < 2 || sticky == "" || candidates[0].Profile == sticky {
 		return candidates
 	}
-	preferred := make([]ServerTarget, 0, len(candidates))
-	var remembered *ServerTarget
-	for index := range candidates {
+	remembered := -1
+	for index := 1; index < len(candidates); index++ {
 		if candidates[index].Profile == sticky {
-			remembered = &candidates[index]
+			remembered = index
+			break
+		}
+	}
+	if remembered < 0 {
+		return candidates
+	}
+	ordered := make([]ServerTarget, 0, len(candidates))
+	ordered = append(ordered, candidates[0], candidates[remembered])
+	for index := 1; index < len(candidates); index++ {
+		if index == remembered {
 			continue
 		}
-		preferred = append(preferred, candidates[index])
+		ordered = append(ordered, candidates[index])
 	}
-	if remembered == nil {
-		return candidates
-	}
-	return append([]ServerTarget{*remembered}, preferred...)
+	return ordered
 }
 
 // stickyProfilePathFromProcess is the shipped entry point. It reads the real

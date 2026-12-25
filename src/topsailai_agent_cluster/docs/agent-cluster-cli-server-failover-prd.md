@@ -113,7 +113,7 @@ and say so.
 | F-001 | Ordered profile group | US-01 | Must | One selection key accepts an ordered list of profile names, and the order expresses preference. |
 | F-002 | Credential-free readiness probe | US-01 | Must | Reachability is decided by an unauthenticated readiness request, so no token is sent to a Server that has not been selected. |
 | F-003 | Ordered fallback selection | US-01 | Must | The CLI probes candidates in order and uses the first one that reports ready. |
-| F-004 | Sticky last-known-good selection | US-03 | Must | The Server that last answered is tried first on the next invocation. |
+| F-004 | Head-first selection with remembered fallback | US-03 | Must | The configured head is probed first, and the Server that last answered is tried next, so a recovered primary is preferred again. |
 | F-005 | Switch only on unreachability | US-09, US-10 | Must | Only a transport failure or an explicit not-ready answer causes a switch; any other HTTP response stops the walk. |
 | F-006 | No retry of a sent write | US-06 | Must | A write that was sent is never re-sent to another Server. |
 | F-007 | Selection visibility | US-02, US-07 | Must | Every skipped candidate and the final selection are reported, in human output and in machine-readable output. |
@@ -166,7 +166,7 @@ and say so.
 | F-001 | Ordered profile group | Must | Without it there is no second candidate to use. |
 | F-002 | Credential-free readiness probe | Must | Without it the CLI cannot decide reachability without sending a credential, which is a security regression. |
 | F-003 | Ordered fallback selection | Must | This is the requirement itself. |
-| F-004 | Sticky last-known-good selection | Must | Without it a recovered primary moves the operator to a different world than the fleet is in, which reads as a total outage. |
+| F-004 | Head-first selection with remembered fallback | Must | Without it a recovered primary leaves the operator on the secondary while the fleet has returned to the primary, which reads as a total outage. |
 | F-005 | Switch only on unreachability | Must | Without it a credential or business error is disguised as a reachability problem. |
 | F-006 | No retry of a sent write | Must | Without it a fallback can duplicate a destructive operation. |
 | F-007 | Selection visibility | Must | A silent switch is indistinguishable from talking to the intended Server. |
@@ -251,17 +251,17 @@ Given the first candidate accepts a connection and never answers
 When the CLI probes it
 Then the probe ends at its budget, the candidate is skipped, and the next candidate is tried
 
-### F-004 Sticky last-known-good selection
+### F-004 Head-first selection with remembered fallback
 
-AC-F004-01: The last good Server is tried first
+AC-F004-01: The configured head is probed first
 Given the sticky state records `secondary`
 When the CLI starts with the group `primary,secondary`
-Then `secondary` is probed first
+Then `primary` is probed first
 
-AC-F004-02: A recovered primary does not steal the selection
+AC-F004-02: A recovered primary wins the startup probe
 Given the sticky state records `secondary` and `primary` is now reachable
 When the CLI runs a read command
-Then it still uses `secondary`
+Then it uses `primary` and records it as the remembered Server
 
 AC-F004-03: A stale sticky entry is harmless
 Given the sticky state records a profile that is no longer defined
@@ -272,6 +272,11 @@ AC-F004-04: The sticky state holds no secret
 Given the CLI has written sticky state
 When the file is read
 Then it contains a profile name only, and no URL, token or Endpoint token
+
+AC-F004-05: The remembered Server is the first fallback
+Given the sticky state records `secondary` and `primary` is unreachable
+When the CLI runs a read command
+Then it uses `secondary` and reports `primary` as skipped
 
 ### F-005 Switch only on unreachability
 
@@ -427,11 +432,11 @@ Then the CLI fails instead of trying the next candidate
 
 | Risk | Impact | Probability | Mitigation |
 |---|---|---|---|
-| The CLI and the Endpoints disagree about which Server is primary, so the CLI reads a Server with no attached Endpoints and reports an empty fleet | High | Medium | Sticky selection keeps the CLI on the Server that last answered; the selection line names the Server so the disagreement is visible; the failure message distinguishes an empty inventory from an unreachable Server |
+| The CLI and the Endpoints disagree about which Server is primary, so the CLI reads a Server with no attached Endpoints and reports an empty fleet | High | Medium | Head-first selection probes the same first Server the Endpoint returns to; the selection line names the Server so the disagreement is visible; the failure message distinguishes an empty inventory from an unreachable Server |
 | A write is duplicated because a fallback re-sends it | High | Low | F-006 forbids re-sending a write that was sent, and the acceptance criteria assert the second Server receives nothing |
 | A token is presented to a Server that was not selected | High | Low | F-002 requires the probe to carry no credential, and the acceptance criteria assert the absence of both headers |
 | A credential failure is mistaken for a reachability failure, so the operator chases the wrong problem | Medium | Medium | F-005 stops the walk on any non-readiness response, and the error names the real cause |
-| A recovered primary silently moves the operator to a different world | Medium | Medium | F-004 keeps the last good Server, and F-007 reports the selection |
+| A recovered primary silently moves the operator to a different world | Medium | Medium | F-004 probes the head first, matching the Endpoint's failback, and F-007 reports the selection |
 | A slow candidate makes every invocation slow | Medium | Medium | The probe budget is bounded, and a candidate that never answers is skipped rather than waited on |
 | The sticky file becomes a hidden configuration source that surprises an operator | Low | Medium | The file holds a profile name only, is reported when used, and is ignored when it names an undefined profile |
 
@@ -440,17 +445,22 @@ Then the CLI fails instead of trying the next candidate
 These notes record the reasoning that shaped the requirements. They are not implementation
 instructions.
 
-### Why the CLI cannot copy the Endpoint's approach unchanged
+### Why the CLI probes the head first
 
-The Endpoint walks its address list and reconnects on transport failure. That is safe for the Endpoint
-because it holds one link and settles its receipts when the Server identity changes. The CLI has a
-different problem: a fallback Server is a different world, not the same world reached another way.
+The Endpoint walks its address list, reconnects on transport failure, and returns to the first
+configured address once that Server answers again (PRD-M06, auto-failback). That is safe for the
+Endpoint because it holds one link and settles its receipts when the Server identity changes. The
+CLI has a different problem: a fallback Server is a different world, not the same world reached
+another way.
 
-The asymmetry has one consequence that decides F-004. An Endpoint only reconnects when its link fails,
-so after a primary recovers the whole fleet stays on the secondary. A CLI that always probed from the
-head of the list would return to the primary as soon as it recovered, while the fleet was still on the
-secondary, and the operator would see an empty fleet that looks like a total outage. Sticky selection
-is therefore not a convenience; it is what keeps the CLI in the same world as the fleet.
+The consequence decides F-004. Because the Endpoint returns to the first configured Server once it
+answers, the fleet is on the primary again after a primary recovery. A CLI that let a remembered
+secondary displace the head would probe the secondary first, find it healthy, and read an empty
+inventory while the fleet was on the primary — the failure F-004 was written to prevent, caused by
+F-004 itself. The CLI therefore probes the configured head first, exactly as the Endpoint returns
+to its first address, and keeps the remembered Server as the first fallback for when the head does
+not answer. The remembered Server is still recorded after it answers, so a head that stays down
+does not cost a probe on every invocation.
 
 ### Why reachability is decided by an unauthenticated probe
 
@@ -503,7 +513,7 @@ document already states for re-homing an Endpoint.
       stays at `${HOME}/.topsailai/.topsailai_agent_cluster.server-profile`, overridable with
       `AGENT_CLUSTER_CLI_SERVER_PROFILE_STICKY_FILE`. It reuses the per-user state directory this CLI
       already uses for its configuration and input history, and it is advisory, so a wrong entry
-      self-corrects: `preferSticky` ignores a name that is no longer configured, and the next
+      self-corrects: `preferStickyAfterHead` ignores a name that is no longer configured, and the next
       successful invocation overwrites the file. Partitioning by project directory would add a state
       file per project and buy no behaviour difference. Recorded in `MEMORY.md`.
 - [ ] Should a reselection inside an interactive session preserve the selected Endpoint and session, or

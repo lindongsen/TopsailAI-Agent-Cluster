@@ -735,15 +735,14 @@ A credential refusal stops the walk because falling back would present a second
 credential to a Server that already refused the first, and the operator would never
 learn that the credential is wrong. Any other answer stops the walk because replacing
 a real answer with a second, equally real answer hides what the first Server said.
-
-The last Server that answered is remembered in
-`AGENT_CLUSTER_CLI_SERVER_PROFILE_STICKY_FILE` and tried first on the next invocation.
-This is what keeps the CLI in the same world as the fleet: an Endpoint only reconnects
-on transport failure, so after a primary recovers the fleet stays on the secondary. A
-CLI that always probed from the head of the group would return to the primary and
-report an empty fleet, which reads as a total outage. The remembered name is recorded
-only after a Server answered, so a failed invocation never moves the preference. A
-remembered name that is no longer configured is ignored and reported. The file holds a
+The configured head is probed first, and the last Server that answered is remembered in
+`AGENT_CLUSTER_CLI_SERVER_PROFILE_STICKY_FILE` as the first fallback. Probing the head
+first mirrors the Endpoint's auto-failback: an Endpoint returns to the first configured
+address once that Server answers again, so a CLI that let a remembered secondary
+displace the head would read the secondary while the fleet had already returned to the
+primary, and the empty inventory would read as a total outage. The remembered name is
+recorded only after a Server answered, so a failed invocation never moves the preference.
+A remembered name that is no longer configured is ignored and reported. The file holds a
 profile name only, never a URL or a token, and is created with mode `0600`.
 
 Every skipped candidate and the final choice are reported on the diagnostics stream,

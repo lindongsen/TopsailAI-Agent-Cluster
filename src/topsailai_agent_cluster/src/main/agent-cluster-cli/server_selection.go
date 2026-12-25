@@ -31,12 +31,12 @@ func selectServerTarget(ctx context.Context, candidates []ServerTarget, stickyPa
 		return candidates[0], nil
 	}
 	remembered := readStickyProfile(stickyPath)
-	ordered := preferSticky(candidates, remembered)
+	ordered := preferStickyAfterHead(candidates, remembered)
 	selection, err := selector.Select(ctx, toServerCandidates(ordered))
 	if err != nil {
 		return ServerTarget{}, err
 	}
-	reportSelection(diagnostics, selection, remembered)
+	reportSelection(diagnostics, selection, remembered, candidates)
 	// The remembered Server is recorded only after it answered, so a failed
 	// invocation never moves the preference to a Server that was never reached.
 	if err := writeStickyProfile(stickyPath, selection.Candidate.Profile); err != nil {
@@ -69,16 +69,33 @@ func toServerCandidates(targets []ServerTarget) []client.ServerCandidate {
 // The skipped entries come first so the operator reads the reason before the
 // result. A remembered Server that is no longer configured is reported too,
 // because silently ignoring it would leave the operator believing a preference is
-// in force when it is not.
-func reportSelection(diagnostics io.Writer, selection client.Selection, remembered string) {
+// in force when it is not. A remembered Server that is still configured is not
+// reported as retired when the configured head won the probe: the preference is
+// still valid, the head simply answered first.
+func reportSelection(diagnostics io.Writer, selection client.Selection, remembered string, candidates []ServerTarget) {
 	if diagnostics == nil {
 		return
 	}
 	for _, skipped := range selection.Skipped {
 		_, _ = fmt.Fprintf(diagnostics, "server %q skipped: %s\n", skipped.Profile, skipped.Reason)
 	}
-	if remembered != "" && remembered != selection.Candidate.Profile {
+	if remembered != "" && remembered != selection.Candidate.Profile && !configuredProfile(candidates, remembered) {
 		_, _ = fmt.Fprintf(diagnostics, "server profile %q is no longer configured; using %q\n", remembered, selection.Candidate.Profile)
 	}
 	_, _ = fmt.Fprintf(diagnostics, "using server profile %q (%s)\n", selection.Candidate.Profile, selection.Candidate.URL)
+}
+
+// configuredProfile reports whether one profile name is among the candidates.
+//
+// It exists so the retired-preference diagnostic is driven by the configured
+// group rather than by which candidate happened to win, because a remembered
+// profile that is still configured is a valid preference even when the head
+// answered first.
+func configuredProfile(candidates []ServerTarget, name string) bool {
+	for _, candidate := range candidates {
+		if candidate.Profile == name {
+			return true
+		}
+	}
+	return false
 }

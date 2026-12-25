@@ -9,11 +9,12 @@ Feature: CLI Server failover across an ordered profile group
   mean the Server is healthy and the answer is real. Falling back past either one
   would hide the real cause behind a successful-looking second attempt.
 
-  The CLI remembers the last Server that answered and tries it first. This is not
-  a convenience. An Endpoint only reconnects on transport failure, so after a
-  primary recovers the fleet stays on the secondary. A CLI that always probed from
-  the head of the group would return to the primary and report an empty fleet,
-  which reads as a total outage.
+  The CLI probes the configured head first and remembers the last Server that
+  answered as the first fallback. The head keeps its place because the Endpoint
+  returns to the first configured Server once that Server answers again: a CLI
+  that let a remembered secondary displace the head would read the secondary
+  while the fleet had already returned to the primary, and the empty inventory
+  would read as a total outage.
 
   A group of one is used without probing, so an existing single-Server deployment
   keeps its exact behaviour and gains no new failure mode.
@@ -34,11 +35,11 @@ Feature: CLI Server failover across an ordered profile group
     And the CLI reports it used server profile "secondary"
     And the CLI reports server profile "primary" as skipped
 
-  Scenario: a restored first Server does not pull the CLI back while the second is remembered
+  Scenario: a restored first Server wins the startup probe while the second is remembered
     Given the CLI remembers server profile "secondary"
     When the CLI runs a read command with the profile group "primary,secondary"
     Then the CLI exits successfully
-    And the CLI reports it used server profile "secondary"
+    And the CLI reports it used server profile "primary"
     And the CLI reports no skipped server
 
   Scenario: a single profile is used without probing

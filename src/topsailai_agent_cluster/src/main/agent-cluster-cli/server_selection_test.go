@@ -89,13 +89,15 @@ func TestSelectServerTargetReportsSkipsAndChoice(t *testing.T) {
 	}
 }
 
-// TestSelectServerTargetKeepsRememberedServer asserts the property that keeps the
-// CLI in the same world as the fleet.
+// TestSelectServerTargetPrefersRecoveredPrimary asserts the property that keeps
+// the CLI in the same world as the fleet.
 //
-// The primary is healthy again, but the fleet is still on the secondary because an
-// Endpoint only reconnects on transport failure. Returning to the primary would
-// report an empty fleet, which reads as a total outage.
-func TestSelectServerTargetKeepsRememberedServer(t *testing.T) {
+// The Endpoint returns to the first configured Server once that Server answers
+// again, so the CLI must probe the head first even when the sticky file still
+// names the secondary. Otherwise the CLI would read the secondary while the fleet
+// had already returned to the primary, and the empty inventory would read as a
+// total outage.
+func TestSelectServerTargetPrefersRecoveredPrimary(t *testing.T) {
 	primary, primaryHits := selectionServer(t, http.StatusOK)
 	secondary, secondaryHits := selectionServer(t, http.StatusOK)
 	stickyPath := filepath.Join(t.TempDir(), "server-profile")
@@ -110,14 +112,49 @@ func TestSelectServerTargetKeepsRememberedServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("selectServerTarget returned an error: %v", err)
 	}
+	if target.Profile != "primary" {
+		t.Fatalf("target profile = %q, want primary: a recovered primary must win the startup probe", target.Profile)
+	}
+	if got := atomic.LoadInt32(primaryHits); got != 1 {
+		t.Fatalf("primary probe count = %d, want 1: the head is probed first", got)
+	}
+	if got := atomic.LoadInt32(secondaryHits); got != 0 {
+		t.Fatalf("secondary probe count = %d, want 0: the secondary is not probed when the head answers", got)
+	}
+	if got := readStickyProfile(stickyPath); got != "primary" {
+		t.Fatalf("sticky profile = %q, want primary after the head answered", got)
+	}
+}
+
+// TestSelectServerTargetFallsBackWhenPrimaryIsDown is the control for the startup
+// probe: it fails when the probe is removed.
+//
+// Without the probe the head would be used unconditionally, so a dead primary
+// would be selected and the invocation would fail instead of falling back to the
+// secondary that is still serving.
+func TestSelectServerTargetFallsBackWhenPrimaryIsDown(t *testing.T) {
+	primary, primaryHits := selectionServer(t, http.StatusServiceUnavailable)
+	secondary, secondaryHits := selectionServer(t, http.StatusOK)
+	stickyPath := filepath.Join(t.TempDir(), "server-profile")
+	if err := writeStickyProfile(stickyPath, "secondary"); err != nil {
+		t.Fatalf("writeStickyProfile returned an error: %v", err)
+	}
+	var diagnostics bytes.Buffer
+	target, err := selectServerTarget(context.Background(), []ServerTarget{
+		{Profile: "primary", URL: primary.URL},
+		{Profile: "secondary", URL: secondary.URL},
+	}, stickyPath, client.Selector{ProbeTimeout: time.Second}, &diagnostics)
+	if err != nil {
+		t.Fatalf("selectServerTarget returned an error: %v", err)
+	}
 	if target.Profile != "secondary" {
-		t.Fatalf("target profile = %q, want secondary: a recovered primary must not steal the CLI back", target.Profile)
+		t.Fatalf("target profile = %q, want secondary: a dead primary must fall back", target.Profile)
+	}
+	if got := atomic.LoadInt32(primaryHits); got != 1 {
+		t.Fatalf("primary probe count = %d, want 1: the head is probed first", got)
 	}
 	if got := atomic.LoadInt32(secondaryHits); got != 1 {
 		t.Fatalf("secondary probe count = %d, want 1", got)
-	}
-	if got := atomic.LoadInt32(primaryHits); got != 0 {
-		t.Fatalf("primary probe count = %d, want 0: the remembered Server is tried first", got)
 	}
 }
 

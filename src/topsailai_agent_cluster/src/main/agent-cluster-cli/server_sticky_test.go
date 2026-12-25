@@ -6,44 +6,43 @@ import (
 	"testing"
 )
 
-// TestPreferStickyKeepsTheRememberedServerFirst asserts the property that keeps
-// the CLI in the same world as the fleet.
+// TestPreferStickyAfterHeadKeepsTheConfiguredHeadFirst asserts the property that
+// keeps the CLI in the same world as the fleet.
 //
-// An Endpoint only reconnects on transport failure, so after a primary recovers
-// the fleet stays on the secondary. A CLI that always probed from the head of the
-// list would return to the primary and report an empty fleet, which reads as a
-// total outage.
-func TestPreferStickyKeepsTheRememberedServerFirst(t *testing.T) {
+// An Endpoint returns to the first configured Server once that Server answers
+// again, so a CLI that let a remembered secondary displace the head would read
+// the secondary while the fleet had already returned to the primary, and the
+// empty inventory would read as a total outage.
+func TestPreferStickyAfterHeadKeepsTheConfiguredHeadFirst(t *testing.T) {
 	candidates := []ServerTarget{
 		{Profile: "primary", URL: "https://primary.invalid"},
 		{Profile: "secondary", URL: "https://secondary.invalid"},
 	}
-	ordered := preferSticky(candidates, "secondary")
+	ordered := preferStickyAfterHead(candidates, "secondary")
 	if len(ordered) != 2 {
 		t.Fatalf("candidate count = %d, want 2", len(ordered))
 	}
-	if ordered[0].Profile != "secondary" {
-		t.Fatalf("first candidate = %q, want secondary", ordered[0].Profile)
+	if ordered[0].Profile != "primary" {
+		t.Fatalf("first candidate = %q, want primary", ordered[0].Profile)
 	}
-	if ordered[1].Profile != "primary" {
-		t.Fatalf("second candidate = %q, want primary", ordered[1].Profile)
+	if ordered[1].Profile != "secondary" {
+		t.Fatalf("second candidate = %q, want secondary", ordered[1].Profile)
 	}
 }
 
-// TestPreferStickyPreservesRemainingOrder asserts that the preference is a
-// rotation rather than a reordering.
+// TestPreferStickyAfterHeadTriesRememberedSecond asserts that the remembered
+// Server is still the first fallback after the configured head.
 //
-// The operator's stated preference must still decide everything after the
-// remembered Server, otherwise a remembered third choice would silently promote
-// the fourth over the second.
-func TestPreferStickyPreservesRemainingOrder(t *testing.T) {
+// The head is probed first, but a head that does not answer must fall through to
+// the Server that last worked rather than to an arbitrary later candidate.
+func TestPreferStickyAfterHeadTriesRememberedSecond(t *testing.T) {
 	candidates := []ServerTarget{
 		{Profile: "primary"},
 		{Profile: "secondary"},
 		{Profile: "tertiary"},
 	}
-	ordered := preferSticky(candidates, "tertiary")
-	want := []string{"tertiary", "primary", "secondary"}
+	ordered := preferStickyAfterHead(candidates, "tertiary")
+	want := []string{"primary", "tertiary", "secondary"}
 	if len(ordered) != len(want) {
 		t.Fatalf("candidate count = %d, want %d", len(ordered), len(want))
 	}
@@ -54,37 +53,37 @@ func TestPreferStickyPreservesRemainingOrder(t *testing.T) {
 	}
 }
 
-// TestPreferStickyIgnoresUnknownName asserts that a remembered profile the
-// operator has since removed is ignored.
+// TestPreferStickyAfterHeadIgnoresUnknownName asserts that a remembered profile
+// the operator has since removed is ignored.
 //
 // Honouring it would mean probing a Server that is no longer configured, and the
 // failure would name a profile the operator cannot find in their configuration.
-func TestPreferStickyIgnoresUnknownName(t *testing.T) {
+func TestPreferStickyAfterHeadIgnoresUnknownName(t *testing.T) {
 	candidates := []ServerTarget{
 		{Profile: "primary"},
 		{Profile: "secondary"},
 	}
-	ordered := preferSticky(candidates, "retired")
+	ordered := preferStickyAfterHead(candidates, "retired")
 	if ordered[0].Profile != "primary" || ordered[1].Profile != "secondary" {
 		t.Fatalf("order = %q,%q, want primary,secondary", ordered[0].Profile, ordered[1].Profile)
 	}
 }
 
-// TestPreferStickyLeavesSingleCandidateAlone asserts that a group of one is
-// unchanged, because there is nothing to prefer.
-func TestPreferStickyLeavesSingleCandidateAlone(t *testing.T) {
+// TestPreferStickyAfterHeadLeavesSingleCandidateAlone asserts that a group of one
+// is unchanged, because there is nothing to prefer.
+func TestPreferStickyAfterHeadLeavesSingleCandidateAlone(t *testing.T) {
 	candidates := []ServerTarget{{Profile: "only"}}
-	ordered := preferSticky(candidates, "only")
+	ordered := preferStickyAfterHead(candidates, "only")
 	if len(ordered) != 1 || ordered[0].Profile != "only" {
 		t.Fatalf("order = %+v, want the single candidate unchanged", ordered)
 	}
 }
 
-// TestPreferStickyWithoutRememberedServer asserts that a first run keeps the
-// configured order.
-func TestPreferStickyWithoutRememberedServer(t *testing.T) {
+// TestPreferStickyAfterHeadWithoutRememberedServer asserts that a first run keeps
+// the configured order.
+func TestPreferStickyAfterHeadWithoutRememberedServer(t *testing.T) {
 	candidates := []ServerTarget{{Profile: "primary"}, {Profile: "secondary"}}
-	ordered := preferSticky(candidates, "")
+	ordered := preferStickyAfterHead(candidates, "")
 	if ordered[0].Profile != "primary" {
 		t.Fatalf("first candidate = %q, want primary", ordered[0].Profile)
 	}
