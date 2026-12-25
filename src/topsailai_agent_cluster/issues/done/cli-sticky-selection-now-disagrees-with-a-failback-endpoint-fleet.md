@@ -1,6 +1,9 @@
 ---
 maintainer: AI
 author: DawsonLin
+status: done
+resolved: 2026-12-25
+created: 2026-12-22
 ---
 
 # CLI sticky selection now disagrees with a failback Endpoint fleet
@@ -39,3 +42,19 @@ so the choice belongs to the human.
 - The F-004 design note in `docs/agent-cluster-cli-server-failover-prd.md` no longer rests on the
   premise that the Endpoint fleet stays on the secondary.
 - A test asserts the chosen behaviour for a sticky secondary while the primary is reachable.
+
+## Resolution
+
+The human chose the first option: the CLI probes the configured head first and keeps the
+remembered Server as the first fallback. `preferStickyAfterHead` replaces `preferSticky`
+(`src/main/agent-cluster-cli/server_sticky.go`), and `reportSelection` now emits the
+retired-preference diagnostic only when the remembered name is absent from the configured
+group. F-004 was renamed to "Head-first selection with remembered fallback" with AC-F004-01/02
+rewritten and AC-F004-05 added; the design note no longer rests on the "fleet stays on the
+secondary" premise. Tests: `TestSelectServerTargetPrefersRecoveredPrimary` and the control
+`TestSelectServerTargetFallsBackWhenPrimaryIsDown`; the BDD scenario
+"a restored first Server wins the startup probe while the second is remembered" passes.
+
+## Status
+
+Resolved in commit `1f7094c` on `staging`.
