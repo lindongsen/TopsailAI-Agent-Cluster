@@ -13,7 +13,12 @@ type CapabilityQuerier interface {
 	GetCapabilities(context.Context, string) (protocol.CapabilityDescriptor, error)
 }
 
-const defaultWaitTimeout = 10 * time.Second
+// defaultWaitTimeout is the local wait budget used when the caller sets none.
+// A command.exec on a real Endpoint takes 14-21 s because the provider
+// revalidates the generation before it executes, so a 10 s budget expired
+// before the common case could finish and the operator read an intermediate
+// receipt as the final answer.
+const defaultWaitTimeout = 30 * time.Second
 
 // WaitTimeout returns the caller wait limit, using the safe default when unset.
 func WaitTimeout(budget protocol.Budget) time.Duration {

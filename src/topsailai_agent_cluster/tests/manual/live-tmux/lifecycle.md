@@ -34,7 +34,7 @@ For the owned resumable historical session, remain in the session scope retained
 ## LIFE-07 Confirmation prompt timing boundary
 
 Select the owned disposable session and enter `stop`. Leave the `answer>` prompt unanswered for
-longer than the command deadline (the interactive command budget is 10 s; wait at least 15 s).
+longer than the command deadline (the interactive command budget is 30 s; wait at least 35 s).
 Expected: the CLI neither prints `context deadline exceeded` nor returns to the shell; the prompt
 stays at `answer>`. Then answer `y`. Expected: exactly one command is admitted, the receipt block
 prints `CommandID`, `Status`, `DeliveryBoundary`, `EffectCertainty`, `ErrorCode`, and the CLI stays

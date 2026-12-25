@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -712,11 +713,20 @@ func submitSessionMessage(parent context.Context, api InteractiveAPI, state *int
 		return err
 	}
 	actionResultData, err := runner.WaitActionWithProgress(ctx, actionResult, intent.Budget, progress)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrWaitTimeout) {
 		return err
 	}
 	if err := runner.RenderAction(out, actionResultData); err != nil {
 		return err
+	}
+	// A timed-out wait leaves the receipt at an intermediate stage, so the
+	// follow-up steps are skipped: they run only after the primary action
+	// returned a terminal result, and the notice tells the operator to query.
+	if err := WriteWaitTimeoutNotice(out, state.commandID, intent.Budget, err); err != nil {
+		return err
+	}
+	if errors.Is(err, ErrWaitTimeout) {
+		return nil
 	}
 	// The message is delivered and the durable receipt is the authority for what
 	// happened, so the operator should not have to type logs to see the effect.
@@ -955,11 +965,19 @@ func interactiveStart(parent context.Context, api InteractiveAPI, state *interac
 		return err
 	}
 	result, err := runner.WaitActionWithProgress(ctx, action, intent.Budget, progress)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrWaitTimeout) {
 		return fmt.Errorf("command %s status unavailable; use status %s to query; %w", state.commandID, state.commandID, err)
 	}
 	if err := renderInteractiveStartResult(out, action.CommandID, result); err != nil {
 		return err
+	}
+	if err := WriteWaitTimeoutNotice(out, state.commandID, intent.Budget, err); err != nil {
+		return err
+	}
+	// The follow-up steps run only after a terminal result, so a timed-out wait
+	// stops here: the receipt is intermediate and the notice names the query.
+	if errors.Is(err, ErrWaitTimeout) {
+		return nil
 	}
 	refreshed, err := refreshAfterStart(parent, api, request.EndpointID, result, out, trustedOut, options)
 	if err != nil {
@@ -1335,13 +1353,18 @@ func submitInteractiveAction(ctx, parent context.Context, api InteractiveAPI, st
 	}
 	state.commandID = action.CommandID
 	result, err := runner.WaitActionWithProgress(ctx, action, intent.Budget, progress)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrWaitTimeout) {
 		return err
 	}
 	if err := renderInteractiveStartResult(out, action.CommandID, result); err != nil {
 		return err
 	}
-	if postSubmit == nil {
+	if err := WriteWaitTimeoutNotice(out, state.commandID, intent.Budget, err); err != nil {
+		return err
+	}
+	// The post-submit step runs only after a terminal result, so a timed-out
+	// wait stops here: the receipt is intermediate and the notice names the query.
+	if postSubmit == nil || errors.Is(err, ErrWaitTimeout) {
 		return nil
 	}
 	// The command deadline may already be exhausted by the local wait, so the scope

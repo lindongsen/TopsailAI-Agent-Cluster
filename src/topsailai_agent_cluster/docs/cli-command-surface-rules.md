@@ -176,6 +176,25 @@ surface and as an escaped JSON string in the other. Sharing one renderer makes
 that divergence structurally impossible rather than dependent on someone
 remembering to change both.
 
+## A wait that ends before a terminal state says so
+
+The local wait budget bounds how long the CLI polls durable command state; it
+never changes that state. When the budget ends first, the receipt the CLI holds
+describes an intermediate stage (`endpoint_admitted`, `executing`), so it must
+never be presented as the final answer.
+
+- The wait returns the last observed state together with a timeout signal, so a
+  caller can tell an intermediate receipt from a terminal one.
+- Every surface that renders a receipt after a wait prints the receipt and then
+  one notice naming the command and the query: `wait timed out after <budget>:
+  command <id> is still running; run status <id> to query`.
+- The notice goes to the diagnostics stream, so `--json` stdout stays one valid
+  document and a redirected stdout never receives it.
+- A timed-out wait performs no follow-up step, because a follow-up runs only
+  after a terminal result.
+- The default budget is 30 s, because a real `command.exec` takes 14-21 s while
+  the provider revalidates the generation before it executes.
+
 ## Automatic follow-up steps
 
 An interactive command MAY perform bounded follow-up steps after its own action

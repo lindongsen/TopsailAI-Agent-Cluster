@@ -691,3 +691,57 @@ func TestExecCommandKeepsAYesInTheArgvWhenConfirmed(t *testing.T) {
 		}
 	}
 }
+
+// TestExecCommandReportsAWaitTimeout proves the standalone exec path says the
+// wait ended before the command reached a terminal state, instead of leaving
+// the intermediate receipt to be read as the final answer.
+//
+// The receipt is the admission stage the Endpoint reports while the provider
+// still runs, so the notice must name the command and the query.
+func TestExecCommandReportsAWaitTimeout(t *testing.T) {
+	stub := ctlExecStubFor(protocol.Capability{Name: protocol.OperationCommandExec, Version: protocol.CommandExecPayloadVersion})
+	stub.command = map[string]any{
+		"command_id":        "cmd-1",
+		"status":            string(protocol.StatusEndpointAdmitted),
+		"delivery_boundary": string(protocol.DeliveryNotStarted),
+		"effect_certainty":  string(protocol.EffectUnknown),
+	}
+	var output, diagnostics strings.Builder
+	args := []string{"exec", "ep", "session", "--", "git", "status"}
+	if err := execCommandWithProgress(context.Background(), stub, &output, &diagnostics, args, true, false, 50, "gen"); err != nil {
+		t.Fatalf("execCommandWithProgress: %v", err)
+	}
+	if !strings.Contains(output.String(), "endpoint_admitted") {
+		t.Fatalf("the intermediate receipt is not rendered: %q", output.String())
+	}
+	if !strings.Contains(diagnostics.String(), "wait timed out after 50ms") {
+		t.Fatalf("the timed-out wait is not reported: %q", diagnostics.String())
+	}
+	if !strings.Contains(diagnostics.String(), "run status cmd-1 to query") {
+		t.Fatalf("the timed-out wait does not name the query command: %q", diagnostics.String())
+	}
+}
+
+// TestExecCommandWaitTimeoutKeepsJSONClean proves the timeout notice goes to
+// the diagnostics stream, so --json stdout stays one valid document.
+func TestExecCommandWaitTimeoutKeepsJSONClean(t *testing.T) {
+	stub := ctlExecStubFor(protocol.Capability{Name: protocol.OperationCommandExec, Version: protocol.CommandExecPayloadVersion})
+	stub.command = map[string]any{
+		"command_id":        "cmd-1",
+		"status":            string(protocol.StatusEndpointAdmitted),
+		"delivery_boundary": string(protocol.DeliveryNotStarted),
+		"effect_certainty":  string(protocol.EffectUnknown),
+	}
+	var output, diagnostics strings.Builder
+	args := []string{"exec", "ep", "session", "--", "git", "status"}
+	if err := execCommandWithProgress(context.Background(), stub, &output, &diagnostics, args, true, true, 50, "gen"); err != nil {
+		t.Fatalf("execCommandWithProgress: %v", err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal([]byte(output.String()), &document); err != nil {
+		t.Fatalf("--json stdout is not one valid document: %v: %q", err, output.String())
+	}
+	if !strings.Contains(diagnostics.String(), "wait timed out after 50ms") {
+		t.Fatalf("the timed-out wait is not reported: %q", diagnostics.String())
+	}
+}

@@ -2,10 +2,22 @@ package tui
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"time"
 
 	"topsailai_agent_cluster/internal/protocol"
 )
+
+// ErrWaitTimeout reports that the local wait budget ended before the command
+// reached a terminal state. The durable command state is unchanged: the wait
+// returns the last state it observed, and the command may still finish.
+//
+// It is a sentinel rather than a failure because the receipt is still the
+// authority for what happened. A caller renders that receipt and then says the
+// wait ended, so an intermediate receipt is never read as the final result.
+var ErrWaitTimeout = errors.New("wait timed out")
 
 // CommandStateReader retrieves durable command state for local wait polling.
 type CommandStateReader interface {
@@ -13,7 +25,8 @@ type CommandStateReader interface {
 }
 
 // WaitForTerminal polls durable state until a terminal state or the local budget ends.
-// A timeout returns the most recently observed persistent state without changing it.
+// A timeout returns the most recently observed persistent state with ErrWaitTimeout,
+// so the caller can tell an intermediate receipt from a final one.
 func WaitForTerminal(ctx context.Context, reader CommandStateReader, commandID string, interval time.Duration) (map[string]any, error) {
 	return WaitForTerminalWithProgress(ctx, reader, commandID, interval, nil)
 }
@@ -48,10 +61,28 @@ func WaitForTerminalWithProgress(ctx context.Context, reader CommandStateReader,
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			if ctx.Err() == context.DeadlineExceeded {
+				return last, ErrWaitTimeout
+			}
 			return last, nil
 		case <-timer.C:
 		}
 	}
+}
+
+// WriteWaitTimeoutNotice writes the operator-facing notice for a wait that
+// ended before the command reached a terminal state.
+//
+// The notice names the command and the query command, because the receipt the
+// caller just rendered describes an intermediate stage: without this sentence
+// the operator reads it as the final answer. A nil writer or a non-timeout
+// error writes nothing, so a caller can call it unconditionally.
+func WriteWaitTimeoutNotice(out io.Writer, commandID string, budget protocol.Budget, err error) error {
+	if out == nil || !errors.Is(err, ErrWaitTimeout) {
+		return nil
+	}
+	_, writeErr := fmt.Fprintf(out, "wait timed out after %s: command %s is still running; run status %s to query\n", WaitTimeout(budget), commandID, commandID)
+	return writeErr
 }
 
 // progressStage maps one durable command state onto the operator-facing stage

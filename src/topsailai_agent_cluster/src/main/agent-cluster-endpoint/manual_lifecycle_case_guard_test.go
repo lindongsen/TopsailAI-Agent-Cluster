@@ -182,14 +182,14 @@ func TestLifecycleDocumentStatesTheEmptyTaskAnswer(t *testing.T) {
 func TestLifecycleDocumentStatesTheCommandBudget(t *testing.T) {
 	root := repoRoot(t)
 	document := lifecycleDocument(t)
-	const budget = "defaultWaitTimeout = 10 * time.Second"
+	const budget = "defaultWaitTimeout = 30 * time.Second"
 	actions := readRepoFile(t, root, "internal/tui/actions.go")
 	if !strings.Contains(actions, budget) {
 		t.Fatalf("internal/tui/actions.go no longer declares %q, so the documented budget is stale", budget)
 	}
 	line, paragraph := lifecycleParagraph(t, document, "command budget")
-	if !strings.Contains(paragraph, "10 s") {
-		t.Fatalf("%s:%d does not state the 10 s command budget, which is what defaultWaitTimeout sets", lifecycleDocumentPath, line)
+	if !strings.Contains(paragraph, "30 s") {
+		t.Fatalf("%s:%d does not state the 30 s command budget, which is what defaultWaitTimeout sets", lifecycleDocumentPath, line)
 	}
 }
 

@@ -520,10 +520,14 @@ func TestModelSetWithoutASelectorRejectsAnOption(t *testing.T) {
 // registry still showed the old default. The assertion is that an unconfirmed
 // receipt names the uncertainty and the command ID to query instead of claiming
 // the change.
+//
+// The receipt is terminal, because a wait that ends before a terminal state is
+// reported as a wait timeout instead of an outcome: the unconfirmed outcome is
+// the durable answer the provider gave, not a local wait that ran out.
 func TestModelSetDoesNotClaimSuccessWithoutEffectEvidence(t *testing.T) {
 	stub := modelSetFixture()
 	stub.commandResult = map[string]any{
-		"status":            string(protocol.StatusExecuting),
+		"status":            string(protocol.StatusUnconfirmed),
 		"delivery_boundary": string(protocol.DeliveryNotStarted),
 		"effect_certainty":  string(protocol.EffectUnknown),
 	}
@@ -542,5 +546,30 @@ func TestModelSetDoesNotClaimSuccessWithoutEffectEvidence(t *testing.T) {
 	}
 	if !strings.Contains(output, "run status ") {
 		t.Fatalf("the unconfirmed outcome does not name the query command: %q", output)
+	}
+}
+
+// TestModelSetWaitTimeoutNamesTheQueryCommand proves a wait that ends before the
+// command reaches a terminal state says so, instead of leaving the intermediate
+// receipt to be read as the final answer.
+func TestModelSetWaitTimeoutNamesTheQueryCommand(t *testing.T) {
+	stub := modelSetFixture()
+	stub.commandResult = map[string]any{
+		"status":            string(protocol.StatusExecuting),
+		"delivery_boundary": string(protocol.DeliveryNotStarted),
+		"effect_certainty":  string(protocol.EffectUnknown),
+	}
+	output, diagnostics := runScopeWithOptions(t, stub, "cd host-one/endpoint-1\nmodel\nmodel set 2\ny\nexit\n", InteractiveOptions{WaitTimeoutMS: 50})
+	if diagnostics != "" {
+		t.Fatalf("unexpected diagnostics: %q", diagnostics)
+	}
+	if strings.Contains(output, "is now the launch default") {
+		t.Fatalf("a timed-out wait must not claim the change: %q", output)
+	}
+	if !strings.Contains(output, "wait timed out after 50ms") {
+		t.Fatalf("the timed-out wait is not reported: %q", output)
+	}
+	if !strings.Contains(output, "run status cmd-1 to query") {
+		t.Fatalf("the timed-out wait does not name the query command: %q", output)
 	}
 }

@@ -511,3 +511,33 @@ func TestRenderCommandExecResultOmitsAnAbsentErrorMessage(t *testing.T) {
 		t.Fatalf("an absent message rendered a line: %q", output.String())
 	}
 }
+
+// TestExecuteInteractiveLineShellReportsAWaitTimeout proves the `!` path says
+// the wait ended before the command reached a terminal state, instead of
+// leaving the intermediate receipt to be read as the final answer.
+//
+// The receipt is the admission stage the Endpoint reports while the provider
+// still runs, so the notice must name the command and the query.
+func TestExecuteInteractiveLineShellReportsAWaitTimeout(t *testing.T) {
+	stub := shellStub(map[string]any{
+		"command_id":        "cmd-1",
+		"status":            string(protocol.StatusEndpointAdmitted),
+		"delivery_boundary": string(protocol.DeliveryNotStarted),
+		"effect_certainty":  string(protocol.EffectUnknown),
+	})
+	state := shellState()
+	var output, diagnostics strings.Builder
+	if _, err := executeInteractiveLine(context.Background(), stub, state, "!git status", nil, &output, &output, &diagnostics, InteractiveOptions{WaitTimeoutMS: 50}); err != nil {
+		t.Fatalf("executeInteractiveLine: %v", err)
+	}
+	rendered := output.String()
+	if !strings.Contains(rendered, "Status: endpoint_admitted") {
+		t.Fatalf("the intermediate receipt is not rendered: %q", rendered)
+	}
+	if !strings.Contains(rendered, "wait timed out after 50ms") {
+		t.Fatalf("the timed-out wait is not reported: %q", rendered)
+	}
+	if !strings.Contains(rendered, "run status cmd-1 to query") {
+		t.Fatalf("the timed-out wait does not name the query command: %q", rendered)
+	}
+}

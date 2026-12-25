@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -178,10 +179,13 @@ func runShellCommand(parent context.Context, api InteractiveAPI, state *interact
 	}
 	state.commandID = action.CommandID
 	result, err := runner.WaitActionWithProgress(ctx, action, intent.Budget, progress)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrWaitTimeout) {
 		return fmt.Errorf("command %s status unavailable; use status %s to query; %w", state.commandID, state.commandID, err)
 	}
-	return renderCommandExecResult(out, result, options.Color)
+	if err := renderCommandExecResult(out, result, options.Color); err != nil {
+		return err
+	}
+	return WriteWaitTimeoutNotice(out, state.commandID, intent.Budget, err)
 }
 
 // isBareShellLine reports whether a line is the prefix with no program after it.

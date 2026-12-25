@@ -1409,10 +1409,16 @@ func modelSelectWithProgress(ctx context.Context, api tui.CommandAPI, output, di
 		return err
 	}
 	result, err := runner.WaitActionWithProgress(ctx, actionResult, intent.Budget, progress)
-	if err != nil {
+	if err != nil && !errors.Is(err, tui.ErrWaitTimeout) {
 		return err
 	}
-	return renderActionResult(output, result, jsonMode)
+	if err := renderActionResult(output, result, jsonMode); err != nil {
+		return err
+	}
+	// The receipt is rendered first, because it is still the durable authority
+	// for what happened; the notice then says the wait ended before a terminal
+	// state, so an intermediate receipt is never read as the final result.
+	return tui.WriteWaitTimeoutNotice(diagnostics, actionResult.CommandID, intent.Budget, err)
 }
 
 // list renders the session table. full is the per-command request to disable
@@ -1999,7 +2005,7 @@ func action(ctx context.Context, api tui.CommandAPI, output io.Writer, input io.
 		return err
 	}
 	result, err := runner.WaitActionWithProgress(ctx, actionResult, intent.Budget, progress)
-	if err != nil {
+	if err != nil && !errors.Is(err, tui.ErrWaitTimeout) {
 		return err
 	}
 	if err := renderGenerationMismatchHint(diagnostics, result, jsonMode, explicitGeneration); err != nil {
@@ -2008,7 +2014,15 @@ func action(ctx context.Context, api tui.CommandAPI, output io.Writer, input io.
 	if err := renderActionResult(output, result, jsonMode); err != nil {
 		return err
 	}
-	if operation != "start" {
+	// The receipt is rendered first, because it is still the durable authority
+	// for what happened; the notice then says the wait ended before a terminal
+	// state, so an intermediate receipt is never read as the final result.
+	if err := tui.WriteWaitTimeoutNotice(diagnostics, actionResult.CommandID, intent.Budget, err); err != nil {
+		return err
+	}
+	// The refresh runs only after a terminal result, so a timed-out wait stops
+	// here: the receipt is intermediate and the notice names the query.
+	if operation != "start" || errors.Is(err, tui.ErrWaitTimeout) {
 		return nil
 	}
 	// A successful start forces one fresh collection for the Endpoint that accepted

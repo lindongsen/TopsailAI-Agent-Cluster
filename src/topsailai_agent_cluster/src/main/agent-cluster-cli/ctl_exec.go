@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -216,12 +217,26 @@ func submitActionWithProgress(ctx context.Context, api tui.CommandAPI, output, d
 		return err
 	}
 	result, err := runner.WaitActionWithProgress(ctx, actionResult, intent.Budget, progress)
-	if err != nil {
+	if err != nil && !errors.Is(err, tui.ErrWaitTimeout) {
 		return err
 	}
 	if err := renderGenerationMismatchHint(diagnostics, result, jsonMode, explicitGeneration); err != nil {
 		return err
 	}
+	if err := renderStandaloneResult(output, request, result, jsonMode); err != nil {
+		return err
+	}
+	// The receipt is rendered first, because it is still the durable authority
+	// for what happened; the notice then says the wait ended before a terminal
+	// state, so an intermediate receipt is never read as the final result.
+	return tui.WriteWaitTimeoutNotice(diagnostics, actionResult.CommandID, intent.Budget, err)
+}
+
+// renderStandaloneResult writes one standalone action result. A command.exec
+// receipt carries a bounded output snapshot, so it is rendered through the same
+// renderer the interactive form uses; every other operation keeps the generic
+// receipt rendering.
+func renderStandaloneResult(output io.Writer, request tui.ActionRequest, result map[string]any, jsonMode bool) error {
 	if jsonMode {
 		return renderActionResult(output, result, true)
 	}

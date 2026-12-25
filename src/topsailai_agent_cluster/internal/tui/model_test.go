@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,17 +133,62 @@ func TestWaitPollsUntilTerminalState(t *testing.T) {
 		t.Fatalf("state=%#v calls=%d", state, reader.calls)
 	}
 }
-
 func TestWaitReturnsPersistentStateOnTimeout(t *testing.T) {
 	reader := &waitStateReader{states: []map[string]any{{"status": string(protocol.StatusExecuting)}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
 	defer cancel()
 	state, err := WaitForTerminal(ctx, reader, "command-2", time.Millisecond)
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, ErrWaitTimeout) {
+		t.Fatalf("err=%v, want ErrWaitTimeout", err)
 	}
 	if got, _ := state["status"].(string); got != string(protocol.StatusExecuting) {
 		t.Fatalf("state=%#v", state)
+	}
+}
+
+// TestWaitTimeoutNoticeNamesTheQueryCommand proves the notice a caller writes
+// after a timed-out wait says the wait ended and names the query command, so an
+// intermediate receipt is never read as the final result.
+func TestWaitTimeoutNoticeNamesTheQueryCommand(t *testing.T) {
+	var out strings.Builder
+	if err := WriteWaitTimeoutNotice(&out, "cmd-7", protocol.Budget{WaitTimeoutMS: 1500}, ErrWaitTimeout); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	for _, want := range []string{"wait timed out after 1.5s", "command cmd-7 is still running", "run status cmd-7 to query"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("notice %q does not contain %q", got, want)
+		}
+	}
+}
+
+// TestWaitTimeoutNoticeIsSilentWithoutATimeout proves the notice is a no-op for
+// a completed wait and for a nil writer, so a caller can call it unconditionally.
+func TestWaitTimeoutNoticeIsSilentWithoutATimeout(t *testing.T) {
+	var out strings.Builder
+	if err := WriteWaitTimeoutNotice(&out, "cmd-7", protocol.Budget{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteWaitTimeoutNotice(&out, "cmd-7", protocol.Budget{}, errors.New("other")); err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("notice written without a timeout: %q", out.String())
+	}
+	if err := WriteWaitTimeoutNotice(nil, "cmd-7", protocol.Budget{}, ErrWaitTimeout); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestDefaultWaitTimeoutCoversACommandExec proves the default budget is longer
+// than the 14-21 s a real command.exec takes, because a 10 s budget expired
+// before the common case could finish.
+func TestDefaultWaitTimeoutCoversACommandExec(t *testing.T) {
+	if got := WaitTimeout(protocol.Budget{}); got != defaultWaitTimeout {
+		t.Fatalf("wait timeout = %s, want the default %s", got, defaultWaitTimeout)
+	}
+	if defaultWaitTimeout < 30*time.Second {
+		t.Fatalf("default wait timeout = %s, want at least 30s", defaultWaitTimeout)
 	}
 }
 
