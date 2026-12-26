@@ -12,3 +12,8 @@
 # depth. A bare `go build ./src` inside a provider workspace cannot drop a stray
 # binary either: go names the output after the package directory, which is the
 # src directory itself, so the build refuses rather than writing beside it.
+
+# A hand-run `go build` without -o drops the CLI binary beside the project root.
+# The Makefile always builds into bin/, so these two are stray output, never source.
+/agent-cluster-cli
+/agent-cluster-cli.exe
