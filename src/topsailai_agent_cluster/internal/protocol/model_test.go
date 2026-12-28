@@ -216,3 +216,56 @@ func TestModelProfileCurrentStateHasNoOmitEmpty(t *testing.T) {
 		t.Fatalf("encoded profile = %s, want the current_state key always present", encoded)
 	}
 }
+
+// TestValidateTemporaryModelSelectPayload accepts duration and absolute expiry
+// only under the new payload version.
+func TestValidateTemporaryModelSelectPayload(t *testing.T) {
+	const nowMS = int64(1_700_000_000_000)
+	request, err := ValidateModelSelectPayloadVersion([]byte(`{"model_profile_id":"mp-2","duration_ms":780000,"expires_at_ms":1700000780000}`), ModelSelectTemporaryPayloadVersion, nowMS)
+	if err != nil {
+		t.Fatalf("temporary payload rejected: %v", err)
+	}
+	if request.DurationMS != 780000 || request.ExpiresAtMS != 1_700_000_780_000 {
+		t.Fatalf("temporary payload = %+v", request)
+	}
+}
+
+// TestValidatePermanentModelSelectCompatibility proves the original payload
+// remains valid and version 1 cannot silently ignore temporary metadata.
+func TestValidatePermanentModelSelectCompatibility(t *testing.T) {
+	if _, err := ValidateModelSelectPayloadVersion([]byte(`{"model_profile_id":"mp-2"}`), ModelSelectPayloadVersion, 0); err != nil {
+		t.Fatalf("permanent payload rejected: %v", err)
+	}
+	if _, err := ValidateModelSelectPayloadVersion([]byte(`{"model_profile_id":"mp-2","duration_ms":1,"expires_at_ms":2}`), ModelSelectPayloadVersion, 1); err == nil {
+		t.Fatal("version 1 accepted temporary metadata")
+	}
+}
+
+// TestValidateTemporaryModelSelectBounds rejects ambiguous, expired, and
+// effectively unbounded timers.
+func TestValidateTemporaryModelSelectBounds(t *testing.T) {
+	const nowMS = int64(1_700_000_000_000)
+	payloads := []string{
+		`{"model_profile_id":"mp-2","duration_ms":0,"expires_at_ms":1700000001000}`,
+		`{"model_profile_id":"mp-2","duration_ms":1000,"expires_at_ms":1700000000000}`,
+		`{"model_profile_id":"mp-2","duration_ms":1000,"expires_at_ms":1700000100000}`,
+		`{"model_profile_id":"mp-2","duration_ms":2592000001,"expires_at_ms":1702592000001}`,
+	}
+	for _, payload := range payloads {
+		if _, err := ValidateModelSelectPayloadVersion([]byte(payload), ModelSelectTemporaryPayloadVersion, nowMS); err == nil {
+			t.Fatalf("invalid temporary payload accepted: %s", payload)
+		}
+	}
+}
+
+// TestValidateModelRevertStatus pins the complete terminal vocabulary.
+func TestValidateModelRevertStatus(t *testing.T) {
+	for _, status := range []string{ModelRevertPending, ModelRevertFired, ModelRevertFailed, ModelRevertSuperseded, ModelRevertSkipped} {
+		if err := ValidateModelRevertStatus(status); err != nil {
+			t.Fatalf("status %q rejected: %v", status, err)
+		}
+	}
+	if err := ValidateModelRevertStatus("missed"); err == nil {
+		t.Fatal("unknown revert status accepted")
+	}
+}

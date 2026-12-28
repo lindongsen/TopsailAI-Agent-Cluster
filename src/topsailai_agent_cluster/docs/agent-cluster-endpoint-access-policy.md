@@ -439,6 +439,7 @@ checked today.
 | `output.read` | `read_output` | `internal/endpoint/service.go` `outputFrame` | `service.go:680` |
 | `output.follow` | `read_output` | `internal/endpoint/follow.go` `startFollow` | `follow.go:41` |
 | `agent.model.list` | `view` | `internal/endpoint/model.go` `modelCatalogFrame` | `model.go:48` |
+| `agent.model.pending` | `view` | `internal/endpoint/model_revert.go` `modelPendingFrame` | `model_revert.go` |
 | `agent.model.registry` | `view` | `internal/endpoint/model_registry.go` `modelRegistryFrame` | `model_registry.go:84` |
 | `project.list` | `view` | `internal/endpoint/project.go` `projectCatalogFrame` | `project.go:59` |
 | `launch.query` | `view` | `internal/endpoint/launch.go` `launchFrame` | `launch.go:74` |
@@ -447,7 +448,7 @@ checked today.
 | `metrics.read` | `view` | `internal/endpoint/metrics.go` `metricsFrame` and `metricsBatchFrame` | `metrics.go:98`, `:194` |
 | `detail.read` | `view` | `internal/endpoint/metrics.go` `detailFrame` | `metrics.go:129` |
 
-`agent.model.list` and `project.list` already have operation constants
+`agent.model.list`, `agent.model.pending` and `project.list` already have operation constants
 (`internal/protocol/capabilities.go`), but each is served by its own frame
 (`channel.FrameModelCatalogRequest`) rather than as an immutable intent, so it never reaches
 `PolicyHook`. The policy therefore checks it at the frame handler.

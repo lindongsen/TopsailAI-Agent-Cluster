@@ -365,7 +365,14 @@ func (a *Adapter) Execute(ctx context.Context, request adapter.ExecuteRequest) (
 	if err != nil {
 		return projectRefusalResult(intent, err), err
 	}
-	operation := &providercli.NamedContract{Name: intent.Operation, Version: intent.OperationVersion}
+	operationVersion := intent.OperationVersion
+	if intent.Operation == protocol.OperationAgentModelSelect {
+		// Timing is Endpoint-owned Cluster metadata, and legacy callers may use
+		// either shipped version spelling. The Provider receives its unchanged
+		// payload under the exact legacy version it advertised.
+		operationVersion = a.providerOperationVersion(protocol.OperationAgentModelSelect)
+	}
+	operation := &providercli.NamedContract{Name: intent.Operation, Version: operationVersion}
 	response, invokeErr := a.call(ctx, classMutation, providercli.FunctionExecute, target, operation, nil, intent.CommandID, payload)
 	if response.Error != nil {
 		result := adapter.ExecuteResult{Receipt: receiptFromProviderError(response.Error, invokeErr)}
@@ -987,6 +994,18 @@ func (a *Adapter) budgetFor(function string) time.Duration {
 	return a.config.Timeout
 }
 
+// providerOperationVersion returns the exact version spelling advertised by the
+// Provider. The adapter preserves it because shipped Providers use both "1" and
+// "v1" for the same legacy model-selection contract.
+func (a *Adapter) providerOperationVersion(name string) string {
+	for _, operation := range a.descriptor.Operations {
+		if operation.Name == name {
+			return operation.Version
+		}
+	}
+	return protocol.ModelSelectPayloadVersion
+}
+
 func (a *Adapter) executionPayload(ctx context.Context, intent protocol.ImmutableIntent) (json.RawMessage, error) {
 	switch intent.Operation {
 	case protocol.OperationAgentStart:
@@ -997,7 +1016,7 @@ func (a *Adapter) executionPayload(ctx context.Context, intent protocol.Immutabl
 		// path so the Provider registers the location this Endpoint approved.
 		return a.projectAddExecutionPayload(intent)
 	case protocol.OperationAgentModelSelect:
-		selection, err := protocol.ValidateModelSelectPayload(intent.Payload)
+		selection, err := protocol.ValidateModelSelectPayloadVersion(intent.Payload, intent.OperationVersion, a.config.Now().UnixMilli())
 		if err != nil {
 			return nil, err
 		}
@@ -1290,6 +1309,17 @@ func intersectCapabilities(configured protocol.CapabilityDescriptor, descriptor 
 			continue
 		}
 		key := capability.Name + "\x00" + capability.Version
+		if capability.Name == protocol.OperationAgentModelSelect && capability.Version == protocol.ModelSelectTemporaryPayloadVersion {
+			// Temporary timing is implemented and persisted by the Endpoint. The
+			// Provider only needs to prove that it serves either shipped spelling
+			// of the unchanged legacy model mutation.
+			_, numeric := allowed[capability.Name+"\x00"+protocol.ModelSelectPayloadVersion]
+			_, prefixed := allowed[capability.Name+"\x00v1"]
+			if numeric || prefixed {
+				result.Capabilities = append(result.Capabilities, capability)
+			}
+			continue
+		}
 		if _, ok := allowed[key]; ok {
 			if contract, isControl := declared[key]; isControl {
 				capability = capabilityFromContract(capability, contract)

@@ -76,6 +76,7 @@ type Server struct {
 	pendingHistory         map[string]pendingHistoryRequest
 	pendingMessages        map[string]pendingMessagesRequest
 	pendingModelCatalog    map[string]pendingModelCatalogRequest
+	pendingModelPending    map[string]pendingModelPendingRequest
 	pendingModelRegistry   map[string]pendingModelRegistryRequest
 	pendingPersonalization map[string]pendingPersonalizationRequest
 	pendingProjectCatalog  map[string]pendingProjectCatalogRequest
@@ -250,7 +251,7 @@ func (s *Server) stopWorker(peer *Peer) {
 
 // NewServer constructs a channel server.
 func NewServer(tlsConfig *tls.Config) *Server {
-	return &Server{TLSConfig: tlsConfig, Fence: NewFence(), Active: make(map[string]*Peer), HeartbeatTimeout: 30 * time.Second, RevokedSerials: make(map[string]bool), pendingOutput: make(map[string]pendingOutputRequest), pendingRefresh: make(map[string]pendingRefreshRequest), pendingFollow: make(map[string]pendingFollowRequest), pendingEvents: make(map[string]pendingEventsRequest), pendingHistory: make(map[string]pendingHistoryRequest), pendingMessages: make(map[string]pendingMessagesRequest), pendingModelCatalog: make(map[string]pendingModelCatalogRequest), pendingModelRegistry: make(map[string]pendingModelRegistryRequest), pendingPersonalization: make(map[string]pendingPersonalizationRequest), pendingProjectCatalog: make(map[string]pendingProjectCatalogRequest), pendingMetrics: make(map[string]pendingMetricsRequest), pendingDetail: make(map[string]pendingDetailRequest)}
+	return &Server{TLSConfig: tlsConfig, Fence: NewFence(), Active: make(map[string]*Peer), HeartbeatTimeout: 30 * time.Second, RevokedSerials: make(map[string]bool), pendingOutput: make(map[string]pendingOutputRequest), pendingRefresh: make(map[string]pendingRefreshRequest), pendingFollow: make(map[string]pendingFollowRequest), pendingEvents: make(map[string]pendingEventsRequest), pendingHistory: make(map[string]pendingHistoryRequest), pendingMessages: make(map[string]pendingMessagesRequest), pendingModelCatalog: make(map[string]pendingModelCatalogRequest), pendingModelPending: make(map[string]pendingModelPendingRequest), pendingModelRegistry: make(map[string]pendingModelRegistryRequest), pendingPersonalization: make(map[string]pendingPersonalizationRequest), pendingProjectCatalog: make(map[string]pendingProjectCatalogRequest), pendingMetrics: make(map[string]pendingMetricsRequest), pendingDetail: make(map[string]pendingDetailRequest)}
 }
 
 // HealthPath is the route the channel listener answers liveness on.
@@ -460,6 +461,9 @@ func (s *Server) readLoop(ctx context.Context, peer *Peer) {
 		}
 		if frame.Type == FrameModelCatalogResponse {
 			s.deliverModelCatalog(peer, frame)
+		}
+		if frame.Type == FrameModelPendingResponse {
+			s.deliverModelPending(peer, frame)
 		}
 		if frame.Type == FrameModelRegistryResponse {
 			s.deliverModelRegistry(peer, frame)

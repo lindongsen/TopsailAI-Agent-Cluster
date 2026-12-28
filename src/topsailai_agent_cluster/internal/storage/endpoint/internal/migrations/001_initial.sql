@@ -76,3 +76,37 @@ CREATE TABLE IF NOT EXISTS server_identity_seen (
     identity TEXT NOT NULL,
     observed_at_ms BIGINT NOT NULL
 );
+-- model_pending_revert is Endpoint-owned control state. One row per Cluster
+-- session makes a later acknowledged temporary selection atomically supersede
+-- the older timer without accumulating active rows.
+CREATE TABLE IF NOT EXISTS model_pending_revert (
+    session_resource_id TEXT PRIMARY KEY,
+    adapter_id TEXT NOT NULL,
+    provider_generation TEXT NOT NULL,
+    provider_target TEXT NOT NULL,
+    previous_profile_id TEXT NOT NULL,
+    selected_profile_id TEXT NOT NULL,
+    expires_at_ms BIGINT NOT NULL,
+    status TEXT NOT NULL,
+    last_error TEXT,
+    created_at_ms BIGINT NOT NULL,
+    updated_at_ms BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS model_pending_revert_due_idx
+    ON model_pending_revert(status, expires_at_ms, session_resource_id);
+CREATE INDEX IF NOT EXISTS model_pending_revert_retention_idx
+    ON model_pending_revert(status, updated_at_ms, session_resource_id);
+-- model_revert_preparation closes the crash window between observing the
+-- previous model and recording the Provider effect. It never replaces the active
+-- timer until reconciliation proves the newer selection took effect.
+CREATE TABLE IF NOT EXISTS model_revert_preparation (
+    session_resource_id TEXT PRIMARY KEY,
+    command_id TEXT NOT NULL UNIQUE,
+    adapter_id TEXT NOT NULL,
+    provider_generation TEXT NOT NULL,
+    provider_target TEXT NOT NULL,
+    previous_profile_id TEXT NOT NULL,
+    selected_profile_id TEXT NOT NULL,
+    expires_at_ms BIGINT NOT NULL,
+    created_at_ms BIGINT NOT NULL
+);

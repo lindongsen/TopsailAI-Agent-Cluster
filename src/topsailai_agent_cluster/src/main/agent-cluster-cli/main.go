@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mattn/go-isatty"
 
@@ -105,6 +106,7 @@ func runWithIO(args []string, input io.Reader, output, errors io.Writer, termina
 	// file, because a token written on a command line stays in the shell history.
 	endpointToken := flags.String("endpoint-token", "", "token the target Endpoint accepts; requires --endpoint")
 	waitTimeoutMS := flags.Int64("wait-timeout-ms", 0, "maximum local wait for command completion in milliseconds")
+	duration := flags.String("duration", "", "temporary model selection duration such as 13m; standalone model selection only")
 	maxBytes := flags.Int("max-bytes", 64<<10, "maximum output snapshot size in bytes")
 	// --lines is one quantity with one meaning: how many trailing output lines a
 	// read returns. Its default depends on the surface, because a script that
@@ -440,12 +442,15 @@ func runWithIO(args []string, input io.Reader, output, errors io.Writer, termina
 			return modelSet(ctx, api, output, errors, flags.Arg(2), flags.Arg(3), *confirmed, *jsonMode, *waitTimeoutMS)
 		}
 		if flags.NArg() < 3 || flags.NArg() > 4 {
-			return fmt.Errorf("usage: model <endpoint-id-or-hostname> <session-id> [profile] | model registry <endpoint-id-or-hostname> | model set <endpoint-id-or-hostname> <model-profile-id-or-name>")
+			return fmt.Errorf("usage: model <endpoint-id-or-hostname> <session-id> [profile] [--duration 13m] | model registry <endpoint-id-or-hostname> | model set <endpoint-id-or-hostname> <model-profile-id-or-name>")
 		}
 		if flags.NArg() == 3 {
+			if *duration != "" {
+				return fmt.Errorf("--duration requires a model profile")
+			}
 			return model(ctx, api, output, errors, flags.Arg(1), flags.Arg(2), *jsonMode, tui.OutputColorPolicy(output))
 		}
-		return modelSelectWithProgress(ctx, api, output, errors, flags.Arg(1), flags.Arg(2), flags.Arg(3), *confirmed, *jsonMode, *waitTimeoutMS, *generation)
+		return modelSelectWithProgress(ctx, api, output, errors, flags.Arg(1), flags.Arg(2), flags.Arg(3), *duration, *confirmed, *jsonMode, *waitTimeoutMS, *generation)
 	case "profile":
 		// One spelling, one concept: the catalog is read by naming the endpoint, so
 		// there is no "profile list" subcommand to also remember. start requires the
@@ -895,6 +900,7 @@ var globalOptionNames = map[string]bool{
 	"auth-mode":       true,
 	"server-profile":  true,
 	"endpoint-token":  true,
+	"duration":        true,
 	"wait-timeout-ms": true, "max-bytes": true, "lines": true, "n": true, "no-color": true,
 	"no-progress": true, "no-truncate": true, "limit": true, "max-chars": true, "c": true,
 	"max-tokens": true, "t": true,
@@ -1340,7 +1346,7 @@ func model(ctx context.Context, api tui.CommandAPI, output, errors io.Writer, ta
 // (internal/endpoint/executor.go:126-133), which would otherwise surface only after
 // the operator had already answered the confirmation question. Resolving it here
 // turns that late failure into an immediate one that names the real reason.
-func modelSelectWithProgress(ctx context.Context, api tui.CommandAPI, output, diagnostics io.Writer, target, sessionID, profile string, confirmed, jsonMode bool, waitTimeoutMS int64, generationFlag string) error {
+func modelSelectWithProgress(ctx context.Context, api tui.CommandAPI, output, diagnostics io.Writer, target, sessionID, profile, durationText string, confirmed, jsonMode bool, waitTimeoutMS int64, generationFlag string) error {
 	if tui.IsRowNumber(profile) {
 		return fmt.Errorf("model profile %q is a row number, which only exists after an interactive render; name the profile by model_profile_id or display name", profile)
 	}
@@ -1393,7 +1399,19 @@ func modelSelectWithProgress(ctx context.Context, api tui.CommandAPI, output, di
 		}
 		return fmt.Errorf("model profile %q is unavailable (%s)", tui.ModelProfileLabel(row), reason)
 	}
-	payload, err := json.Marshal(protocol.ModelSelectRequest{ModelProfileID: row.ModelProfileID})
+	selection := protocol.ModelSelectRequest{ModelProfileID: row.ModelProfileID}
+	if durationText != "" {
+		duration, parseErr := time.ParseDuration(durationText)
+		if parseErr != nil || duration < time.Millisecond {
+			return fmt.Errorf("--duration must be at least 1ms and use Go duration syntax such as 13m")
+		}
+		if duration.Milliseconds() > protocol.MaxTemporaryModelDurationMS {
+			return fmt.Errorf("--duration exceeds the maximum of 30 days")
+		}
+		selection.DurationMS = duration.Milliseconds()
+		selection.ExpiresAtMS = time.Now().Add(duration).UnixMilli()
+	}
+	payload, err := json.Marshal(selection)
 	if err != nil {
 		return err
 	}
@@ -1404,6 +1422,10 @@ func modelSelectWithProgress(ctx context.Context, api tui.CommandAPI, output, di
 	if err != nil {
 		return err
 	}
+	if durationText != "" {
+		intent.OperationVersion = protocol.ModelSelectTemporaryPayloadVersion
+		intent.PayloadSchemaVersion = protocol.ModelSelectTemporaryPayloadVersion
+	}
 	actionResult, err := runner.SubmitAction(ctx, intent)
 	if err != nil {
 		return err
@@ -1412,8 +1434,30 @@ func modelSelectWithProgress(ctx context.Context, api tui.CommandAPI, output, di
 	if err != nil && !errors.Is(err, tui.ErrWaitTimeout) {
 		return err
 	}
+	var pending *protocol.ModelPendingResult
+	if durationText != "" && err == nil {
+		reader, ok := api.(interface {
+			GetModelPending(context.Context, string, string) (protocol.ModelPendingResult, error)
+		})
+		if !ok {
+			return fmt.Errorf("temporary model state is unavailable: this client cannot read pending restores")
+		}
+		value, pendingErr := reader.GetModelPending(ctx, endpoint.EndpointID, identity.ResourceID)
+		if pendingErr != nil {
+			return pendingErr
+		}
+		pending = &value
+		if jsonMode {
+			result["model_pending"] = value
+		}
+	}
 	if err := renderActionResult(output, result, jsonMode); err != nil {
 		return err
+	}
+	if pending != nil && !jsonMode && pending.Found && pending.Revert != nil {
+		if _, writeErr := fmt.Fprintf(output, "temporary model restore: status=%s previous=%s expires_at_ms=%d\n", pending.Revert.Status, pending.Revert.PreviousProfileID, pending.Revert.ExpiresAtMS); writeErr != nil {
+			return writeErr
+		}
 	}
 	// The receipt is rendered first, because it is still the durable authority
 	// for what happened; the notice then says the wait ended before a terminal

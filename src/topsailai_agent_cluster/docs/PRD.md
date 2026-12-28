@@ -48,6 +48,7 @@ Agent Cluster must bound channel writes, report slow and failed writes without e
 | `PRD-M06` | Endpoint returns to the first configured Server after it recovers | active | `internal/channel`, `internal/endpoint` |
 | `PRD-M07` | Session list marks a verified running drive controller in the session name | active | `internal/tui` |
 | `PRD-M08` | Session list shows the model each session is using now | active | `internal/protocol`, `providers/topsailai`, `internal/tui` |
+| `PRD-M09` | Temporarily switch one live session model and automatically restore the previous profile | active | `internal/endpoint`, `internal/storage/endpoint`, `internal/protocol`, `internal/tui` |
 
 ## PRD-M02 One version document reported by every binary
 
@@ -249,6 +250,24 @@ Acceptance criteria:
   workspace-list result and performs no per-row provider call.
 - The MODEL column is part of the brief column set used by `list --brief` and `lb`, and `help list`
   documents the field.
+
+
+## PRD-M09 Temporary session model selection
+
+An operator can temporarily switch one live session from its currently observed model profile to another available profile for a positive bounded duration. The normal per-session model-selection command remains permanent when no duration is supplied. For a temporary selection, the Endpoint records the previous profile and expiry only after the initial switch is acknowledged, then automatically restores that previous profile when the duration expires.
+
+The operator's newer choice always wins. Before automatic restore, the Endpoint verifies that the addressed session is still the same process generation and is still using the temporary profile. A replaced or closed session is skipped, while a different current profile supersedes the older pending restore. Restarting the Endpoint does not lose an active restore: an overdue row is processed by a bounded catch-up sweep after startup. Failures remain visible as terminal state with a bounded diagnostic rather than being silently dropped.
+
+Acceptance criteria:
+
+- `model <endpoint> <session> <profile> --duration 13m` submits a positive duration and absolute expiry for the existing per-session `agent.model.select` operation; omitting `--duration` keeps the existing permanent behavior.
+- A successfully acknowledged temporary switch records exactly one pending restore for that Cluster session, including the previous and temporary profile identifiers, exact session generation, expiry, status, and bounded last error.
+- On expiry, automatic restore runs only when the same session generation exists and the temporary profile is still current; successful restore is confirmed by a fresh model-catalog observation of the previous profile.
+- A session closed or replaced before expiry becomes `skipped`; a newer manual model choice becomes `superseded`; an unavailable previous profile or execution/verification failure becomes `failed` with a retained error.
+- Multiple temporary selections for one session use one slot and the latest acknowledged selection wins.
+- Endpoint restart performs a bounded catch-up sweep. Server restart loses no authoritative state because the Server is not the pending-state owner.
+- A bounded read surface exposes Cluster session ID, previous and temporary profile IDs, expiry, status, and last error without provider-private identifiers or credentials.
+- Terminal records are retained only for a bounded period and cleaned without affecting active pending rows.
 
 ## Priority
 

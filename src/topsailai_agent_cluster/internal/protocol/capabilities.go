@@ -57,6 +57,8 @@ const (
 	// changes live agent behaviour, so it is advertised with SafetyClassMutating
 	// and needs the control scope.
 	OperationAgentModelSelect = "agent.model.select"
+	// OperationAgentModelPending reads one Endpoint-owned temporary restore slot.
+	OperationAgentModelPending = "agent.model.pending"
 	// OperationAgentModelRegistry reads the models one Endpoint offers to launches,
 	// together with the selection a launch from that machine would use now.
 	//

@@ -1349,3 +1349,52 @@ func TestAdapterMapsTheProviderModelNameIntoTheSession(t *testing.T) {
 		t.Fatalf("unmeasured session gained a model name: %q", result.Sessions[0].ModelName)
 	}
 }
+
+// TestTemporaryModelSelectKeepsProviderV1 proves Endpoint timing metadata never
+// changes the Provider contract or reaches its closed payload.
+func TestTemporaryModelSelectKeepsProviderV1(t *testing.T) {
+	provider := newFakeProvider(t)
+	binding := mustAdapter(t, provider)
+	mapper := binding.config.Mapper.(*fakeMapper)
+	mapper.mappings["session-id"] = adapter.ResourceMapping{AdapterID: "a", ResourceKind: protocol.ResourceSession, ProviderResourceKey: "provider-session", ResourceID: "session-id"}
+	mapper.mappings["model-id"] = adapter.ResourceMapping{AdapterID: "a", ResourceKind: protocol.ResourceModelProfile, ProviderResourceKey: "provider-model", ResourceID: "model-id"}
+	provider.invoke = func(request providercli.Request) (providercli.Response, error) {
+		return providercli.Response{Version: request.Version, RequestID: request.RequestID, OK: true, Result: &providercli.OperationResult{DeliveryBoundary: providercli.DeliverySubmitted, EffectCertainty: providercli.EffectAcknowledged, ProviderOutcome: "selected"}}, nil
+	}
+	now := binding.config.Now().UnixMilli()
+	payload, err := json.Marshal(protocol.ModelSelectRequest{ModelProfileID: "model-id", DurationMS: 60_000, ExpiresAtMS: now + 60_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = binding.Execute(context.Background(), adapter.ExecuteRequest{Intent: protocol.ImmutableIntent{
+		CommandID: "temporary-1", Operation: protocol.OperationAgentModelSelect, OperationVersion: protocol.ModelSelectTemporaryPayloadVersion,
+		Target:  &protocol.CommandTarget{Kind: protocol.ResourceSession, ResourceID: "session-id", ProviderGeneration: "generation-1"},
+		Payload: payload, ExecuteBeforeAtMS: now + 30_000,
+	}})
+	if err != nil {
+		t.Fatalf("execute temporary selection: %v", err)
+	}
+	request := provider.requests[len(provider.requests)-1]
+	advertised := binding.providerOperationVersion(protocol.OperationAgentModelSelect)
+	if request.Operation == nil || request.Operation.Version != advertised {
+		t.Fatalf("Provider operation = %+v, want the advertised version %q", request.Operation, advertised)
+	}
+	decoded, err := providercli.DecodeModelSelectPayload(request.Payload)
+	if err != nil || decoded.ProviderResourceKey != "provider-model" {
+		t.Fatalf("Provider payload = %+v, %v", decoded, err)
+	}
+	if strings.Contains(string(request.Payload), "duration") || strings.Contains(string(request.Payload), "expires") {
+		t.Fatalf("Endpoint timing reached Provider payload: %s", request.Payload)
+	}
+}
+
+// TestIntersectCapabilitiesMapsTemporaryModelSelectToProviderV1 proves the
+// Endpoint can advertise Cluster version 2 without requiring a Provider change.
+func TestIntersectCapabilitiesMapsTemporaryModelSelectToProviderV1(t *testing.T) {
+	configured := protocol.CapabilityDescriptor{Capabilities: []protocol.Capability{{Name: protocol.OperationAgentModelSelect, Version: protocol.ModelSelectTemporaryPayloadVersion}}}
+	provider := providercli.Descriptor{DescriptorRevision: "provider-r1", Operations: []providercli.NamedContract{{Name: protocol.OperationAgentModelSelect, Version: protocol.ModelSelectPayloadVersion}}}
+	effective := intersectCapabilities(configured, provider)
+	if len(effective.Capabilities) != 1 || effective.Capabilities[0].Version != protocol.ModelSelectTemporaryPayloadVersion {
+		t.Fatalf("effective capabilities = %+v", effective.Capabilities)
+	}
+}
