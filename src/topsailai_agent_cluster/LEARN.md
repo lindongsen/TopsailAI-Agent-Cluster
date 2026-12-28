@@ -2980,3 +2980,9 @@ source and in its documentation, so every capacity estimate starts from a number
 The narrowing happens in a different package, through a `min` over three inputs, so nothing at the
 refusal site names the value that actually refused. The failure is also self-concealing: the refusal is
 correct behaviour for a full pool, so the code is right and only the operator's expectation is wrong.
+
+## A delayed compensating action needs durable preparation and one lock with its guard
+
+Trigger: temporary model restore was initially recorded only after the Provider mutation, and expiry checked the current model before acquiring the session lock. A crash could therefore leave no timer, while a concurrent human switch could occur after the check and be overwritten. The detection gap was happy-path coverage that proved expiry but did not inject the post-effect crash window or concurrent mutation.
+
+Action: before an external effect that requires later compensation, durably arm a separate preparation record without replacing the previous active timer, reconcile uncertain preparations from the command journal and live observation after restart, and evaluate the compensation guard inside the same resource lock as the compensating mutation. This prevents loss of the cleanup obligation and preserves a newer human choice.
