@@ -76,6 +76,7 @@ const accessPolicyWildcard = "*"
 var scopeOperations = map[string][]string{
 	security.ScopeView: {
 		protocol.OperationAgentModelList,
+		protocol.OperationAgentModelPending,
 		protocol.OperationAgentModelRegistry,
 		protocol.OperationPersonalizationRead,
 		protocol.OperationProjectList,
@@ -707,6 +708,7 @@ var knownAccessOperations = map[string]struct{}{
 	protocol.OperationAgentDriveStop:      {},
 	protocol.OperationWorkspaceClean:      {},
 	protocol.OperationAgentModelList:      {},
+	protocol.OperationAgentModelPending:   {},
 	protocol.OperationAgentModelRegistry:  {},
 	protocol.OperationPersonalizationRead: {},
 	protocol.OperationProjectList:         {},

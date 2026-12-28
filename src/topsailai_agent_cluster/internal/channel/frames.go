@@ -85,6 +85,10 @@ const (
 	FrameModelCatalogRequest = "model_catalog_request"
 	// FrameModelCatalogResponse returns a bounded model-catalog read.
 	FrameModelCatalogResponse = "model_catalog_response"
+	// FrameModelPendingRequest reads one Endpoint-owned temporary restore slot.
+	FrameModelPendingRequest = "model_pending_request"
+	// FrameModelPendingResponse returns one temporary restore slot.
+	FrameModelPendingResponse = "model_pending_response"
 	// FrameModelRegistryRequest requests the models one Endpoint offers to launches,
 	// together with the selection a launch from it would use. It is a read-only
 	// query addressed by the machine, so it carries no target and no generation.
@@ -162,6 +166,8 @@ type Frame struct {
 	DetailResult         *protocol.SessionDetail            `json:"detail_result,omitempty"`
 	ModelCatalogQuery    *protocol.ModelCatalogQuery        `json:"model_catalog_query,omitempty"`
 	ModelCatalog         *protocol.ModelCatalog             `json:"model_catalog,omitempty"`
+	ModelPendingQuery    *protocol.ModelPendingQuery        `json:"model_pending_query,omitempty"`
+	ModelPendingResult   *protocol.ModelPendingResult       `json:"model_pending_result,omitempty"`
 	ModelRegistryQuery   *protocol.ModelRegistryQuery       `json:"model_registry_query,omitempty"`
 	ModelRegistry        *protocol.ModelRegistry            `json:"model_registry,omitempty"`
 	PersonalizationQuery *protocol.PersonalizationQuery     `json:"personalization_query,omitempty"`

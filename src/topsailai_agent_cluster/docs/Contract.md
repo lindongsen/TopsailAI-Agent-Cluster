@@ -29,6 +29,7 @@ The Server remains a router and the Endpoint remains the local authority. A chan
 | `S-07` | Two operator CLI processes on one trigger path | concurrent trigger attempt to exclusive run | operating-system file lock beside the trigger script | `internal/tui` |
 | `S-08` | Endpoint and preferred Server channel listener | Endpoint probe to liveness answer | authenticated HTTPS GET of the channel listener's `/healthz` route | `internal/channel` |
 | `S-09` | TopsailAI Provider and Endpoint inventory | provider observation to standard inventory | provider attribute `model_name` on a Session observation | `providers/topsailai` and `internal/protocol` |
+| `S-10` | Operator, Server, and Endpoint temporary model control | authenticated command and bounded state read | Server-routed command/query plus Endpoint-local durable timer | `internal/endpoint` and `internal/storage/endpoint` |
 
 ## S-01 Established peer writes
 
@@ -357,3 +358,33 @@ action name.
 
 The field is additive and optional inside the existing Session resource. Older Providers omit it
 and older Servers or CLIs ignore it, so there is no schema version bump and no migration.
+
+
+## S-10 Endpoint-owned temporary model control
+
+### Exchanged semantics
+
+The operator extends the existing per-session `agent.model.select` intent with optional Cluster duration and expiry metadata. The Server authenticates and routes that initial request exactly once. The Endpoint observes the previous profile, executes the requested selection, and, only after an acknowledged effect, durably owns one pending restore for the Cluster session. A bounded read query returns the Endpoint-owned state through the Server without moving ownership to the Server.
+
+The Provider boundary does not change: an adapter receives the existing selected profile mapping only. Duration, expiry, status, generation fencing, cleanup, and automatic execution are Cluster semantics and never provider vocabulary.
+
+### Ownership and invariants
+
+- The Endpoint database is the sole authoritative writer of pending restores. The Server neither persists the state nor stores a credential that could perform the restore.
+- One Cluster session has at most one row. A later acknowledged temporary selection atomically replaces the earlier pending intent.
+- The row binds to the exact Cluster session resource and provider generation observed for the initial switch.
+- Automatic restore first observes the live catalog. It may select the previous profile only when the temporary profile is still current; a different current profile is a newer human choice and supersedes the row.
+- The internal restore uses normal Endpoint target locking, capability validation, mapping, generation fencing, journaling, and receipt evidence, but it does not invent external caller authority or invoke Server admission.
+- Terminal status and bounded error evidence remain readable for a bounded retention period. Cleanup cannot delete pending rows.
+
+### Error behavior
+
+A missing, closed, or replaced session is `skipped`. A changed current profile is `superseded`. An unavailable previous profile, provider failure, or failed post-restore observation is `failed`. No outcome silently deletes the record, retries a mutation without bounded policy, or falls back to an Endpoint-wide model default.
+
+### Timeout and retry principle
+
+The Endpoint runs a bounded due-row batch and periodic sweep, including one startup catch-up pass. Each provider observation and restore uses an explicit deadline. A transient failure is retained as `failed` evidence rather than retried forever; an operator can submit a newer temporary or permanent choice.
+
+### Compatibility rule
+
+A model selection with neither duration nor expiry keeps the existing permanent per-session behavior. `agent.model.set`, which controls the Endpoint-wide launch default, is unchanged. Older callers remain valid; an older Endpoint that does not advertise the new payload version must reject rather than ignore temporary metadata.

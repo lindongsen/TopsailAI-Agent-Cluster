@@ -384,7 +384,9 @@ was dispatched rather than rejected as unknown.
 | `agent.drive.start` | `drive start` | `drive start [session]` | yes |
 | `agent.drive.stop` | `drive stop` | `drive stop [session]` | yes |
 | `drive status` | `drive status` | `drive status [session]`, `drive [session]` | yes |
-| `agent.model.list` | `model <endpoint-id-or-hostname> <session-id> [profile]` | `model [session] [profile]` | yes (the standalone form addresses the provider session key and requires both arguments; the interactive form resolves a bare number against the most recently rendered table) |
+| `agent.model.list` | `model <endpoint-id-or-hostname> <session-id>` | `model [session]` | yes (reads the live bounded catalog) |
+| `agent.model.select` | `model <endpoint-id-or-hostname> <session-id> <profile> [--duration 13m]` | guided selection after `model [session]` | partial (`--duration` is standalone-only; both permanent forms resolve a profile from the rendered/live catalog and carry the exact session generation) |
+| `agent.model.pending` | automatic read after standalone temporary selection | not exposed separately | partial (the HTTP/client read exists for verification; interactive mode does not add a second pending command) |
 | `agent.model.registry` | `model registry <endpoint-id-or-hostname>` | `model` (bare, outside session scope) | yes (a `read_only` `view` query that addresses the machine, so it carries no target; the interactive surface has no `registry` subcommand, because a bare `model` outside session scope already means the registry) |
 | `personalization.read` | `personalization <endpoint-id-or-hostname>` | `personalization [endpoint]` | yes (a `read_only` `view` read that addresses the machine, so it carries no target; it is served by the Endpoint's own configuration rather than by a provider, so no adapter is consulted and no provider process is started; workspace scope asks which endpoint to read, because personalization belongs to one machine, and endpoint scope reads the current one; session scope does not offer it, because a session is not a machine) |
 | `agent.model.set` | `model set <endpoint-id-or-hostname> <model-profile-id-or-name>` | `model set [<row\|model-profile-id>]` | yes (a `mutating` `control` operation with no target, because it changes a machine-wide declaration rather than a running process; the profile identifier must resolve to a mapping the Endpoint minted, so a typo cannot become a provider-side guess) |
@@ -1384,3 +1386,9 @@ which is what an operator needs in order to review what was actually typed.
   seen to fail when a formatter is reverted to a raw value.
 - A test must prove a human time label does not end in `_ms`, so the label never
   promises a millisecond count for a rendered date and clock time.
+
+## Temporary model selection
+
+The standalone selection form accepts `model <endpoint> <session> <profile> --duration <duration>`. The duration uses Go duration syntax, must be positive, and is capped at 30 days; `13m` is the reference form. A successful submission prints the normal durable command result and then the Endpoint-owned pending restore state.
+
+The flag is standalone-only. Interactive `model` keeps its existing guided permanent selection grammar, because global startup flags are not silently reinterpreted as one interactive command's lifetime. Omitting `--duration` on the standalone form also keeps permanent selection behavior.

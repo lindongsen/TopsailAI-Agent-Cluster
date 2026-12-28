@@ -83,6 +83,11 @@ type CommandExecutor interface {
 	Execute(context.Context, protocol.ImmutableIntent, string) (protocol.ExecutionReceipt, error)
 }
 
+// ModelRevertProcessor executes one bounded Endpoint-owned expiry batch.
+type ModelRevertProcessor interface {
+	ProcessDueModelReverts(context.Context, int) error
+}
+
 // OutputReader reads bounded provider output snapshots.
 type OutputReader interface {
 	ReadOutput(context.Context, protocol.OutputSnapshotRequest) (protocol.OutputSnapshotResponse, error)
@@ -310,6 +315,10 @@ func (s *Service) Run(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	s.cancel = cancel
 	loopCount := 5
+	_, modelRevertOK := s.executor.(ModelRevertProcessor)
+	if modelRevertOK {
+		loopCount++
+	}
 	if s.heartbeat != nil {
 		loopCount++
 	}
@@ -327,6 +336,9 @@ func (s *Service) Run(ctx context.Context) error {
 	go s.channelLoop(runCtx)
 	go s.resendRecordedReceipts(runCtx)
 	go s.recoverAcceptedCommands(runCtx)
+	if modelRevertOK {
+		go s.modelRevertLoop(runCtx)
+	}
 	if s.heartbeat != nil {
 		go s.heartbeatLoop(runCtx)
 	}
@@ -343,6 +355,42 @@ func (s *Service) Run(ctx context.Context) error {
 	_ = s.channel.Close()
 	s.wg.Wait()
 	return nil
+}
+
+const (
+	modelRevertSweepInterval     = 5 * time.Second
+	modelRevertBatchSize         = 32
+	modelRevertTerminalRetention = 7 * 24 * time.Hour
+)
+
+func (s *Service) modelRevertLoop(ctx context.Context) {
+	defer s.wg.Done()
+	processor := s.executor.(ModelRevertProcessor)
+	run := func() {
+		if err := processor.ProcessDueModelReverts(ctx, modelRevertBatchSize); err != nil && !errors.Is(err, context.Canceled) {
+			s.logError("process due model reverts", err)
+		}
+		cutoffMS := time.Now().Add(-modelRevertTerminalRetention).UnixMilli()
+		expired, err := s.storage.ExpireTerminalModelReverts(ctx, cutoffMS, modelRevertBatchSize)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			s.logError("expire terminal model reverts", err)
+			return
+		}
+		for _, row := range expired {
+			s.loggerInfo("deleted terminal model revert", "session_resource_id", row.SessionResourceID, "status", row.Status, "retention", modelRevertTerminalRetention.String())
+		}
+	}
+	run()
+	ticker := time.NewTicker(modelRevertSweepInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			run()
+		}
+	}
 }
 
 func (s *Service) recoverAcceptedCommands(ctx context.Context) {
@@ -766,6 +814,8 @@ func (s *Service) channelLoop(ctx context.Context) {
 			s.dispatchBusiness(ctx, frame, s.detailFrame)
 		case channel.FrameModelCatalogRequest:
 			s.dispatchBusiness(ctx, frame, s.modelCatalogFrame)
+		case channel.FrameModelPendingRequest:
+			s.dispatchBusiness(ctx, frame, s.modelPendingFrame)
 		case channel.FrameModelRegistryRequest:
 			s.dispatchBusiness(ctx, frame, s.modelRegistryFrame)
 		case channel.FramePersonalizationRequest:

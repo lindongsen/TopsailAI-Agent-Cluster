@@ -803,3 +803,13 @@ JSON values are rejected. A malformed body returns `400 invalid_request`.
 - `docs/agent-cluster-architecture.md`: boundaries, authority and storage decisions.
 - `docs/agent-cluster-database.md`: Server business tables and retention.
 - `docs/Environment_Variables.md`: configuration read by the binaries.
+
+## Temporary model restore state
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/v1/model-pending` | Read one session's Endpoint-owned temporary model restore state |
+
+`GET /api/v1/model-pending` requires `endpoint_id` and `session_resource_id`. The response carries `found`; when true, `revert` carries `session_resource_id`, `previous_profile_id`, `selected_profile_id`, `expires_at_ms`, `status`, optional `last_error`, and `updated_at_ms`. Status is one of `pending`, `fired`, `failed`, `superseded`, or `skipped`.
+
+This route is a live bounded read of Endpoint storage. The Server does not persist the row and does not retain or reuse the caller's Endpoint credential. Reading it requires the `agent.model.pending` view permission.

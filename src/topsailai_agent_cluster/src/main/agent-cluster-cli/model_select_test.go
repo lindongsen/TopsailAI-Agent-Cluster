@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"topsailai_agent_cluster/internal/protocol"
 )
@@ -110,7 +112,7 @@ func (s *modelSelectStub) GetModelCatalog(_ context.Context, _ string, query pro
 func TestModelSelectResolvesTheGenerationBeforeAskingForConfirmation(t *testing.T) {
 	stub := &modelSelectStub{generation: "gen-7"}
 	var output, diagnostics strings.Builder
-	err := modelSelectWithProgress(context.Background(), stub, &output, &diagnostics, "ep", "session", "mp-1", true, false, 0, "")
+	err := modelSelectWithProgress(context.Background(), stub, &output, &diagnostics, "ep", "session", "mp-1", "", true, false, 0, "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -140,7 +142,7 @@ func TestModelSelectResolvesTheGenerationBeforeAskingForConfirmation(t *testing.
 func TestModelSelectCarriesTheProviderIdentity(t *testing.T) {
 	stub := &modelSelectStub{generation: "gen-7", providerSessionID: "wa-abc", providerPID: 4242, providerTarget: `{"private":"wa-abc/4242"}`}
 	var output, diagnostics strings.Builder
-	err := modelSelectWithProgress(context.Background(), stub, &output, &diagnostics, "ep", "session", "mp-1", true, false, 0, "")
+	err := modelSelectWithProgress(context.Background(), stub, &output, &diagnostics, "ep", "session", "mp-1", "", true, false, 0, "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -159,7 +161,7 @@ func TestModelSelectCarriesTheProviderIdentity(t *testing.T) {
 func TestModelSelectRefusesAnUnresolvableGenerationBeforeConfirmation(t *testing.T) {
 	stub := &modelSelectStub{generation: ""}
 	var output, diagnostics strings.Builder
-	err := modelSelectWithProgress(context.Background(), stub, &output, &diagnostics, "ep", "session", "mp-1", true, false, 0, "")
+	err := modelSelectWithProgress(context.Background(), stub, &output, &diagnostics, "ep", "session", "mp-1", "", true, false, 0, "")
 	if err == nil {
 		t.Fatal("expected an error when the inventory reports no verified generation")
 	}
@@ -180,7 +182,7 @@ func TestModelSelectRefusesAnUnresolvableGenerationBeforeConfirmation(t *testing
 func TestModelSelectKeepsAnExplicitGeneration(t *testing.T) {
 	stub := &modelSelectStub{generation: "gen-from-inventory"}
 	var output, diagnostics strings.Builder
-	err := modelSelectWithProgress(context.Background(), stub, &output, &diagnostics, "ep", "session", "mp-1", true, false, 0, "gen-explicit")
+	err := modelSelectWithProgress(context.Background(), stub, &output, &diagnostics, "ep", "session", "mp-1", "", true, false, 0, "gen-explicit")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -217,5 +219,87 @@ func TestResolveSessionGenerationPropagatesAnInventoryFailure(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "deadline exceeded") {
 		t.Fatalf("the error must preserve the cause, got %q", err.Error())
+	}
+}
+
+// GetModelPending returns the Endpoint-owned state used after a temporary switch.
+func (s *modelSelectStub) GetModelPending(context.Context, string, string) (protocol.ModelPendingResult, error) {
+	return protocol.ModelPendingResult{Found: true, Revert: &protocol.ModelPendingRevert{SessionResourceID: "session", PreviousProfileID: "mp-0", SelectedProfileID: "mp-1", ExpiresAtMS: 1_800_000_000_000, Status: protocol.ModelRevertPending}}, nil
+}
+
+// TestModelSelectDurationBuildsVersionTwoAndShowsPendingState proves the CLI
+// converts 13m into Endpoint control metadata and verifies the stored intent.
+func TestModelSelectDurationBuildsVersionTwoAndShowsPendingState(t *testing.T) {
+	stub := &modelSelectStub{generation: "gen-7"}
+	var output, diagnostics strings.Builder
+	if err := modelSelectWithProgress(context.Background(), stub, &output, &diagnostics, "ep", "session", "mp-1", "13m", true, false, 0, ""); err != nil {
+		t.Fatalf("temporary model selection failed: %v", err)
+	}
+	if len(stub.intents) != 1 {
+		t.Fatalf("intents=%d want 1", len(stub.intents))
+	}
+	intent := stub.intents[0]
+	if intent.OperationVersion != protocol.ModelSelectTemporaryPayloadVersion {
+		t.Fatalf("operation version=%q", intent.OperationVersion)
+	}
+	var payload protocol.ModelSelectRequest
+	if err := json.Unmarshal(intent.Payload, &payload); err != nil {
+		t.Fatalf("decode payload: %v", err)
+	}
+	if payload.DurationMS != 13*time.Minute.Milliseconds() || payload.ExpiresAtMS <= time.Now().UnixMilli() {
+		t.Fatalf("payload=%+v", payload)
+	}
+	if !strings.Contains(output.String(), "temporary model restore: status=pending previous=mp-0") {
+		t.Fatalf("pending state missing from output: %q", output.String())
+	}
+}
+
+// TestModelSelectDurationRejectsInvalidValues proves malformed, non-positive and
+// overlong timers are refused before command admission.
+func TestModelSelectDurationRejectsInvalidValues(t *testing.T) {
+	for _, duration := range []string{"nope", "0s", "-1m", "721h"} {
+		stub := &modelSelectStub{generation: "gen-7"}
+		var output, diagnostics strings.Builder
+		err := modelSelectWithProgress(context.Background(), stub, &output, &diagnostics, "ep", "session", "mp-1", duration, true, false, 0, "")
+		if err == nil {
+			t.Fatalf("duration %q was accepted", duration)
+		}
+		if stub.admittedCount != 0 {
+			t.Fatalf("duration %q admitted %d commands", duration, stub.admittedCount)
+		}
+	}
+}
+
+// TestModelSelectRejectsSubMillisecondDuration avoids a value that rounds to zero on the wire.
+func TestModelSelectRejectsSubMillisecondDuration(t *testing.T) {
+	stub := &modelSelectStub{generation: "gen-7"}
+	var output, diagnostics strings.Builder
+	err := modelSelectWithProgress(context.Background(), stub, &output, &diagnostics, "ep", "session", "mp-1", "1ns", true, false, 0, "")
+	if err == nil || !strings.Contains(err.Error(), "at least 1ms") {
+		t.Fatalf("error=%v", err)
+	}
+	if len(stub.intents) != 0 {
+		t.Fatalf("invalid duration submitted %d intents", len(stub.intents))
+	}
+}
+
+// TestModelSelectJSONKeepsOneEnvelope attaches pending state to the command result.
+func TestModelSelectJSONKeepsOneEnvelope(t *testing.T) {
+	stub := &modelSelectStub{generation: "gen-7"}
+	var output, diagnostics strings.Builder
+	if err := modelSelectWithProgress(context.Background(), stub, &output, &diagnostics, "ep", "session", "mp-1", "13m", true, true, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(strings.NewReader(output.String()))
+	var document map[string]any
+	if err := decoder.Decode(&document); err != nil {
+		t.Fatalf("decode JSON output: %v; output=%q", err, output.String())
+	}
+	if _, ok := document["model_pending"]; !ok {
+		t.Fatalf("JSON output has no model_pending: %#v", document)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err == nil {
+		t.Fatalf("JSON output contains a second document: %q", output.String())
 	}
 }

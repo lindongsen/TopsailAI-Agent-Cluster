@@ -16,6 +16,12 @@ import (
 )
 
 // Executor executes validated commands through one Endpoint-local adapter registry.
+type modelRevertExpectation struct {
+	selectedProfileID string
+}
+
+type modelRevertExpectationKey struct{}
+
 type Executor struct {
 	store            *endpointstorage.Store
 	registry         *adapter.Registry
@@ -34,6 +40,8 @@ type Executor struct {
 	// means the refusal is recorded in the journal only, which is the previous
 	// behaviour rather than a crash.
 	Logger *slog.Logger
+	// EndpointID is the configured Cluster identity used by Endpoint-owned intents.
+	EndpointID string
 }
 
 // NewExecutor constructs an Endpoint command executor.
@@ -50,6 +58,13 @@ func NewExecutor(store *endpointstorage.Store, registry *adapter.Registry, hooks
 
 // Execute admits and executes one command, preserving durable uncertainty on crashes.
 func (e *Executor) Execute(ctx context.Context, intent protocol.ImmutableIntent, requestHash string) (protocol.ExecutionReceipt, error) {
+	return e.execute(ctx, intent, requestHash, true)
+}
+
+// execute runs one command and optionally enforces external caller policy. Only
+// Endpoint-owned expiry work disables that one check; every execution safeguard
+// below remains shared.
+func (e *Executor) execute(ctx context.Context, intent protocol.ImmutableIntent, requestHash string, enforcePolicy bool) (protocol.ExecutionReceipt, error) {
 	entry, _, err := e.store.AdmitJournal(ctx, intent, requestHash, e.now().UnixMilli())
 	if err != nil {
 		return protocol.ExecutionReceipt{}, err
@@ -81,6 +96,8 @@ func (e *Executor) Execute(ctx context.Context, intent protocol.ImmutableIntent,
 	lock := e.lockFor(targetKey(intent))
 	lock.Lock()
 	defer lock.Unlock()
+	var temporarySelection protocol.ModelSelectRequest
+	var previousProfileID string
 	entry, _, err = e.store.AdmitJournal(ctx, intent, requestHash, e.now().UnixMilli())
 	if err != nil {
 		return protocol.ExecutionReceipt{}, err
@@ -103,7 +120,7 @@ func (e *Executor) Execute(ctx context.Context, intent protocol.ImmutableIntent,
 	// it must stay after the two returns above, because a replayed command that
 	// already reached receipt_recorded or invocation_started must return its
 	// stored outcome rather than be re-decided as a refusal.
-	if e.PolicyHook != nil {
+	if enforcePolicy && e.PolicyHook != nil {
 		if policyErr := e.PolicyHook(ctx, intent); policyErr != nil {
 			// The refusal is logged where it is decided, not where the receipt is
 			// stored. recordEarlyRejection also records unsupported, profile and
@@ -178,6 +195,26 @@ func (e *Executor) Execute(ctx context.Context, intent protocol.ImmutableIntent,
 	if !supports(descriptor.Capabilities, intent.Operation, intent.OperationVersion) {
 		return e.recordEarlyRejection(ctx, intent, unsupportedReceipt(intent, requestHash))
 	}
+	if intent.Operation == protocol.OperationAgentModelSelect && intent.OperationVersion == protocol.ModelSelectTemporaryPayloadVersion {
+		if intent.Target == nil {
+			return e.recordEarlyRejection(ctx, intent, rejectedReceipt(intent, requestHash, "target_required"))
+		}
+		temporarySelection, err = protocol.ValidateModelSelectPayloadVersion(intent.Payload, intent.OperationVersion, e.now().UnixMilli())
+		if err != nil {
+			return e.recordEarlyRejection(ctx, intent, rejectedReceipt(intent, requestHash, "invalid_payload"))
+		}
+		if temporarySelection.DurationMS > 0 {
+			handler, ok := instance.(adapter.ModelCatalogHandler)
+			if !ok {
+				return e.recordEarlyRejection(ctx, intent, rejectedReceipt(intent, requestHash, protocol.ModelCatalogUnsupported))
+			}
+			catalog, catalogErr := handler.ModelCatalog(ctx, protocol.ModelCatalogQuery{Target: *intent.Target})
+			if catalogErr != nil || catalog.CurrentProfileID == "" {
+				return e.recordEarlyRejection(ctx, intent, rejectedReceipt(intent, requestHash, "current_model_unavailable"))
+			}
+			previousProfileID = catalog.CurrentProfileID
+		}
+	}
 	if intent.Target != nil {
 		if intent.Operation == protocol.OperationAgentResume {
 			// Resume authorizes on the absence of a live target, and that absence
@@ -243,14 +280,38 @@ func (e *Executor) Execute(ctx context.Context, intent protocol.ImmutableIntent,
 			return e.recordEarlyRejection(ctx, intent, rejectedReceipt(intent, requestHash, revalidationFailureCode(err, "target_generation_mismatch")))
 		}
 	}
+	if expectation, ok := ctx.Value(modelRevertExpectationKey{}).(modelRevertExpectation); ok {
+		handler, supported := instance.(adapter.ModelCatalogHandler)
+		if !supported {
+			return e.recordEarlyRejection(ctx, intent, rejectedReceipt(intent, requestHash, protocol.ModelCatalogUnsupported))
+		}
+		catalog, catalogErr := handler.ModelCatalog(ctx, protocol.ModelCatalogQuery{Target: *intent.Target})
+		if catalogErr != nil {
+			return e.recordEarlyRejection(ctx, intent, rejectedReceipt(intent, requestHash, "current_model_unavailable"))
+		}
+		if catalog.CurrentProfileID != expectation.selectedProfileID {
+			return e.recordEarlyRejection(ctx, intent, rejectedReceipt(intent, requestHash, "model_revert_superseded"))
+		}
+	}
+	if temporarySelection.DurationMS > 0 {
+		mapping, mappingErr := e.store.LookupResourceID(ctx, intent.Target.ResourceID)
+		if mappingErr != nil {
+			return protocol.ExecutionReceipt{}, fmt.Errorf("resolve temporary model owner: %w", mappingErr)
+		}
+		nowMS := e.now().UnixMilli()
+		row := endpointstorage.PendingModelRevert{SessionResourceID: intent.Target.ResourceID, AdapterID: mapping.AdapterID, ProviderGeneration: intent.Target.ProviderGeneration, ProviderTarget: intent.Target.ProviderTarget, PreviousProfileID: previousProfileID, SelectedProfileID: temporarySelection.ModelProfileID, ExpiresAtMS: temporarySelection.ExpiresAtMS, Status: protocol.ModelRevertPending, CreatedAtMS: nowMS, UpdatedAtMS: nowMS}
+		if err := e.store.PrepareModelRevert(ctx, intent.CommandID, row); err != nil {
+			return protocol.ExecutionReceipt{}, fmt.Errorf("prepare temporary model revert: %w", err)
+		}
+	}
 	if e.BeforeInvocation != nil {
 		e.BeforeInvocation()
 	}
 	if err := e.store.MarkInvocationStarted(ctx, intent.CommandID, e.now().UnixMilli()); err != nil {
-		return protocol.ExecutionReceipt{}, err
+		return protocol.ExecutionReceipt{}, e.withModelRevertPreparationCleanup(ctx, intent.CommandID, temporarySelection.DurationMS, err)
 	}
 	if err := e.store.MarkEndpointAdmitted(ctx, intent.CommandID, e.now().UnixMilli()); err != nil {
-		return protocol.ExecutionReceipt{}, err
+		return protocol.ExecutionReceipt{}, e.withModelRevertPreparationCleanup(ctx, intent.CommandID, temporarySelection.DurationMS, err)
 	}
 	admitted, err := e.store.GetJournal(ctx, intent.CommandID)
 	if err != nil {
@@ -261,7 +322,7 @@ func (e *Executor) Execute(ctx context.Context, intent protocol.ImmutableIntent,
 	}
 	if e.AdmissionHook != nil {
 		if err := e.AdmissionHook(ctx, intent, requestHash); err != nil {
-			return protocol.ExecutionReceipt{}, err
+			return protocol.ExecutionReceipt{}, e.withModelRevertPreparationCleanup(ctx, intent.CommandID, temporarySelection.DurationMS, err)
 		}
 	}
 	// The adapter call is still ahead of this point, so nothing has been applied
@@ -275,6 +336,9 @@ func (e *Executor) Execute(ctx context.Context, intent protocol.ImmutableIntent,
 	// the adapter might have run when it never did.
 	deadlineBudget := intent.ExecuteBeforeAtMS - e.now().UnixMilli()
 	if deadlineBudget <= 0 {
+		if cleanupErr := e.withModelRevertPreparationCleanup(ctx, intent.CommandID, temporarySelection.DurationMS, nil); cleanupErr != nil {
+			return protocol.ExecutionReceipt{}, cleanupErr
+		}
 		receipt := unknownReceipt(intent, requestHash, "expired_after_validation")
 		receipt.EffectCertainty = protocol.EffectNotApplied
 		receipt.Outcome = "expired"
@@ -315,7 +379,32 @@ func (e *Executor) Execute(ctx context.Context, intent protocol.ImmutableIntent,
 	if err := e.store.RecordReceipt(ctx, intent.CommandID, receipt, e.now().UnixMilli()); err != nil {
 		return protocol.ExecutionReceipt{}, err
 	}
+	if temporarySelection.DurationMS > 0 {
+		if executeErr == nil && receipt.EffectCertainty == protocol.EffectAcknowledged {
+			if err := e.store.PromotePreparedModelRevert(ctx, intent.CommandID, e.now().UnixMilli()); err != nil {
+				return receipt, fmt.Errorf("activate temporary model revert: %w", err)
+			}
+		} else if receipt.EffectCertainty == protocol.EffectNotApplied {
+			if err := e.store.DeleteModelRevertPreparation(ctx, intent.CommandID); err != nil {
+				return receipt, err
+			}
+		}
+	}
 	return receipt, executeErr
+}
+
+// withModelRevertPreparationCleanup removes armed state when the Provider provably was not called.
+func (e *Executor) withModelRevertPreparationCleanup(ctx context.Context, commandID string, durationMS int64, cause error) error {
+	if durationMS <= 0 {
+		return cause
+	}
+	if err := e.store.DeleteModelRevertPreparation(ctx, commandID); err != nil {
+		if cause != nil {
+			return fmt.Errorf("%v; cleanup temporary model preparation: %w", cause, err)
+		}
+		return err
+	}
+	return cause
 }
 
 // ReadOutput reads a bounded snapshot through the mapped resource adapter.
@@ -731,7 +820,13 @@ func targetKey(intent protocol.ImmutableIntent) string {
 
 func supports(descriptor protocol.CapabilityDescriptor, operation, version string) bool {
 	for _, capability := range descriptor.Capabilities {
-		if capability.Name == operation && capability.Version == version {
+		if capability.Name != operation {
+			continue
+		}
+		if capability.Version == version {
+			return true
+		}
+		if operation == protocol.OperationAgentModelSelect && capability.Version == protocol.ModelSelectTemporaryPayloadVersion && (version == protocol.ModelSelectPayloadVersion || version == "v1") {
 			return true
 		}
 	}

@@ -917,3 +917,7 @@ they are read-only checks that can skip visibly; a harness that starts processes
 - `docs/agent-cluster-protocol.md`: `ctl.<action>` and `command.exec` operations.
 - `conf/node.server.conf.example` and `conf/node.endpoint.conf.example`: launcher
   configuration examples.
+
+### Temporary model capability version
+
+An Endpoint that offers temporary per-session restore advertises `agent.model.select` as Cluster payload version `2` in `AGENT_CLUSTER_ENDPOINT_ADAPTERS`. The underlying Provider may continue to advertise version `1` or `v1`; the Generic CLI Adapter maps Cluster version 2 to the exact legacy spelling that Provider advertised and removes `duration_ms` and `expires_at_ms` before invocation. This is protocol capability configuration, not a new environment variable.

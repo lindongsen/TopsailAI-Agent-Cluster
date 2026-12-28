@@ -379,6 +379,7 @@ func main() {
 		// log, which made a refused write indistinguishable from an attempt that
 		// never happened.
 		executor.Logger = logger
+		executor.EndpointID = cfg.EndpointID
 		executor.PolicyHook = func(hookCtx context.Context, intent protocol.ImmutableIntent) error {
 			// The access policy decides whether the caller behind this command may
 			// exercise this operation on this machine. It runs before the
