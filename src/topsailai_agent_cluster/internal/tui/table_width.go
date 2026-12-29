@@ -70,6 +70,8 @@ func tableOptionsFor(out io.Writer, color ColorPolicy, arguments listArguments, 
 	options.All = arguments.All
 	options.Full = options.Full || arguments.Full
 	options.Brief = arguments.Brief
+	options.ShowModel = arguments.ShowModel
+	options.ShowEndpoint = arguments.ShowEndpoint
 	options.OnRows = onRows
 	options.HideSessionID = true
 	return options

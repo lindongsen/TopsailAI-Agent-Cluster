@@ -1103,7 +1103,7 @@ func parseListArgs(args []string, shorthand listShorthand) (listFlags, error) {
 		case "--full":
 			if parsed.Full {
 				if shorthand == listShorthandFull {
-					return listFlags{}, fmt.Errorf("usage: agent-cluster-cli [options] [--endpoint <id>] lf [--clean] [-a|--all] [--brief] (full is implied; drop --full)")
+					return listFlags{}, fmt.Errorf("usage: agent-cluster-cli [options] [--endpoint <id>] lf [--clean] [-a|--all] [--brief] [--model] [--show-endpoint] (full is implied; drop --full)")
 				}
 				return listFlags{}, listUsageError(shorthand)
 			}
@@ -1111,11 +1111,21 @@ func parseListArgs(args []string, shorthand listShorthand) (listFlags, error) {
 		case "--brief":
 			if parsed.Brief {
 				if shorthand == listShorthandBrief {
-					return listFlags{}, fmt.Errorf("usage: agent-cluster-cli [options] [--endpoint <id>] lb [--clean] [-a|--all] [--full] (brief is implied; drop --brief)")
+					return listFlags{}, fmt.Errorf("usage: agent-cluster-cli [options] [--endpoint <id>] lb [--clean] [-a|--all] [--full] [--model] [--show-endpoint] (brief is implied; drop --brief)")
 				}
 				return listFlags{}, listUsageError(shorthand)
 			}
 			parsed.Brief = true
+		case "--model":
+			if parsed.ShowModel {
+				return listFlags{}, listUsageError(shorthand)
+			}
+			parsed.ShowModel = true
+		case "--show-endpoint":
+			if parsed.ShowEndpoint {
+				return listFlags{}, listUsageError(shorthand)
+			}
+			parsed.ShowEndpoint = true
 		default:
 			return listFlags{}, listUsageError(shorthand)
 		}
@@ -1124,14 +1134,16 @@ func parseListArgs(args []string, shorthand listShorthand) (listFlags, error) {
 }
 
 // listFlags is the parsed list tail. It is a struct rather than a tuple of
-// positional booleans because clean, all, full and brief are all booleans: a
-// positional signature would let a caller swap two of them and still compile,
-// which is a silent layout bug rather than a type error.
+// positional booleans because clean, all, full, brief, model and endpoint are
+// all booleans: a positional signature would let a caller swap two of them and
+// still compile, which is a silent layout bug rather than a type error.
 type listFlags struct {
-	Clean bool
-	All   bool
-	Full  bool
-	Brief bool
+	Clean        bool
+	All          bool
+	Full         bool
+	Brief        bool
+	ShowModel    bool
+	ShowEndpoint bool
 }
 
 // listUsageError names the spelling the operator typed, so a usage error never
@@ -1139,11 +1151,11 @@ type listFlags struct {
 func listUsageError(shorthand listShorthand) error {
 	switch shorthand {
 	case listShorthandFull:
-		return fmt.Errorf("usage: agent-cluster-cli [options] [--endpoint <id>] lf [--clean] [-a|--all] [--brief]")
+		return fmt.Errorf("usage: agent-cluster-cli [options] [--endpoint <id>] lf [--clean] [-a|--all] [--brief] [--model] [--show-endpoint]")
 	case listShorthandBrief:
-		return fmt.Errorf("usage: agent-cluster-cli [options] [--endpoint <id>] lb [--clean] [-a|--all] [--full]")
+		return fmt.Errorf("usage: agent-cluster-cli [options] [--endpoint <id>] lb [--clean] [-a|--all] [--full] [--model] [--show-endpoint]")
 	default:
-		return fmt.Errorf("usage: agent-cluster-cli [options] [--endpoint <id>] list [--clean] [-a|--all] [--full] [--brief]")
+		return fmt.Errorf("usage: agent-cluster-cli [options] [--endpoint <id>] list [--clean] [-a|--all] [--full] [--brief] [--model] [--show-endpoint]")
 	}
 }
 
@@ -1477,6 +1489,8 @@ func list(ctx context.Context, api tui.CommandAPI, output, errors io.Writer, fil
 	options.All = parsed.All
 	options.Full = options.Full || parsed.Full
 	options.Brief = parsed.Brief
+	options.ShowModel = parsed.ShowModel
+	options.ShowEndpoint = parsed.ShowEndpoint
 	// No live enrichment: the message counts are reported in the inventory, so
 	// this command reads only what the Server already stored. A JSON caller is
 	// unaffected for the same reason it always was, because nothing is read here

@@ -334,7 +334,7 @@ request the caller never made, so write `--` when the payload really begins with
 
 | Command | Syntax | Notes |
 |---|---|---|
-| `list` | `list [--clean] [-a\|--all] [--full] [--brief]` | Reads only the Server's persisted inventory. Offline endpoints are omitted; in the rendered form they are reported once as `offline endpoints hidden: N (use --all to include)` on stdout, and `--json` omits that line. `--all` includes them; `--clean` omits an online endpoint that failed to report |
+| `list` | `list [--clean] [-a\|--all] [--full] [--brief] [--model] [--show-endpoint]` | Reads only the Server's persisted inventory. Offline endpoints are omitted; in the rendered form they are reported once as `offline endpoints hidden: N (use --all to include)` on stdout, and `--json` omits that line. `--all` includes them; `--clean` omits an online endpoint that failed to report. `--brief` omits MODEL and ENDPOINT by default; `--model` and `--show-endpoint` add them back |
 | `refresh` | `refresh [endpoint] [-a\|--all]` | Forces one fresh collection and waits for it to be committed, then renders the committed inventory. The only command that makes the next read fresh |
 | `endpoints` | `endpoints [endpoint-id]` | Registered endpoints with connection state, observation time and capability revision. Never forces discovery |
 | `show` | `show <endpoint-or-session>` | Endpoint or session detail; returns `{capabilities, command_history, endpoint, inventory, session}` |

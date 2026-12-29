@@ -248,10 +248,14 @@ func headerLineOf(t *testing.T, segment string) string {
 }
 
 // TestListBriefShorthandRendersTheNarrowColumnSet proves the composed REPL path
-// prints exactly NO, SESSION_NAME, MESSAGES, LLM, MODEL and ENDPOINT. A rewrite test and an
+// prints exactly NO, SESSION_NAME, MESSAGES and LLM by default. A rewrite test and an
 // option test are both unit tests of one link, and a chain of correct links can
 // still have no consumer, so only the rendered bytes prove the flag reaches the
 // renderer.
+//
+// MODEL and ENDPOINT are asserted absent by header and by value: the header proves
+// the column is out of the layout, and the distinctive fixture value proves the cell
+// did not reach the renderer through another column.
 //
 // MESSAGES is asserted by header and by value. The header proves the column is in
 // the layout; the value proves the cell reached the renderer with the reported
@@ -264,18 +268,21 @@ func TestListBriefShorthandRendersTheNarrowColumnSet(t *testing.T) {
 	}
 	segment := segmentBeforePrompt(output, "workspace> ")
 	header := headerLineOf(t, segment)
-	for _, want := range []string{"NO", "SESSION_NAME", "MSG", "LLM", "MODEL", "ENDPOINT"} {
+	for _, want := range []string{"NO", "SESSION_NAME", "MSG", "LLM"} {
 		if !strings.Contains(header, want) {
 			t.Fatalf("brief header %q is missing %q", header, want)
 		}
 	}
-	for _, unwanted := range []string{"SESSION_STATUS", "SESSION_ID", "PROJECT_WORKSPACE", "DATA_STATUS"} {
+	for _, unwanted := range []string{"SESSION_STATUS", "SESSION_ID", "PROJECT_WORKSPACE", "DATA_STATUS", "MODEL", "ENDPOINT"} {
 		if strings.Contains(header, unwanted) {
 			t.Fatalf("brief header %q still prints %q", header, unwanted)
 		}
 	}
 	if strings.Contains(segment, briefRenderWorkspace) {
 		t.Fatalf("brief table printed the workspace value: %q", segment)
+	}
+	if strings.Contains(segment, briefRenderModel) {
+		t.Fatalf("brief table printed the model value by default: %q", segment)
 	}
 	if !strings.Contains(segment, "brief-render-session") {
 		t.Fatalf("brief table dropped the session name: %q", segment)
@@ -286,8 +293,71 @@ func TestListBriefShorthandRendersTheNarrowColumnSet(t *testing.T) {
 	if !strings.Contains(segment, "3/m ERR/5m:2,3,4") {
 		t.Fatalf("brief table did not print the reported LLM activity: %q", segment)
 	}
+}
+
+// TestListBriefModelFlagRestoresTheModelColumn proves the MODEL column is opt-in
+// through the human's --model spelling, and that the flag reaches the renderer
+// rather than only the parser: the header and the distinctive fixture value are
+// both asserted, while ENDPOINT stays absent because it was not asked for.
+func TestListBriefModelFlagRestoresTheModelColumn(t *testing.T) {
+	output, diagnostics := runScope(t, briefRenderStub(), listBriefAlias+" --model\nexit\n", ColorPolicy{})
+	if strings.Contains(diagnostics, "error") {
+		t.Fatalf("diagnostics=%q", diagnostics)
+	}
+	segment := segmentBeforePrompt(output, "workspace> ")
+	header := headerLineOf(t, segment)
+	if !strings.Contains(header, "MODEL") {
+		t.Fatalf("brief --model header %q is missing MODEL", header)
+	}
+	if strings.Contains(header, "ENDPOINT") {
+		t.Fatalf("brief --model header %q printed ENDPOINT without asking for it", header)
+	}
+	if !strings.Contains(segment, briefRenderModel) {
+		t.Fatalf("brief --model table did not print the reported model name: %q", segment)
+	}
+}
+
+// TestListBriefShowEndpointFlagRestoresTheEndpointColumn proves the ENDPOINT
+// column is opt-in through --show-endpoint, the spelling chosen because the global
+// --endpoint <id> option already selects one endpoint rather than a column.
+func TestListBriefShowEndpointFlagRestoresTheEndpointColumn(t *testing.T) {
+	output, diagnostics := runScope(t, briefRenderStub(), listBriefAlias+" --show-endpoint\nexit\n", ColorPolicy{})
+	if strings.Contains(diagnostics, "error") {
+		t.Fatalf("diagnostics=%q", diagnostics)
+	}
+	segment := segmentBeforePrompt(output, "workspace> ")
+	header := headerLineOf(t, segment)
+	if !strings.Contains(header, "ENDPOINT") {
+		t.Fatalf("brief --show-endpoint header %q is missing ENDPOINT", header)
+	}
+	if strings.Contains(header, "MODEL") {
+		t.Fatalf("brief --show-endpoint header %q printed MODEL without asking for it", header)
+	}
+	if !strings.Contains(segment, "host-one") {
+		t.Fatalf("brief --show-endpoint table did not print the endpoint hostname: %q", segment)
+	}
+}
+
+// TestListBriefBothOptInFlagsRestoreBothColumns proves the two opt-in flags
+// compose, so an operator who wants both descriptive columns does not have to
+// choose one.
+func TestListBriefBothOptInFlagsRestoreBothColumns(t *testing.T) {
+	output, diagnostics := runScope(t, briefRenderStub(), listBriefAlias+" --model --show-endpoint\nexit\n", ColorPolicy{})
+	if strings.Contains(diagnostics, "error") {
+		t.Fatalf("diagnostics=%q", diagnostics)
+	}
+	segment := segmentBeforePrompt(output, "workspace> ")
+	header := headerLineOf(t, segment)
+	for _, want := range []string{"MODEL", "ENDPOINT"} {
+		if !strings.Contains(header, want) {
+			t.Fatalf("brief --model --show-endpoint header %q is missing %q", header, want)
+		}
+	}
 	if !strings.Contains(segment, briefRenderModel) {
 		t.Fatalf("brief table did not print the reported model name: %q", segment)
+	}
+	if !strings.Contains(segment, "host-one") {
+		t.Fatalf("brief table did not print the endpoint hostname: %q", segment)
 	}
 }
 

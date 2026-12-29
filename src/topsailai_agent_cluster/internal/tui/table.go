@@ -46,11 +46,18 @@ type TableOptions struct {
 	// interactive presentation choice only: the provider session ID stays on the
 	// row, so it is still accepted as a command target, but it is not printed.
 	HideSessionID bool
-	// Brief renders the narrow column set: the fields that identify a row (NO,
-	// SESSION_NAME and ENDPOINT) plus MESSAGES and LLM. It is a column-set choice,
-	// independent of Full, which is a truncation choice, so "brief and
-	// untruncated" is a coherent request.
-	Brief bool
+	// Brief renders the narrow column set: the fields that identify a row (NO and
+	// SESSION_NAME) plus MESSAGES and LLM. It is a column-set choice, independent
+	// of Full, which is a truncation choice, so "brief and untruncated" is a
+	// coherent request.
+	//
+	// ShowModel and ShowEndpoint add the MODEL and ENDPOINT columns back to a
+	// brief table. They are opt-in because both columns are descriptive rather
+	// than identifying, and a brief table exists to fit a narrow terminal; a
+	// caller that wants either one asks for it explicitly.
+	Brief        bool
+	ShowModel    bool
+	ShowEndpoint bool
 }
 
 // Column keys name one logical field so a layout change cannot silently shift
@@ -142,19 +149,36 @@ func columnsFor(policy ColorPolicy) []tableColumn {
 // column added later is absent from a brief table by default instead of silently
 // widening it.
 //
-// MESSAGES, LLM and MODEL are included because they are runtime facts an operator
-// scans while choosing a session, and all three are carried by persisted
-// inventory, so printing them costs no provider read. The columns that stay out
-// are the ones that either duplicate the row colour (SESSION_STATUS), widen the
-// table with an opaque value (SESSION_ID), or describe the row rather than
-// identify it (PROJECT_WORKSPACE, DATA_STATUS).
+// MESSAGES and LLM are included because they are runtime facts an operator
+// scans while choosing a session, and both are carried by persisted inventory,
+// so printing them costs no provider read. The columns that stay out are the
+// ones that either duplicate the row colour (SESSION_STATUS), widen the table
+// with an opaque value (SESSION_ID), describe the row rather than identify it
+// (PROJECT_WORKSPACE, DATA_STATUS), or are descriptive facts a caller asks for
+// explicitly (MODEL, ENDPOINT). MODEL and ENDPOINT are opt-in through
+// ShowModel and ShowEndpoint, so a brief table stays narrow by default.
 var briefColumnKeys = map[string]bool{
 	columnNo:       true,
 	columnName:     true,
 	columnMessages: true,
 	columnLLM:      true,
-	columnModel:    true,
-	columnEndpoint: true,
+}
+
+// briefColumnKept reports whether one column survives the brief column set.
+// MODEL and ENDPOINT are the two opt-in columns: they are absent by default and
+// return only when the caller asked for them, so the default brief table stays
+// narrow while an operator who needs the fact can still see it.
+func briefColumnKept(options TableOptions, key string) bool {
+	if briefColumnKeys[key] {
+		return true
+	}
+	if key == columnModel && options.ShowModel {
+		return true
+	}
+	if key == columnEndpoint && options.ShowEndpoint {
+		return true
+	}
+	return false
 }
 
 // layoutColumns returns the columns one render actually prints. It starts from
@@ -171,7 +195,7 @@ func layoutColumns(options TableOptions) []tableColumn {
 		if options.HideSessionID && column.key == columnID {
 			continue
 		}
-		if options.Brief && !briefColumnKeys[column.key] {
+		if options.Brief && !briefColumnKept(options, column.key) {
 			continue
 		}
 		kept = append(kept, column)

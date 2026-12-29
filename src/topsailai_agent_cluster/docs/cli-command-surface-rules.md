@@ -867,16 +867,27 @@ every command full for a whole session.
 ## The `list --brief` flag and the `lb` shorthand
 
 `--brief` is the per-command request to print the narrow column set: `NO`,
-`SESSION_NAME`, `MESSAGES`, `LLM`, `MODEL` and `ENDPOINT`. It exists so an operator can scan
-which session runs on which machine, how much conversation it has carried, its
-current model activity and trailing-five-minute failures, and which model it is using
-now without the descriptive columns pushing the table past a narrow terminal. `lb` is its shorthand. It is a
-form of `list`, not a second command and not an alias entry.
+`SESSION_NAME`, `MESSAGES` and `LLM`. It exists so an operator can scan which session
+runs on which machine, how much conversation it has carried and its current model
+activity and trailing-five-minute failures without the descriptive columns pushing the
+table past a narrow terminal. `lb` is its shorthand. It is a form of `list`, not a
+second command and not an alias entry.
 
-- Standalone: `agent-cluster-cli [options] [--endpoint <id>] list [--clean] [-a|--all] [--full] [--brief]`
-  and `agent-cluster-cli [options] [--endpoint <id>] lb [--clean] [-a|--all] [--full]`.
-- Interactive: `list [endpoint] [--clean] [-a|--all] [--full] [--brief]` and
-  `lb [endpoint] [--clean] [-a|--all] [--full]`.
+`MODEL` and `ENDPOINT` are deliberately absent from the default brief set. Both are
+descriptive rather than identifying, and a brief table exists to fit a narrow terminal,
+so a caller that wants either one asks for it explicitly:
+
+- `--model` adds the `MODEL` column back to a brief table.
+- `--show-endpoint` adds the `ENDPOINT` column back to a brief table. The spelling is
+  not `--endpoint`, because the global `--endpoint <id>` option already selects one
+  endpoint rather than a column, and one spelling must not mean two things.
+- The two flags compose, so `lb --model --show-endpoint` prints both columns. Neither
+  flag changes the wide layout, which already prints both columns.
+
+- Standalone: `agent-cluster-cli [options] [--endpoint <id>] list [--clean] [-a|--all] [--full] [--brief] [--model] [--show-endpoint]`
+  and `agent-cluster-cli [options] [--endpoint <id>] lb [--clean] [-a|--all] [--full] [--model] [--show-endpoint]`.
+- Interactive: `list [endpoint] [--clean] [-a|--all] [--full] [--brief] [--model] [--show-endpoint]` and
+  `lb [endpoint] [--clean] [-a|--all] [--full] [--model] [--show-endpoint]`.
 - The brief layout is implied by the shorthand, so every other argument keeps the
   meaning it has under `list`: `lb --clean` renders the same table as
   `list --clean --brief`.

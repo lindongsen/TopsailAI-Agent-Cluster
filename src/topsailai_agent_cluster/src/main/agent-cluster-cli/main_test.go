@@ -595,12 +595,12 @@ func TestListDispatchMatchesAdvertisedSyntaxAgainstIsolatedServer(t *testing.T) 
 		{
 			name:      "endpoint positional argument rejected",
 			args:      []string{"--server-url", server.URL, "--token", "test-token", "--auth-mode", "bearer", "list", "endpoint-1"},
-			wantError: "usage: agent-cluster-cli [options] [--endpoint <id>] list [--clean] [-a|--all] [--full] [--brief]",
+			wantError: "usage: agent-cluster-cli [options] [--endpoint <id>] list [--clean] [-a|--all] [--full] [--brief] [--model] [--show-endpoint]",
 		},
 		{
 			name:      "repeated all spelling rejected",
 			args:      []string{"--server-url", server.URL, "--token", "test-token", "--auth-mode", "bearer", "list", "-a", "--all"},
-			wantError: "usage: agent-cluster-cli [options] [--endpoint <id>] list [--clean] [-a|--all] [--full] [--brief]",
+			wantError: "usage: agent-cluster-cli [options] [--endpoint <id>] list [--clean] [-a|--all] [--full] [--brief] [--model] [--show-endpoint]",
 		},
 		{
 			name:    "global endpoint after list is honoured",
