@@ -1164,7 +1164,7 @@ func (a *Adapter) mapSession(ctx context.Context, observation providercli.Provid
 		AdapterID: a.config.AdapterID, State: observation.State, StateReason: observation.StateReason,
 		ObservedAtMS: observation.ObservedAtMS, Drive: attributes.Drive,
 		Messages: attributes.Messages, LLMActivity: attributes.LLMActivity,
-		ModelName: attributes.ModelName,
+		ModelName: attributes.ModelName, CurrentTurnMS: attributes.CurrentTurnMS,
 	}, nil
 }
 
@@ -1192,6 +1192,11 @@ type sessionAttributes struct {
 	// provider-neutral bounded string; the Cluster stores and forwards it without
 	// interpreting the name, because which model is in use is the Provider's fact.
 	ModelName string `json:"model_name,omitempty"`
+	// CurrentTurnMS carries the current turn runtime the Provider reported for
+	// this session, in milliseconds. It is absent when no turn is open or the
+	// Provider could not measure it, and an absent value must stay absent:
+	// rendering it as zero would state a turn that just started.
+	CurrentTurnMS *int64 `json:"current_turn_ms,omitempty"`
 }
 
 // providerContractKind names one of the four contract lists a Provider CLI

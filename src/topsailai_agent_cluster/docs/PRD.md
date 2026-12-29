@@ -49,6 +49,7 @@ Agent Cluster must bound channel writes, report slow and failed writes without e
 | `PRD-M07` | Session list marks a verified running drive controller in the session name | active | `internal/tui` |
 | `PRD-M08` | Session list shows the model each session is using now | active | `internal/protocol`, `providers/topsailai`, `internal/tui` |
 | `PRD-M09` | Temporarily switch one live session model and automatically restore the previous profile | active | `internal/endpoint`, `internal/storage/endpoint`, `internal/protocol`, `internal/tui` |
+| `PRD-M10` | Session list shows how long the current turn has been running | active | `internal/protocol`, `providers/topsailai`, `internal/tui` |
 
 ## PRD-M02 One version document reported by every binary
 
@@ -268,6 +269,35 @@ Acceptance criteria:
 - Endpoint restart performs a bounded catch-up sweep. Server restart loses no authoritative state because the Server is not the pending-state owner.
 - A bounded read surface exposes Cluster session ID, previous and temporary profile IDs, expiry, status, and last error without provider-private identifiers or credentials.
 - Terminal records are retained only for a bounded period and cleaned without affecting active pending rows.
+
+## PRD-M10 Current turn runtime in the operator list
+
+An operator looking at the session table wants to see how long each session's current turn has been
+running, so a long-running turn is visible without opening the session. The session list therefore
+carries one optional turn runtime per session, collected by the Provider during periodic inventory
+from the runtime observation it already reads, and rendered as one compact column between `MODEL`
+and `PROJECT_WORKSPACE`.
+
+The Provider decides whether a turn is open. It reports the runtime only when the provider's own
+open-turn marker is present, so an idle session is reported as absent rather than as a turn that
+just started. The Cluster converts nothing: the Provider publishes milliseconds and the display
+rounds to whole seconds.
+
+Acceptance criteria:
+
+- A session whose Provider reported an open turn shows that turn's runtime in the CTS column, in
+  whole seconds such as `42s`.
+- A session with no open turn, no live process, or a Provider that could not measure the runtime
+  shows `-`, never `0s` and never an empty cell.
+- A measured turn of zero seconds shows `0s`, because a turn that just started is a real
+  measurement and not absence.
+- The protocol carries one provider-neutral bounded integer (`current_turn_ms`) on the Session
+  resource; a negative or impossible duration is refused by inventory validation rather than
+  rendered.
+- The list renders only the Server's persisted inventory; discovery obtains the runtime from the
+  workspace-list result already collected and performs no per-row provider call.
+- The CTS column is absent from the brief column set used by `list --brief` and `lb`, and
+  `help list` documents the field.
 
 ## Priority
 

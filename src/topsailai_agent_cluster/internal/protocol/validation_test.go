@@ -108,3 +108,35 @@ func TestInventoryValidationBoundsTheSessionModelName(t *testing.T) {
 		t.Fatal("an oversized model name was accepted")
 	}
 }
+
+// TestInventoryValidationBoundsTheSessionTurnRuntime proves a reported turn
+// runtime stays inside the accepted bounds, and that an absent value remains a
+// valid observation. A negative or impossible duration is refused rather than
+// rendered, because a table showing an impossible number is worse than one
+// showing that the value was not measured.
+func TestInventoryValidationBoundsTheSessionTurnRuntime(t *testing.T) {
+	report := validInventory()
+	if err := report.Validate(); err != nil {
+		t.Fatalf("absent turn runtime rejected: %v", err)
+	}
+	zero := int64(0)
+	report.Sessions[0].CurrentTurnMS = &zero
+	if err := report.Validate(); err != nil {
+		t.Fatalf("a measured zero turn runtime rejected: %v", err)
+	}
+	bound := int64(MaxSessionTurnRuntimeMS)
+	report.Sessions[0].CurrentTurnMS = &bound
+	if err := report.Validate(); err != nil {
+		t.Fatalf("turn runtime at the bound rejected: %v", err)
+	}
+	negative := int64(-1)
+	report.Sessions[0].CurrentTurnMS = &negative
+	if err := report.Validate(); err == nil {
+		t.Fatal("a negative turn runtime was accepted")
+	}
+	oversized := int64(MaxSessionTurnRuntimeMS + 1)
+	report.Sessions[0].CurrentTurnMS = &oversized
+	if err := report.Validate(); err == nil {
+		t.Fatal("an oversized turn runtime was accepted")
+	}
+}

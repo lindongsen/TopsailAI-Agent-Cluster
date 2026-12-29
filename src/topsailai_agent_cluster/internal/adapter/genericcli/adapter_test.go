@@ -1350,6 +1350,45 @@ func TestAdapterMapsTheProviderModelNameIntoTheSession(t *testing.T) {
 	}
 }
 
+// TestAdapterMapsTheProviderTurnRuntimeIntoTheSession proves the provider's turn
+// runtime reaches the standard Session unchanged and that an absent one stays
+// absent. The adapter never converts or defaults the value: which turn is open
+// is the Provider's decision, so the adapter only copies the attribute it was
+// given, and a session with no open turn must not gain a zero.
+func TestAdapterMapsTheProviderTurnRuntimeIntoTheSession(t *testing.T) {
+	provider := newFakeProvider(t)
+	provider.invoke = func(request providercli.Request) (providercli.Response, error) {
+		if request.Function == providercli.FunctionDescribe {
+			return describeResponse(request), nil
+		}
+		return response(request, &providercli.DiscoveryResult{Complete: true, Observations: []providercli.ProviderObservation{{ProviderResourceKey: "native", ResourceKind: protocol.ResourceSession, State: "running", ObservedAtMS: 10, Attributes: json.RawMessage(`{"provider_session_id":"s1","current_turn_ms":42500}`)}}}), nil
+	}
+	binding := mustAdapter(t, provider)
+	result, err := binding.Discover(context.Background(), adapter.DiscoverRequest{TimeoutMS: 1000})
+	if err != nil || len(result.Sessions) != 1 {
+		t.Fatalf("discover = %+v, %v", result, err)
+	}
+	if result.Sessions[0].CurrentTurnMS == nil {
+		t.Fatal("turn runtime absent, want 42500")
+	}
+	if *result.Sessions[0].CurrentTurnMS != 42500 {
+		t.Fatalf("turn runtime = %d, want 42500", *result.Sessions[0].CurrentTurnMS)
+	}
+	provider.invoke = func(request providercli.Request) (providercli.Response, error) {
+		if request.Function == providercli.FunctionDescribe {
+			return describeResponse(request), nil
+		}
+		return response(request, &providercli.DiscoveryResult{Complete: true, Observations: []providercli.ProviderObservation{{ProviderResourceKey: "native", ResourceKind: protocol.ResourceSession, State: "running", ObservedAtMS: 10, Attributes: json.RawMessage(`{"provider_session_id":"s1"}`)}}}), nil
+	}
+	result, err = binding.Discover(context.Background(), adapter.DiscoverRequest{TimeoutMS: 1000})
+	if err != nil || len(result.Sessions) != 1 {
+		t.Fatalf("discover = %+v, %v", result, err)
+	}
+	if result.Sessions[0].CurrentTurnMS != nil {
+		t.Fatalf("unmeasured session gained a turn runtime: %d", *result.Sessions[0].CurrentTurnMS)
+	}
+}
+
 // TestTemporaryModelSelectKeepsProviderV1 proves Endpoint timing metadata never
 // changes the Provider contract or reaches its closed payload.
 func TestTemporaryModelSelectKeepsProviderV1(t *testing.T) {

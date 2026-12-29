@@ -66,10 +66,10 @@ type workspaceRuntime struct {
 
 // runtimeFacts is the directly readable fact set the provider publishes.
 //
-// Only the two message layers and the model observation are modelled here,
-// because they are the fields this provider reads. The provider's document
-// carries more, and adding a field here is a deliberate act rather than an
-// automatic consequence of the provider growing.
+// Only the two message layers, the model observation and the session turn
+// timing are modelled here, because they are the fields this provider reads.
+// The provider's document carries more, and adding a field here is a deliberate
+// act rather than an automatic consequence of the provider growing.
 type runtimeFacts struct {
 	OK        bool          `json:"ok"`
 	Model     *runtimeModel `json:"model"`
@@ -79,6 +79,7 @@ type runtimeFacts struct {
 	User2Agent struct {
 		Messages int `json:"messages"`
 	} `json:"user2agent"`
+	Session *runtimeSession `json:"session"`
 }
 
 type workspaceDriver struct {
@@ -162,6 +163,11 @@ type sessionAttributes struct {
 	// neither source reported a usable name, which renders as "-" rather than as a
 	// value nobody measured.
 	ModelName string `json:"model_name,omitempty"`
+	// CurrentTurnMS carries the current turn runtime in milliseconds, read from
+	// the row's own runtime observation. It is absent when no turn is open or the
+	// runtime could not be read, which renders as "-" rather than as a turn that
+	// just started.
+	CurrentTurnMS *int64 `json:"current_turn_ms,omitempty"`
 }
 
 type driveSummary struct {
@@ -324,7 +330,7 @@ func (p *provider) observation(item workspaceItem) (providerObservation, error) 
 		ProviderDisplayName: item.SessionName, ProviderSessionQualifier: item.SessionQualifier,
 		ProviderProjectWorkspace: item.ProjectWorkspace, ProviderPwd: item.Pwd, ProviderAgentID: item.AgentID,
 		Drive: mapDrive(item.Driver, now), Messages: messages, LLMActivity: llmActivity,
-		ModelName: rowModelName(item),
+		ModelName: rowModelName(item), CurrentTurnMS: rowCurrentTurnMS(item),
 	})
 	if err != nil {
 		return providerObservation{}, err

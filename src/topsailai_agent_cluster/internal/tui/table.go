@@ -68,6 +68,7 @@ const (
 	columnMessages   = "messages"
 	columnLLM        = "llm"
 	columnModel      = "model"
+	columnCTS        = "cts"
 	columnName       = "name"
 	columnID         = "id"
 	columnWorkspace  = "workspace"
@@ -92,6 +93,11 @@ const workspaceColumnCap = 23
 // the terminal: 24 display cells keep an ordinary provider model identifier
 // visible while leaving room for the columns that address a row.
 const modelColumnCap = 24
+
+// ctsColumnCap bounds the CTS column, which shows the current turn runtime. A
+// duration is short by construction, so the cap only has to hold the longest
+// whole-second value the protocol accepts.
+const ctsColumnCap = 12
 
 // tableColumn describes one column: its header, its width cap, whether it is
 // never truncated, whether it keeps its own warning colour, whether it may spend
@@ -121,6 +127,7 @@ var allColumns = []tableColumn{
 	{key: columnMessages, header: "MSG", cap: 13},
 	{key: columnLLM, header: "LLM", cap: 54},
 	{key: columnModel, header: "MODEL", cap: modelColumnCap},
+	{key: columnCTS, header: "CTS", cap: ctsColumnCap},
 	{key: columnWorkspace, header: "PROJECT_WORKSPACE", cap: workspaceColumnCap, grow: true, leftClip: true},
 	{key: columnEndpoint, header: "ENDPOINT", cap: 20},
 	{key: columnDataStatus, header: "DATA_STATUS", cap: 35, warn: true},
@@ -678,6 +685,7 @@ func tableCells(row SessionRow, location *time.Location) map[string]string {
 		columnMessages:   escapeCell(messagesCell(row)),
 		columnLLM:        escapeCell(llmActivityCell(row)),
 		columnModel:      escapeCell(sessionModelCell(row)),
+		columnCTS:        escapeCell(sessionCTSCell(row)),
 		columnName:       escapeCell(sessionTableDisplayName(row)),
 		columnID:         escapeCell(row.ProviderSessionID),
 		columnWorkspace:  escapeCell(row.ProviderProjectWorkspace),
@@ -892,6 +900,18 @@ func sessionModelCell(row SessionRow) string {
 		return "-"
 	}
 	return row.ModelName
+}
+
+// sessionCTSCell renders the current turn runtime the provider reported for this
+// session. An absent value renders as "-" rather than an empty cell or "0s",
+// because no open turn is not a turn that just started. A measured value is
+// printed in whole seconds through the shared duration formatter, so the column
+// reads the same way as the LLM p95 duration beside it.
+func sessionCTSCell(row SessionRow) string {
+	if row.CurrentTurnMS == nil {
+		return "-"
+	}
+	return formatSeconds(float64(*row.CurrentTurnMS) / 1000)
 }
 
 // llmActivityCell renders measured rate and latency first, then the fixed-order
