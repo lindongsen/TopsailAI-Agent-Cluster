@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -236,13 +237,16 @@ func TestWriteLivenessWatchdogLogsRecoveryAfterATransientLock(t *testing.T) {
 	}
 }
 
-// TestIsLockContentionClassifiesErrorClasses asserts the classifier separates the
-// transient class from the unrecoverable one.
+// TestIsTransientWriteFailureClassifiesErrorClasses asserts the classifier
+// separates the transient class from the unrecoverable one.
 //
 // The watchdog's whole behaviour depends on this decision: a misclassification in
 // either direction either waits on a condition that cannot clear or exits on one
-// that would have.
-func TestIsLockContentionClassifiesErrorClasses(t *testing.T) {
+// that would have. A probe timeout belongs to the transient class because a
+// starved host can hold the driver's busy wait past the probe timeout while the
+// database is healthy; treating it as unrecoverable ended the process on the
+// first timeout and skipped the budget entirely.
+func TestIsTransientWriteFailureClassifiesErrorClasses(t *testing.T) {
 	cases := []struct {
 		name string
 		err  error
@@ -251,15 +255,60 @@ func TestIsLockContentionClassifiesErrorClasses(t *testing.T) {
 		{"nil", nil, false},
 		{"busy", errors.New("database is locked (5) (SQLITE_BUSY)"), true},
 		{"locked", errors.New("database is locked"), true},
+		{"deadline", context.DeadlineExceeded, true},
+		{"wrapped deadline", fmt.Errorf("probe: %w", context.DeadlineExceeded), true},
 		{"disk full", errors.New("database or disk is full (13)"), false},
 		{"read only", errors.New("attempt to write a readonly database (8)"), false},
 		{"corrupt", errors.New("database disk image is malformed (11)"), false},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			if got := isLockContention(testCase.err); got != testCase.want {
-				t.Fatalf("isLockContention(%v) = %v, want %v; a misclassification either waits on an unrecoverable error or exits on a transient one", testCase.err, got, testCase.want)
+			if got := isTransientWriteFailure(testCase.err); got != testCase.want {
+				t.Fatalf("isTransientWriteFailure(%v) = %v, want %v; a misclassification either waits on an unrecoverable error or exits on a transient one", testCase.err, got, testCase.want)
 			}
 		})
+	}
+}
+
+// TestWriteLivenessWatchdogSpendsTheBudgetOnAProbeTimeout asserts a probe that
+// expires is treated as the budgeted class, not as an immediate exit.
+//
+// The production log showed the watchdog returning the raw context deadline on
+// the first probe timeout, so the two-minute budget never ran and the process
+// exited while the database was merely starved. The test reproduces the timeout
+// by pinning the store's single connection, so the probe waits for a connection
+// and its own context expires with context.DeadlineExceeded. Without the fix the
+// watchdog returns that deadline error at once; with it the watchdog spends the
+// budget and reports errWriteLivenessLost.
+func TestWriteLivenessWatchdogSpendsTheBudgetOnAProbeTimeout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "watchdog.sqlite")
+	store, err := serverstorage.Open(context.Background(), path)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	// The pool holds one connection. Pinning it makes every probe wait for a
+	// connection until its own timeout expires, which is the timeout class under
+	// test rather than a lock conflict the driver would report as SQLITE_BUSY.
+	pinned, err := store.DB().Conn(context.Background())
+	if err != nil {
+		t.Fatalf("pin store connection: %v", err)
+	}
+	t.Cleanup(func() { _ = pinned.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	budget := 2 * time.Second
+	started := time.Now()
+	err = runWriteLiveness(ctx, discardLogger(), store, 100*time.Millisecond, budget)
+	elapsed := time.Since(started)
+
+	if !errors.Is(err, errWriteLivenessLost) {
+		t.Fatalf("watchdog returned %v after %s on a probe timeout; a timeout must spend the budget and report errWriteLivenessLost, not exit on the first timeout", err, elapsed)
+	}
+	if elapsed < budget {
+		t.Fatalf("watchdog reported a lost write after %s, before the %s budget elapsed; a timeout must not end the process before the budget", elapsed, budget)
 	}
 }
