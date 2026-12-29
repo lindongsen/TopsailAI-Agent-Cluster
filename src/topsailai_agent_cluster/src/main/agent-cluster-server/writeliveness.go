@@ -27,26 +27,30 @@ var errWriteLivenessLost = errors.New("database stopped accepting writes")
 
 // writeLivenessProbeTimeout bounds one probe attempt.
 //
-// It must be longer than the driver's busy_timeout, which is 5000ms in the DSN.
-// If the probe context expired first, the driver would return a context deadline
-// instead of SQLITE_BUSY, and the watchdog would see an error it cannot classify as
-// lock contention. With the default interval of five seconds that would make the
-// watchdog treat the very first probe during any transient lock as unrecoverable and
-// end the process, which is a false positive that restarts a healthy Server. Ten
-// seconds leaves the driver room to report the real lock error.
+// It must be longer than the driver's busy_timeout, which is 5000ms in the DSN,
+// so the driver has room to report the real lock error instead of the probe
+// context expiring first. A probe that still expires is not a permanent fault: a
+// starved host can hold the driver's busy wait past this bound while the database
+// itself is healthy, so the timeout is the transient class and the watchdog
+// spends its budget on it instead of ending the process.
 const writeLivenessProbeTimeout = 10 * time.Second
 
-// isLockContention reports whether an error is the transient class the watchdog
-// waits on.
+// isTransientWriteFailure reports whether an error is the class the watchdog
+// waits on instead of ending the process.
 //
-// Only lock contention is retried. A disk-full, read-only-volume or corrupt-file
-// error is unrecoverable, and waiting on it would keep the Server running while it
-// cannot persist anything, which is the failure this watchdog exists to end. Those
-// errors are returned immediately so the process exits without waiting out the
-// budget.
-func isLockContention(err error) bool {
+// Lock contention and a probe timeout are both transient: the first is a holder
+// that may release, the second is a probe that could not finish in time, which a
+// starved host produces while the database is still healthy. A disk-full,
+// read-only-volume or corrupt-file error is unrecoverable, and waiting on it
+// would keep the Server running while it cannot persist anything, which is the
+// failure this watchdog exists to end. Those errors are returned immediately so
+// the process exits without waiting out the budget.
+func isTransientWriteFailure(err error) bool {
 	if err == nil {
 		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
 	}
 	message := strings.ToLower(err.Error())
 	return strings.Contains(message, "locked") || strings.Contains(message, "busy")
@@ -69,7 +73,7 @@ func isLockContention(err error) bool {
 //
 // The probe runs on its own connection from the pool, so it observes the same lock
 // state a business write observes. It never retries a probe that failed for a
-// non-lock reason, because that class cannot be fixed by waiting.
+// non-transient reason, because that class cannot be fixed by waiting.
 func runWriteLiveness(ctx context.Context, logger *slog.Logger, store *serverstorage.Store, interval, budget time.Duration) error {
 	if budget <= 0 {
 		logger.Info("write liveness watchdog disabled", "reason", "budget is zero")
@@ -90,12 +94,11 @@ func runWriteLiveness(ctx context.Context, logger *slog.Logger, store *serversto
 		case <-ticker.C:
 		}
 
-		// The probe gets its own timeout rather than reusing the interval. Reusing
-		// the interval made the probe context expire before the driver's busy_timeout
-		// could report SQLITE_BUSY, so the watchdog saw a context deadline it could
-		// not classify as lock contention and treated a transient lock as
-		// unrecoverable. That would end the process on the first probe during any
-		// lock, which is a false positive worse than the outage it prevents.
+		// The probe gets its own timeout rather than reusing the interval, so the
+		// driver has room to report SQLITE_BUSY instead of the probe context
+		// expiring first. A probe that still expires is classified as transient by
+		// isTransientWriteFailure, so a starved host spends the budget instead of
+		// ending the process on the first timeout.
 		probeCtx, cancel := context.WithTimeout(ctx, writeLivenessProbeTimeout)
 		_, err := store.DB().ExecContext(probeCtx, writeLivenessProbe)
 		cancel()
@@ -110,7 +113,7 @@ func runWriteLiveness(ctx context.Context, logger *slog.Logger, store *serversto
 		if ctx.Err() != nil {
 			return nil
 		}
-		if !isLockContention(err) {
+		if !isTransientWriteFailure(err) {
 			// Unrecoverable: waiting cannot help, so report it now rather than
 			// spending the budget on a condition that will not clear.
 			logger.Error("database write probe failed with an unrecoverable error", "error", err)
