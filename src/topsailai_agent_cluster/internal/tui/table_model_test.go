@@ -111,14 +111,21 @@ func TestModelNameIsCarriedFromTheInventory(t *testing.T) {
 	}
 }
 
-// TestModelColumnIsInTheBriefSet proves the brief layout keeps the MODEL column,
-// because the brief set is a set rather than a list of removals: a column added
-// later is absent by default, so inclusion has to be asserted rather than assumed.
-func TestModelColumnIsInTheBriefSet(t *testing.T) {
-	if !briefColumnKeys[columnModel] {
-		t.Fatal("briefColumnKeys does not include the model column")
+// TestModelColumnIsOptInForTheBriefSet proves the brief layout omits the MODEL
+// column by default and returns it only when ShowModel is set. The brief set is a
+// set rather than a list of removals: a column added later is absent by default,
+// so the opt-in has to be asserted rather than assumed.
+func TestModelColumnIsOptInForTheBriefSet(t *testing.T) {
+	if briefColumnKeys[columnModel] {
+		t.Fatal("briefColumnKeys includes the model column, so it is not opt-in")
 	}
 	columns := layoutColumns(TableOptions{Brief: true})
+	for _, column := range columns {
+		if column.key == columnModel {
+			t.Fatalf("brief layout kept the model column by default: %v", columnKeysOf(columns))
+		}
+	}
+	columns = layoutColumns(TableOptions{Brief: true, ShowModel: true})
 	found := false
 	for _, column := range columns {
 		if column.key == columnModel {
@@ -126,7 +133,31 @@ func TestModelColumnIsInTheBriefSet(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("brief layout dropped the model column: %v", columnKeysOf(columns))
+		t.Fatalf("brief layout dropped the model column even with ShowModel: %v", columnKeysOf(columns))
+	}
+}
+
+// TestEndpointColumnIsOptInForTheBriefSet proves the ENDPOINT column follows the
+// same opt-in rule as MODEL, so the two descriptive columns cannot drift apart.
+func TestEndpointColumnIsOptInForTheBriefSet(t *testing.T) {
+	if briefColumnKeys[columnEndpoint] {
+		t.Fatal("briefColumnKeys includes the endpoint column, so it is not opt-in")
+	}
+	columns := layoutColumns(TableOptions{Brief: true})
+	for _, column := range columns {
+		if column.key == columnEndpoint {
+			t.Fatalf("brief layout kept the endpoint column by default: %v", columnKeysOf(columns))
+		}
+	}
+	columns = layoutColumns(TableOptions{Brief: true, ShowEndpoint: true})
+	found := false
+	for _, column := range columns {
+		if column.key == columnEndpoint {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("brief layout dropped the endpoint column even with ShowEndpoint: %v", columnKeysOf(columns))
 	}
 }
 

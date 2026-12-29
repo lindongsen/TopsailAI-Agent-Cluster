@@ -1080,21 +1080,23 @@ func interactiveList(parent context.Context, api InteractiveAPI, state *interact
 }
 
 // listArguments is the parsed interactive list tail. It is a struct rather than a
-// tuple of positional values because clean, all, full and brief are all booleans:
-// a positional signature would let a caller swap two of them and still compile,
-// which is a silent layout bug rather than a type error.
+// tuple of positional values because clean, all, full, brief, model and endpoint
+// are all booleans: a positional signature would let a caller swap two of them
+// and still compile, which is a silent layout bug rather than a type error.
 type listArguments struct {
-	Filter string
-	Clean  bool
-	All    bool
-	Full   bool
-	Brief  bool
+	Filter       string
+	Clean        bool
+	All          bool
+	Full         bool
+	Brief        bool
+	ShowModel    bool
+	ShowEndpoint bool
 }
 
 // listUsage is the interactive usage line. One constant keeps every rejection
 // message identical, so an operator never has to compare two spellings of the
 // same grammar.
-const listUsage = "usage: list [endpoint] [--clean] [-a|--all] [--full] [--brief]"
+const listUsage = "usage: list [endpoint] [--clean] [-a|--all] [--full] [--brief] [--model] [--show-endpoint]"
 
 // parseListArguments parses the interactive list tail. --full is the per-command
 // request to render without truncation and --brief is the per-command request to
@@ -1134,6 +1136,16 @@ func parseListArguments(rest string) (listArguments, error) {
 				return listArguments{}, fmt.Errorf("%s", listUsage)
 			}
 			parsed.Brief = true
+		case "--model":
+			if parsed.ShowModel {
+				return listArguments{}, fmt.Errorf("%s", listUsage)
+			}
+			parsed.ShowModel = true
+		case "--show-endpoint":
+			if parsed.ShowEndpoint {
+				return listArguments{}, fmt.Errorf("%s", listUsage)
+			}
+			parsed.ShowEndpoint = true
 		default:
 			if strings.HasPrefix(part, "-") {
 				return listArguments{}, fmt.Errorf("option %q is available only in non-interactive mode; JSON output is available only with the standalone command", part)

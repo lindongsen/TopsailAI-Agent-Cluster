@@ -122,14 +122,16 @@ is the exception, because it reads persisted output and therefore works on an un
 This is the most common use of the REPL, and it takes three steps.
 
 ```text
-lb                  # narrow table: NO, SESSION_NAME, MESSAGES, LLM, MODEL, ENDPOINT
+lb                  # narrow table: NO, SESSION_NAME, MESSAGES, LLM
 cd 1                # enter the session; the live tail starts immediately
 messages            # read the conversation of the session you are in
 ```
 
 `lb` is the shorthand for `list --brief`. The narrow table is the right starting point because it
 fits a normal terminal and still shows the two columns that answer "is it working": `MESSAGES`
-(inbound/outbound counts) and `ENDPOINT`.
+(inbound/outbound counts) and `LLM`. `MODEL` and `ENDPOINT` are omitted by default and return only
+when asked for: `lb --model` adds `MODEL`, and `lb --show-endpoint` adds `ENDPOINT` (the spelling
+avoids the global `--endpoint <id>` filter).
 
 Once inside a session, both reads take no argument:
 

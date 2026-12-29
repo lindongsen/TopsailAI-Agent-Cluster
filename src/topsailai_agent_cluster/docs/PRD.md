@@ -248,8 +248,8 @@ Acceptance criteria:
   a value longer than the bound is refused by inventory validation rather than truncated.
 - The list renders only the Server's persisted inventory; discovery obtains the name from the same
   workspace-list result and performs no per-row provider call.
-- The MODEL column is part of the brief column set used by `list --brief` and `lb`, and `help list`
-  documents the field.
+- The MODEL column is opt-in for the brief column set used by `list --brief` and `lb`: it is
+  omitted by default and returns only with `--model`, and `help list` documents the field.
 
 
 ## PRD-M09 Temporary session model selection
