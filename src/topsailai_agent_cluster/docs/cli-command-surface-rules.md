@@ -867,11 +867,11 @@ every command full for a whole session.
 ## The `list --brief` flag and the `lb` shorthand
 
 `--brief` is the per-command request to print the narrow column set: `NO`,
-`SESSION_NAME`, `MESSAGES` and `LLM`. It exists so an operator can scan which session
-runs on which machine, how much conversation it has carried and its current model
-activity and trailing-five-minute failures without the descriptive columns pushing the
-table past a narrow terminal. `lb` is its shorthand. It is a form of `list`, not a
-second command and not an alias entry.
+`SESSION_NAME`, `MESSAGES`, `LLM` and `CTS`. It exists so an operator can scan which
+session runs on which machine, how much conversation it has carried, its current model
+activity and trailing-five-minute failures, and how long its current turn has run,
+without the descriptive columns pushing the table past a narrow terminal. `lb` is its
+shorthand. It is a form of `list`, not a second command and not an alias entry.
 
 `MODEL` and `ENDPOINT` are deliberately absent from the default brief set. Both are
 descriptive rather than identifying, and a brief table exists to fit a narrow terminal,

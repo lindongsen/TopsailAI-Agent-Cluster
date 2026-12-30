@@ -152,12 +152,12 @@ func columnsFor(policy ColorPolicy) []tableColumn {
 }
 
 // briefColumnKeys is the column set a brief layout prints: the fields that
-// identify a row plus MESSAGES and LLM. It is a set rather than a list of removals, so a
+// identify a row plus MESSAGES, LLM and CTS. It is a set rather than a list of removals, so a
 // column added later is absent from a brief table by default instead of silently
 // widening it.
 //
-// MESSAGES and LLM are included because they are runtime facts an operator
-// scans while choosing a session, and both are carried by persisted inventory,
+// MESSAGES, LLM and CTS are included because they are runtime facts an operator
+// scans while choosing a session, and all three are carried by persisted inventory,
 // so printing them costs no provider read. The columns that stay out are the
 // ones that either duplicate the row colour (SESSION_STATUS), widen the table
 // with an opaque value (SESSION_ID), describe the row rather than identify it
@@ -169,6 +169,7 @@ var briefColumnKeys = map[string]bool{
 	columnName:     true,
 	columnMessages: true,
 	columnLLM:      true,
+	columnCTS:      true,
 }
 
 // briefColumnKept reports whether one column survives the brief column set.

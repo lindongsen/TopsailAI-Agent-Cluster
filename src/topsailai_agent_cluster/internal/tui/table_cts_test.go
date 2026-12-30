@@ -81,20 +81,25 @@ func TestCTSColumnSitsAfterModel(t *testing.T) {
 	}
 }
 
-// TestCTSColumnIsAbsentFromTheBriefSetByDefault proves the new column does not
-// silently widen the brief table. The brief set is a set rather than a list of
-// removals, so a column added later is absent by default; an operator who needs
-// the fact asks for the full table.
-func TestCTSColumnIsAbsentFromTheBriefSetByDefault(t *testing.T) {
-	if briefColumnKeys[columnCTS] {
-		t.Fatal("briefColumnKeys includes the CTS column, so the brief table widened silently")
-	}
-	for _, column := range layoutColumns(TableOptions{Brief: true}) {
-		if column.key == columnCTS {
-			t.Fatalf("brief layout kept the CTS column: %v", columnKeysOf(layoutColumns(TableOptions{Brief: true})))
-		}
+// TestCTSColumnIsInTheBriefSet proves the turn runtime is part of the brief
+// column set, because it is a runtime fact an operator scans while choosing a
+// session and it is carried by persisted inventory, so printing it costs no
+// provider read. The brief set is a set rather than a list of removals, so this
+// assertion is what keeps the column from dropping out of a brief table.
+func TestCTSColumnIsInTheBriefSet(t *testing.T) {
+	if !briefColumnKeys[columnCTS] {
+		t.Fatal("briefColumnKeys omits the CTS column, so a brief table hides the turn runtime")
 	}
 	found := false
+	for _, column := range layoutColumns(TableOptions{Brief: true}) {
+		if column.key == columnCTS {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("brief layout dropped the CTS column: %v", columnKeysOf(layoutColumns(TableOptions{Brief: true})))
+	}
+	found = false
 	for _, column := range layoutColumns(TableOptions{}) {
 		if column.key == columnCTS {
 			found = true

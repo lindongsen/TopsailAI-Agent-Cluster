@@ -277,3 +277,14 @@ prefers the runtime model observation and falls back to the recorded metafile mo
 runtime value has none. Inventory validation refuses an oversized value rather than truncating it,
 and an unreported row renders `-`. The column is part of the persisted inventory, so rendering never
 reads a provider.
+
+## Session current turn runtime column
+
+The session table now carries a CTS column showing how long each session's current turn has been
+running, between MODEL and PROJECT_WORKSPACE, and the brief layout keeps it alongside MSG and LLM.
+The value is one provider-neutral bounded integer (`current_turn_ms`, milliseconds) on the Session
+resource, collected by the Provider during periodic discovery from the runtime observation it
+already reads; the Provider reports it only when its own open-turn marker is present, so an idle
+session is absence rather than a zero. Inventory validation refuses a duration outside the accepted
+bounds rather than rendering it, an absent value renders `-`, and a measured zero renders `0s`. The
+column is part of the persisted inventory, so rendering never reads a provider.

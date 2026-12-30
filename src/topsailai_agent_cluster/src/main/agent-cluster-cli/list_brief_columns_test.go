@@ -31,6 +31,7 @@ func briefColumnsServer(t *testing.T) *httptest.Server {
 		case "/api/v1/endpoints/endpoint-1/session-state":
 			report := listTestInventory("A1")
 			report.Sessions[0].ModelName = briefColumnsModel
+			report.Sessions[0].CurrentTurnMS = briefColumnsTurnMS()
 			writeListTestEnvelope(w, http.StatusOK, "success", report)
 		default:
 			writeListTestEnvelope(w, http.StatusNotFound, "not found", nil)
@@ -41,6 +42,13 @@ func briefColumnsServer(t *testing.T) *httptest.Server {
 // briefColumnsModel is a distinctive model name, so a brief table that prints the
 // MODEL column is detectable by value as well as by header.
 const briefColumnsModel = "brief-columns-model-name"
+
+// briefColumnsTurnMS is a distinctive turn runtime, so a brief table that prints
+// the CTS column is detectable by value as well as by header.
+func briefColumnsTurnMS() *int64 {
+	value := int64(654000)
+	return &value
+}
 
 // briefColumnsHeader returns the rendered header line, so a test asserts the
 // printed column set instead of the layout decision that produced it.
@@ -68,6 +76,8 @@ func runBriefColumns(t *testing.T, serverURL string, tail ...string) string {
 
 // TestStandaloneBriefOmitsModelAndEndpointByDefault proves the standalone brief
 // table drops MODEL and ENDPOINT, so the default matches the interactive surface.
+// CTS is asserted present by header and by value, because the turn runtime is a
+// runtime fact the brief set carries.
 func TestStandaloneBriefOmitsModelAndEndpointByDefault(t *testing.T) {
 	server := briefColumnsServer(t)
 	defer server.Close()
@@ -78,8 +88,14 @@ func TestStandaloneBriefOmitsModelAndEndpointByDefault(t *testing.T) {
 			t.Fatalf("brief header %q still prints %q", header, unwanted)
 		}
 	}
+	if !strings.Contains(header, "CTS") {
+		t.Fatalf("brief header %q is missing CTS", header)
+	}
 	if strings.Contains(output, briefColumnsModel) {
 		t.Fatalf("brief table printed the model value by default: %q", output)
+	}
+	if !strings.Contains(output, "654s") {
+		t.Fatalf("brief table did not print the reported turn runtime: %q", output)
 	}
 }
 

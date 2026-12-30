@@ -296,7 +296,7 @@ Acceptance criteria:
   rendered.
 - The list renders only the Server's persisted inventory; discovery obtains the runtime from the
   workspace-list result already collected and performs no per-row provider call.
-- The CTS column is absent from the brief column set used by `list --brief` and `lb`, and
+- The CTS column is part of the brief column set used by `list --brief` and `lb`, and
   `help list` documents the field.
 
 ## Priority

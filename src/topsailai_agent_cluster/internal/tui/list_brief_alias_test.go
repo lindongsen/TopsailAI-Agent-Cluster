@@ -217,6 +217,11 @@ var briefRenderLLM = protocol.LLMActivity{RequestsPerMinute: intPtr(3), RequestF
 // cannot be confused with a default such as the dash an unreported row renders.
 const briefRenderModel = "brief-render-model-name"
 
+// briefRenderTurnMS is a distinctive turn runtime, so a brief table that prints
+// the CTS column is detectable by value as well as by header. A distinctive
+// value cannot be confused with the dash an unmeasured row renders.
+const briefRenderTurnMS = int64(987000)
+
 // briefRenderStub serves one endpoint whose session carries a distinctive
 // workspace path, display name and message count, so both the printed columns
 // and the dropped columns are observable in the rendered bytes.
@@ -227,6 +232,7 @@ func briefRenderStub() *interactiveStub {
 	report.Sessions[0].Messages = &briefRenderMessages
 	report.Sessions[0].LLMActivity = &briefRenderLLM
 	report.Sessions[0].ModelName = briefRenderModel
+	report.Sessions[0].CurrentTurnMS = int64Ptr(briefRenderTurnMS)
 	return &interactiveStub{
 		endpoints: []protocol.Endpoint{{EndpointID: "endpoint-1", Hostname: "host-one"}},
 		reports:   map[string]protocol.InventoryReport{"endpoint-1": report},
@@ -248,7 +254,7 @@ func headerLineOf(t *testing.T, segment string) string {
 }
 
 // TestListBriefShorthandRendersTheNarrowColumnSet proves the composed REPL path
-// prints exactly NO, SESSION_NAME, MESSAGES and LLM by default. A rewrite test and an
+// prints exactly NO, SESSION_NAME, MESSAGES, LLM and CTS by default. A rewrite test and an
 // option test are both unit tests of one link, and a chain of correct links can
 // still have no consumer, so only the rendered bytes prove the flag reaches the
 // renderer.
@@ -268,7 +274,7 @@ func TestListBriefShorthandRendersTheNarrowColumnSet(t *testing.T) {
 	}
 	segment := segmentBeforePrompt(output, "workspace> ")
 	header := headerLineOf(t, segment)
-	for _, want := range []string{"NO", "SESSION_NAME", "MSG", "LLM"} {
+	for _, want := range []string{"NO", "SESSION_NAME", "MSG", "LLM", "CTS"} {
 		if !strings.Contains(header, want) {
 			t.Fatalf("brief header %q is missing %q", header, want)
 		}
@@ -292,6 +298,9 @@ func TestListBriefShorthandRendersTheNarrowColumnSet(t *testing.T) {
 	}
 	if !strings.Contains(segment, "3/m ERR/5m:2,3,4") {
 		t.Fatalf("brief table did not print the reported LLM activity: %q", segment)
+	}
+	if !strings.Contains(segment, "987s") {
+		t.Fatalf("brief table did not print the reported turn runtime: %q", segment)
 	}
 }
 
