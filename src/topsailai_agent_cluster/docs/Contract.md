@@ -30,6 +30,7 @@ The Server remains a router and the Endpoint remains the local authority. A chan
 | `S-08` | Endpoint and preferred Server channel listener | Endpoint probe to liveness answer | authenticated HTTPS GET of the channel listener's `/healthz` route | `internal/channel` |
 | `S-09` | TopsailAI Provider and Endpoint inventory | provider observation to standard inventory | provider attribute `model_name` on a Session observation | `providers/topsailai` and `internal/protocol` |
 | `S-10` | Operator, Server, and Endpoint temporary model control | authenticated command and bounded state read | Server-routed command/query plus Endpoint-local durable timer | `internal/endpoint` and `internal/storage/endpoint` |
+| `S-11` | TopsailAI Provider and Endpoint inventory | provider observation to standard inventory | provider attribute `current_turn_ms` on a Session observation | `providers/topsailai` and `internal/protocol` |
 
 ## S-01 Established peer writes
 
@@ -388,3 +389,38 @@ The Endpoint runs a bounded due-row batch and periodic sweep, including one star
 ### Compatibility rule
 
 A model selection with neither duration nor expiry keeps the existing permanent per-session behavior. `agent.model.set`, which controls the Endpoint-wide launch default, is unchanged. Older callers remain valid; an older Endpoint that does not advertise the new payload version must reject rather than ignore temporary metadata.
+
+
+## S-11 Session current turn runtime
+
+### Exchanged semantics
+
+A Session resource may carry one optional current turn runtime describing how long the session's
+current turn has been running, in milliseconds. The Provider resolves it from the runtime
+observation it already reads during periodic discovery, and reports it only when the provider's own
+open-turn marker is present. The Cluster forwards and validates the value, and operator list
+surfaces render it as one column.
+
+### Ownership
+
+The Provider owns whether a turn is open, the extraction from its own runtime document, and the
+decision that an idle session is absence rather than a zero. The Cluster owns the normalized field
+name (`current_turn_ms`), its millisecond unit, its bound, the refusal rule, and the presentation
+contract. The Cluster never converts the unit, never defaults an absent value to zero, and the
+value never carries a Provider field path, document envelope or action name.
+
+### Invariants
+
+- A missing runtime is reported as absent, never as zero, a dash literal, or a guessed Provider
+  default. Operator surfaces render absence as `-`.
+- A measured zero is a real measurement and is never collapsed into absence.
+- Periodic discovery performs no additional provider call: the runtime comes from the
+  workspace-list result already collected.
+- One row's missing or unusable runtime never fails the inventory.
+- The value is an observation taken at collection time; a render never reads a live value.
+- A duration outside the accepted bounds is refused by inventory validation rather than rendered.
+
+### Compatibility rule
+
+The field is additive and optional inside the existing Session resource. Older Providers omit it
+and older Servers or CLIs ignore it, so there is no schema version bump and no migration.

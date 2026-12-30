@@ -794,3 +794,35 @@ Three provider details matter here and none of them crosses the Cluster boundary
 The Provider emits the resolved value as the `model_name` session attribute. The Cluster validates
 its 256-byte bound and renders it; it never decides which source wins and never combines two
 values.
+
+
+## TopsailAI current turn runtime mapping
+
+The standard Session resource carries one optional `current_turn_ms` for how long the session's
+current turn has been running. The Provider fills it during periodic discovery from the same
+`workspace list --json --local --include-runtime` document it already reads, so the column costs no
+provider call and `list` still renders only the persisted inventory.
+
+The Provider reads the row's own runtime envelope and requires all of the following before it
+publishes a value:
+
+| Condition | Meaning |
+|---|---|
+| envelope `state` is `ok` | the row's process answered the control channel |
+| `data.ok` is true | the provider reported an active agent for the row |
+| `data.session.runtime.turn_started_at` is non-null and non-blank | a turn is open |
+| `data.session.runtime.current_turn_seconds` is a finite non-negative number | the provider measured the turn |
+
+The provider's own `turn_started_at` marker is what decides whether a turn is open. A null marker
+means no turn is running, so `current_turn_seconds` is the provider's idle zero rather than a
+measurement, and the value stays absent. That distinction is the whole point of the column: an idle
+session and a turn that just started are different facts, and collapsing them would make every idle
+row look busy.
+
+The Provider converts seconds to milliseconds with rounding, refuses a negative or unbounded
+duration as absence rather than publishing a value the Cluster contract would reject, and emits the
+result as the `current_turn_ms` session attribute. The Cluster validates the bound and renders it in
+whole seconds; it never converts the unit and never defaults an absent value to zero.
+
+A row whose runtime envelope is absent, refused, or carries no session timing reports no value, and
+one unusable row never fails the inventory.

@@ -44,6 +44,13 @@ func (r InventoryReport) Validate() error {
 		if len(session.ModelName) > MaxSessionModelNameBytes {
 			return fmt.Errorf("session %q model name exceeds %d bytes", session.ClusterSessionID, MaxSessionModelNameBytes)
 		}
+		// A reported turn runtime must be a measurement inside the accepted
+		// bounds. A negative or impossible duration is refused here rather than
+		// rendered, because a table showing an impossible number is worse than a
+		// table showing that the value was not measured.
+		if session.CurrentTurnMS != nil && (*session.CurrentTurnMS < 0 || *session.CurrentTurnMS > MaxSessionTurnRuntimeMS) {
+			return fmt.Errorf("session %q turn runtime %d ms is outside 0..%d", session.ClusterSessionID, *session.CurrentTurnMS, MaxSessionTurnRuntimeMS)
+		}
 	}
 	return nil
 }

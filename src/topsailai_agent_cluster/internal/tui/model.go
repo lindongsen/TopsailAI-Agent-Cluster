@@ -58,6 +58,12 @@ type SessionRow struct {
 	// model called "-"; it renders as a dash. It is populated from the persisted
 	// inventory only, so rendering a table never reads a provider.
 	ModelName string `json:"model_name,omitempty"`
+	// CurrentTurnMS carries the current turn runtime the provider reported for
+	// this session, in milliseconds. A nil value means no turn was open or the
+	// provider could not measure it, which is not a turn that just started: it
+	// renders as a dash. It is populated from the persisted inventory only, so
+	// rendering a table never reads a provider.
+	CurrentTurnMS *int64 `json:"current_turn_ms,omitempty"`
 }
 
 // stateNoSessions is the placeholder state of a row that stands for an Endpoint
@@ -114,6 +120,7 @@ func ListRows(endpoints []protocol.Endpoint, reports map[string]protocol.Invento
 				Messages:                 session.Messages,
 				LLMActivity:              session.LLMActivity,
 				ModelName:                session.ModelName,
+				CurrentTurnMS:            session.CurrentTurnMS,
 			})
 		}
 	}

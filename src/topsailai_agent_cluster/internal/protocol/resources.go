@@ -87,6 +87,13 @@ type Session struct {
 	// was reported, which is a different fact from a session with no model, so a
 	// consumer must render absence as unknown rather than inventing a value.
 	ModelName string `json:"model_name,omitempty"`
+	// CurrentTurnMS is the current turn runtime the adapter reported, in
+	// milliseconds. It is a reported fact like ModelName: `list` renders it from
+	// the Server's stored inventory without reading the provider. An absent value
+	// means no turn was open or the provider could not measure it, which is a
+	// different fact from a turn that just started, so a consumer must render
+	// absence as unknown rather than as zero.
+	CurrentTurnMS *int64 `json:"current_turn_ms,omitempty"`
 }
 
 // MaxSessionModelNameBytes bounds the model name one session may carry. It
@@ -94,6 +101,12 @@ type Session struct {
 // the session column and the registry cannot disagree about how long a model
 // name may be.
 const MaxSessionModelNameBytes = 256
+
+// MaxSessionTurnRuntimeMS bounds the current turn runtime one session may
+// carry. A turn longer than thirty days is refused rather than rendered, because
+// a table showing an impossible duration is worse than one showing that the
+// value was not measured.
+const MaxSessionTurnRuntimeMS = 30 * 24 * 60 * 60 * 1000
 
 // DriveSummary describes the standard controller state of one session.
 //
