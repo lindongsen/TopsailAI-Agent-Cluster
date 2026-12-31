@@ -14,30 +14,42 @@ import (
 // the caller omitted --generation. Endpoint and Provider revalidation remain the
 // authority if the row changes after this read. Targetless operations and provider
 // session handles return before the inventory read because they address no row.
+//
+// The target token is resolved in two namespaces, so an operator may name the
+// session by its cluster resource ID or by the provider session ID the list
+// renders. A provider session ID that matches exactly one row is adopted as that
+// row's cluster resource ID, because the Endpoint routes only by the opaque
+// cluster identity. Several matches are refused with the candidate rows rather
+// than guessed, because one provider session can own several independently
+// addressable rows.
 func resolveStandaloneGeneration(ctx context.Context, api tui.CommandAPI, request tui.ActionRequest) (tui.ActionRequest, error) {
 	needsGeneration := standaloneOperationNeedsGeneration(request.Operation)
 	if request.ResourceID == "" || request.ProviderSessionHandle != "" || standaloneOperationIsTargetless(request.Operation) {
 		return request, nil
 	}
-	identity := tui.SessionReadIdentity(ctx, api, request.EndpointID, request.ResourceID)
-	if identity.Err != nil {
-		return request, fmt.Errorf("read endpoint %q committed inventory: %w", request.EndpointID, identity.Err)
+	resolution := tui.ResolveActionTarget(ctx, api, request.EndpointID, request.ResourceID)
+	if resolution.Err != nil {
+		return request, fmt.Errorf("read endpoint %q committed inventory: %w", request.EndpointID, resolution.Err)
 	}
-	if identity.Found && identity.ResourceID == request.ResourceID {
-		request.ProviderTarget = identity.ProviderTarget
-		request.ProviderSessionID = identity.ProviderSessionID
-		request.ProviderDisplayName = identity.Label
+	if resolution.Ambiguous {
+		return request, tui.ActionTargetAmbiguityError(request.ResourceID, request.EndpointID, resolution.Candidates)
+	}
+	if resolution.Found {
+		request.ResourceID = resolution.ResourceID
+		request.ProviderTarget = resolution.ProviderTarget
+		request.ProviderSessionID = resolution.ProviderSessionID
+		request.ProviderDisplayName = resolution.Label
 	}
 	if request.ProviderGeneration != "" || !needsGeneration {
 		return request, nil
 	}
-	if !identity.Found || identity.ResourceID != request.ResourceID {
+	if !resolution.Found {
 		return request, fmt.Errorf("resource %q is not an exact row in endpoint %q committed inventory; refresh the inventory or pass --generation explicitly", request.ResourceID, request.EndpointID)
 	}
-	if identity.Generation == "" {
-		return request, fmt.Errorf("session %s has no verified generation in the committed inventory; refresh the inventory or pass --generation explicitly", identity.Label)
+	if resolution.Generation == "" {
+		return request, fmt.Errorf("session %s has no verified generation in the committed inventory; refresh the inventory or pass --generation explicitly", resolution.Label)
 	}
-	request.ProviderGeneration = identity.Generation
+	request.ProviderGeneration = resolution.Generation
 	return request, nil
 }
 

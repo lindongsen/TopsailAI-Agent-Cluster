@@ -460,6 +460,55 @@ func TestResolveStandaloneGenerationSkipsRowsWithoutAnExactResource(t *testing.T
 	}
 }
 
+// TestResolveStandaloneGenerationAcceptsProviderSessionID proves a standalone
+// action may name its target by the provider session ID the list renders, and
+// that the resolved cluster resource ID is what the intent carries.
+func TestResolveStandaloneGenerationAcceptsProviderSessionID(t *testing.T) {
+	stub := ctlExecStubFor()
+	stub.report = protocol.InventoryReport{Sessions: []protocol.Session{{
+		ClusterSessionID:   "res_aaa",
+		ProviderSessionID:  "wa-111",
+		ProviderGeneration: "gen-a",
+		ProviderTarget:     `{"session_id":"wa-111"}`,
+	}}}
+	request := tuiActionRequest("ctl.heartbeat", "ctl heartbeat")
+	request.ResourceID = "wa-111"
+	request.ProviderGeneration = ""
+	resolved, err := resolveStandaloneGeneration(context.Background(), stub, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.ResourceID != "res_aaa" {
+		t.Fatalf("resource_id=%q want=res_aaa", resolved.ResourceID)
+	}
+	if resolved.ProviderGeneration != "gen-a" || resolved.ProviderSessionID != "wa-111" {
+		t.Fatalf("resolved=%+v", resolved)
+	}
+}
+
+// TestResolveStandaloneGenerationRefusesAmbiguousProviderSessionID proves one
+// provider session ID that owns several rows is refused with the candidate rows
+// rather than guessed.
+func TestResolveStandaloneGenerationRefusesAmbiguousProviderSessionID(t *testing.T) {
+	stub := ctlExecStubFor()
+	stub.report = protocol.InventoryReport{Sessions: []protocol.Session{
+		{ClusterSessionID: "res_main", ProviderSessionID: "wa-shared", State: "running"},
+		{ClusterSessionID: "res_task", ProviderSessionID: "wa-shared", ProviderSessionQualifier: "task", State: "unknown"},
+	}}
+	request := tuiActionRequest("ctl.heartbeat", "ctl heartbeat")
+	request.ResourceID = "wa-shared"
+	request.ProviderGeneration = ""
+	_, err := resolveStandaloneGeneration(context.Background(), stub, request)
+	if err == nil {
+		t.Fatal("want an ambiguity refusal")
+	}
+	for _, want := range []string{"wa-shared", "2 sessions", "res_main", "res_task", "[task]"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error=%v want substring %q", err, want)
+		}
+	}
+}
+
 // TestRenderGenerationMismatchHintKeepsJSONClean proves a stale explicit
 // generation is obvious to a human without corrupting machine-readable output.
 func TestRenderGenerationMismatchHintKeepsJSONClean(t *testing.T) {

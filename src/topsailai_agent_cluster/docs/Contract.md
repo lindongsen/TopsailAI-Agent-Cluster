@@ -212,17 +212,20 @@ The project is under maintenance and has deployed nodes. This change must preser
 
 ### Exchanged semantics
 
-A standalone live-process mutation names an Endpoint and a Cluster resource ID. Unless the caller
-states `--generation`, the CLI reads the matching committed inventory row and copies its
-`provider_generation` plus opaque Provider target evidence into the immutable intent. A former
-generation positional is not part of the standalone grammar.
+A standalone live-process mutation names an Endpoint and a target token that is either a Cluster
+resource ID or a provider session ID. Unless the caller states `--generation`, the CLI reads the
+matching committed inventory row and copies its `provider_generation` plus opaque Provider target
+evidence into the immutable intent. A former generation positional is not part of the standalone
+grammar.
 
 ### Ownership and invariants
 
 - The inventory read supplies evidence only. The Endpoint remains the mutation authority and
   revalidates the generation before invocation; the Provider repeats the check in the execution path.
-- Automatic resolution must match the exact Cluster resource ID. It must not choose the first Provider
-  session-ID match, because one Provider session may have several independently addressable rows.
+- Automatic resolution searches the Cluster resource ID namespace first and the provider session ID
+  namespace second. A provider session ID that matches exactly one row resolves to that row's Cluster
+  resource ID. It must not choose the first of several matches, because one Provider session may have
+  several independently addressable rows; several matches are refused with the candidate rows.
 - A missing row or empty generation fails locally for a live-process operation. The CLI never submits
   an empty generation and relies on the Endpoint to discover what the caller meant.
 - `--generation` is an explicit override and is forwarded unchanged. It never suppresses Endpoint or
