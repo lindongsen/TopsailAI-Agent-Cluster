@@ -107,6 +107,15 @@ The reason the two reads take opposite identifiers is deliberate: `messages` rea
 data, which a stopped session still has and which is keyed by the provider's own identifier, while
 `logs` addresses a cluster resource.
 
+**Action commands accept either identifier.** `send`, `btw`, `interrupt`, `ctl`, `exec`, `stop`,
+`clean`, `resume`, `drive start` and `drive stop` resolve their `<resource>` in two namespaces: the
+cluster resource ID (`res_...`) first, then the provider session ID (`wa-...`). A provider session ID
+that matches exactly one inventory row is adopted as that row's cluster resource ID, so
+`send ac.topsail wa-xxx "text" --yes` works without a lookup. One provider session ID can own several
+rows (a main session plus one row per task), and that case is refused with the count and the candidate
+rows (`res_...`, qualifier, state) rather than guessed — pass the `res_...` that names the intended
+row. A token that matches no row keeps the existing `is not an exact row` refusal.
+
 `messages` prints oldest first, so the newest turn is the **last** element. Reading `.messages[0]`
 answers "how did this start", not "what just happened".
 
@@ -367,6 +376,9 @@ request the caller never made, so write `--` when the payload really begins with
 | `model set` | `model set <endpoint> <model-profile-id-or-name>` | `--yes` |
 | `project add` | `project add <endpoint> <folder> [name]` | `--yes` |
 | `project remove` | `project remove <endpoint> <project-id>` | `--yes` |
+
+`<resource>` in every action command above accepts either the cluster resource ID (`res_...`) or the
+provider session ID (`wa-...`); see "Action commands accept either identifier" for the ambiguity rule.
 ### Graceful shutdown with `/exit`
 
 `stop` sends SIGTERM and terminates the process immediately. For a graceful shutdown, send the `/exit` command to the agent instead:
@@ -751,8 +763,9 @@ reporting an error.
 - **`drive status` accepts a cluster resource ID or a provider session ID.** The resource ID
   namespace is searched first, so a token that is both keeps its routing meaning; a provider session
   ID that matches several rows is refused with the count and the remedy rather than resolved to the
-  first. `drive start` and `drive stop` still require the cluster resource ID. Start resolves the
-  live generation automatically; stop addresses the recorded controller through non-live authority.
+  first. `drive start` and `drive stop` accept either identifier too, because they share the action
+  target resolver. Start resolves the live generation automatically; stop addresses the recorded
+  controller through non-live authority.
 - **`-n` and `--lines` are the same bound on both surfaces.** `logs ep res -n 3` works standalone.
   Stating both with different values is refused with `--lines 5 and -n 3 disagree; state the bound
   once`, because either choice would silently ignore a bound the operator stated.
