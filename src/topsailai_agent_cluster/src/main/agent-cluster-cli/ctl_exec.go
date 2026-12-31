@@ -18,14 +18,14 @@ import (
 // interprets the action. The action list is not validated here: an unadvertised
 // action is rejected by the Endpoint as unsupported, which is the same evidence
 // an operator sees for any other admission refusal.
-func ctlCommand(ctx context.Context, api tui.CommandAPI, output io.Writer, args []string, confirmed, jsonMode bool, waitTimeoutMS int64, generationFlag string) error {
-	return ctlCommandWithProgress(ctx, api, output, nil, args, confirmed, jsonMode, waitTimeoutMS, generationFlag)
+func ctlCommand(ctx context.Context, api tui.CommandAPI, output io.Writer, args []string, confirmed, jsonMode bool, waitTimeoutMS int64, generationFlag, qualifier string) error {
+	return ctlCommandWithProgress(ctx, api, output, nil, args, confirmed, jsonMode, waitTimeoutMS, generationFlag, qualifier)
 }
 
 // ctlCommandWithProgress is ctlCommand with a diagnostics stream for progress
 // lines. A nil diagnostics stream keeps the previous silent behaviour, so a
 // caller that has no diagnostics boundary loses nothing.
-func ctlCommandWithProgress(ctx context.Context, api tui.CommandAPI, output, diagnostics io.Writer, args []string, confirmed, jsonMode bool, waitTimeoutMS int64, generationFlag string) error {
+func ctlCommandWithProgress(ctx context.Context, api tui.CommandAPI, output, diagnostics io.Writer, args []string, confirmed, jsonMode bool, waitTimeoutMS int64, generationFlag, qualifier string) error {
 	// A "--" after the command word ends option parsing, so a JSON payload that
 	// begins with a dash is accepted literally. The head is still checked for
 	// misplaced flags, because a flag written before the terminator would silently
@@ -68,6 +68,7 @@ func ctlCommandWithProgress(ctx context.Context, api tui.CommandAPI, output, dia
 		OperationLabel:     command + " " + action,
 		EndpointID:         endpointID,
 		ResourceID:         resourceID,
+		TargetQualifier:    qualifier,
 		ProviderGeneration: generationFlag,
 		Payload:            payload,
 		Confirmed:          confirmed,
@@ -82,8 +83,8 @@ func ctlCommandWithProgress(ctx context.Context, api tui.CommandAPI, output, dia
 // re-tokenized here: re-splitting a string would reintroduce the shell semantics
 // the allowlist cannot reason about. The allowlist decision belongs to the
 // Endpoint policy hook, so this path never decides policy locally.
-func execCommand(ctx context.Context, api tui.CommandAPI, output io.Writer, args []string, confirmed, jsonMode bool, waitTimeoutMS int64, generationFlag string) error {
-	return execCommandWithProgress(ctx, api, output, nil, args, confirmed, jsonMode, waitTimeoutMS, generationFlag)
+func execCommand(ctx context.Context, api tui.CommandAPI, output io.Writer, args []string, confirmed, jsonMode bool, waitTimeoutMS int64, generationFlag, qualifier string) error {
+	return execCommandWithProgress(ctx, api, output, nil, args, confirmed, jsonMode, waitTimeoutMS, generationFlag, qualifier)
 }
 
 // execCommandWithProgress is execCommand with a diagnostics stream for progress
@@ -97,7 +98,7 @@ func execCommand(ctx context.Context, api tui.CommandAPI, output io.Writer, args
 // The session form resolves its generation from committed inventory unless the
 // caller supplies --generation. The endpoint form addresses no process and
 // therefore rejects that option.
-func execCommandWithProgress(ctx context.Context, api tui.CommandAPI, output, diagnostics io.Writer, args []string, confirmed, jsonMode bool, waitTimeoutMS int64, generationFlag string) error {
+func execCommandWithProgress(ctx context.Context, api tui.CommandAPI, output, diagnostics io.Writer, args []string, confirmed, jsonMode bool, waitTimeoutMS int64, generationFlag, qualifier string) error {
 	usage := "usage: exec <endpoint-id> <resource-id> -- <argv...> | exec <endpoint-id> -- <argv...>"
 	separator := -1
 	for index, arg := range args {
@@ -123,6 +124,9 @@ func execCommandWithProgress(ctx context.Context, api tui.CommandAPI, output, di
 	if len(head) == 1 {
 		if generationFlag != "" {
 			return fmt.Errorf("exec on an endpoint addresses no process, so it takes no generation; drop --generation or name a session resource; run help exec for valid syntax")
+		}
+		if qualifier != "" {
+			return fmt.Errorf("exec on an endpoint addresses no session row, so it takes no qualifier; drop --qualifier or name a session resource; run help exec for valid syntax")
 		}
 		payload, err := tui.ExecPayload(argv)
 		if err != nil {
@@ -150,6 +154,7 @@ func execCommandWithProgress(ctx context.Context, api tui.CommandAPI, output, di
 		OperationLabel:     "exec",
 		EndpointID:         endpointID,
 		ResourceID:         head[1],
+		TargetQualifier:    qualifier,
 		ProviderGeneration: generationFlag,
 		Payload:            payload,
 		Confirmed:          confirmed,

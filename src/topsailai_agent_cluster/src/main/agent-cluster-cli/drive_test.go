@@ -83,7 +83,7 @@ func TestDriveHelpAdvertisesTheStandaloneSyntax(t *testing.T) {
 func TestDriveStatusReadsThePersistedInventory(t *testing.T) {
 	stub := &drivePathStub{}
 	var output strings.Builder
-	if err := drive(context.Background(), stub, &output, []string{"status", "ep", "session"}, false, false, 100, ""); err != nil {
+	if err := drive(context.Background(), stub, &output, []string{"status", "ep", "session"}, false, false, 100, "", ""); err != nil {
 		t.Fatalf("drive status: %v", err)
 	}
 	if len(stub.intents) != 0 {
@@ -108,7 +108,7 @@ func TestDriveStatusRejectsAGeneration(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			stub := &drivePathStub{}
-			err := drive(context.Background(), stub, &strings.Builder{}, testCase.args, false, false, 100, testCase.generation)
+			err := drive(context.Background(), stub, &strings.Builder{}, testCase.args, false, false, 100, testCase.generation, "")
 			want := "drive status takes no generation; it reads the persisted inventory"
 			if testCase.name == "positional generation" {
 				want = `unexpected arguments "gen"; generation is no longer positional, so omit it or use --generation; run help drive for valid syntax`
@@ -127,7 +127,7 @@ func TestDriveStatusRejectsAGeneration(t *testing.T) {
 // submitted without --yes, so an unattended script cannot start a controller.
 func TestDriveStartRequiresConfirmation(t *testing.T) {
 	stub := &drivePathStub{}
-	err := drive(context.Background(), stub, &strings.Builder{}, []string{"start", "ep", "session"}, false, false, 100, "")
+	err := drive(context.Background(), stub, &strings.Builder{}, []string{"start", "ep", "session"}, false, false, 100, "", "")
 	if err == nil || !strings.Contains(err.Error(), "confirmation required for drive start") {
 		t.Fatalf("error=%v want a confirmation requirement", err)
 	}
@@ -141,7 +141,7 @@ func TestDriveStartRequiresConfirmation(t *testing.T) {
 func TestDriveStartAdmitsTheDriveOperation(t *testing.T) {
 	stub := &drivePathStub{}
 	var output strings.Builder
-	if err := drive(context.Background(), stub, &output, []string{"start", "ep", "session"}, true, false, 100, ""); err != nil {
+	if err := drive(context.Background(), stub, &output, []string{"start", "ep", "session"}, true, false, 100, "", ""); err != nil {
 		t.Fatalf("drive start: %v", err)
 	}
 	if len(stub.intents) != 1 {
@@ -168,7 +168,7 @@ func TestDriveStartAdmitsTheDriveOperation(t *testing.T) {
 func TestDriveStartJSONModeKeepsTheDurableResult(t *testing.T) {
 	stub := &drivePathStub{}
 	var output strings.Builder
-	if err := drive(context.Background(), stub, &output, []string{"start", "ep", "session"}, true, true, 100, ""); err != nil {
+	if err := drive(context.Background(), stub, &output, []string{"start", "ep", "session"}, true, true, 100, "", ""); err != nil {
 		t.Fatalf("drive start --json: %v", err)
 	}
 	if !strings.Contains(output.String(), `"status": "finished"`) {
@@ -180,7 +180,7 @@ func TestDriveStartJSONModeKeepsTheDurableResult(t *testing.T) {
 // degrades into an agent stop.
 func TestDriveStopUsesTheDriveOperation(t *testing.T) {
 	stub := &drivePathStub{}
-	if err := drive(context.Background(), stub, &strings.Builder{}, []string{"stop", "ep", "session"}, true, false, 100, "gen"); err != nil {
+	if err := drive(context.Background(), stub, &strings.Builder{}, []string{"stop", "ep", "session"}, true, false, 100, "gen", ""); err != nil {
 		t.Fatalf("drive stop: %v", err)
 	}
 	if len(stub.intents) != 1 {
@@ -208,7 +208,7 @@ func TestDriveRejectsMalformedArguments(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			stub := &drivePathStub{}
-			err := drive(context.Background(), stub, &strings.Builder{}, testCase.args, true, false, 100, "")
+			err := drive(context.Background(), stub, &strings.Builder{}, testCase.args, true, false, 100, "", "")
 			if err == nil || err.Error() != testCase.want {
 				t.Fatalf("error=%v want %q", err, testCase.want)
 			}

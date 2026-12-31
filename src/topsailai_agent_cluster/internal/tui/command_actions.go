@@ -12,10 +12,15 @@ import (
 
 // ActionRequest describes one immutable operator action.
 type ActionRequest struct {
-	Operation          string
-	OperationLabel     string
-	EndpointID         string
-	ResourceID         string
+	Operation      string
+	OperationLabel string
+	EndpointID     string
+	ResourceID     string
+	// TargetQualifier narrows a target token that matches several inventory rows
+	// to the rows carrying this provider session qualifier. It is a local
+	// disambiguator only: it never travels in the immutable intent, because the
+	// resolved cluster resource ID is what the Endpoint routes by.
+	TargetQualifier    string
 	ProviderGeneration string
 	Payload            json.RawMessage
 	Confirmed          bool

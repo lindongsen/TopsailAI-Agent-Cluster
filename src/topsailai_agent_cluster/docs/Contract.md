@@ -226,6 +226,11 @@ grammar.
   namespace second. A provider session ID that matches exactly one row resolves to that row's Cluster
   resource ID. It must not choose the first of several matches, because one Provider session may have
   several independently addressable rows; several matches are refused with the candidate rows.
+- `--qualifier <value>` narrows the provider session ID namespace only, matching the qualifier each
+  candidate row carries. It never widens the search: a value that leaves no row, or that contradicts
+  the qualifier of an explicitly named Cluster resource ID, is refused locally before admission, and
+  several rows left after narrowing are still refused with the remaining candidates. Commands that
+  address no session row refuse the flag.
 - A missing row or empty generation fails locally for a live-process operation. The CLI never submits
   an empty generation and relies on the Endpoint to discover what the caller meant.
 - `--generation` is an explicit override and is forwarded unchanged. It never suppresses Endpoint or

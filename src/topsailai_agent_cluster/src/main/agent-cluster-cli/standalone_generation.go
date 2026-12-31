@@ -21,15 +21,19 @@ import (
 // row's cluster resource ID, because the Endpoint routes only by the opaque
 // cluster identity. Several matches are refused with the candidate rows rather
 // than guessed, because one provider session can own several independently
-// addressable rows.
+// addressable rows; --qualifier narrows those rows to the ones carrying the
+// qualifier the operator named.
 func resolveStandaloneGeneration(ctx context.Context, api tui.CommandAPI, request tui.ActionRequest) (tui.ActionRequest, error) {
 	needsGeneration := standaloneOperationNeedsGeneration(request.Operation)
 	if request.ResourceID == "" || request.ProviderSessionHandle != "" || standaloneOperationIsTargetless(request.Operation) {
 		return request, nil
 	}
-	resolution := tui.ResolveActionTarget(ctx, api, request.EndpointID, request.ResourceID)
+	resolution := tui.ResolveActionTarget(ctx, api, request.EndpointID, request.ResourceID, request.TargetQualifier)
 	if resolution.Err != nil {
 		return request, fmt.Errorf("read endpoint %q committed inventory: %w", request.EndpointID, resolution.Err)
+	}
+	if resolution.Refusal != nil {
+		return request, resolution.Refusal
 	}
 	if resolution.Ambiguous {
 		return request, tui.ActionTargetAmbiguityError(request.ResourceID, request.EndpointID, resolution.Candidates)

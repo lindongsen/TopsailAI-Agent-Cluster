@@ -88,7 +88,7 @@ func TestLegacyAndInteractiveShowUseSharedRunnerMethods(t *testing.T) {
 func TestLegacyActionAndInteractiveSendShareIntentFields(t *testing.T) {
 	legacy := &actionPathStub{}
 	var legacyOut strings.Builder
-	if err := action(context.Background(), legacy, &legacyOut, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", `{"text":"hi"}`}, true, false, 100, "", "", "", "", "gen", ""); err != nil {
+	if err := action(context.Background(), legacy, &legacyOut, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", `{"text":"hi"}`}, true, false, 100, "", "", "", "", "gen", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	interactive := &actionPathStub{}
@@ -473,7 +473,7 @@ func TestStandaloneInterruptActionWordIsItsOwnSlot(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			stub := &allCapabilityStub{}
 			var out strings.Builder
-			err := action(context.Background(), stub, &out, &unreadableInput{}, io.Discard, tui.ColorPolicy{}, testCase.args, true, false, 100, "", "", "", "", "", "")
+			err := action(context.Background(), stub, &out, &unreadableInput{}, io.Discard, tui.ColorPolicy{}, testCase.args, true, false, 100, "", "", "", "", "", "", "")
 			if testCase.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), testCase.wantErr) {
 					t.Fatalf("error=%v want %q", err, testCase.wantErr)
@@ -504,12 +504,12 @@ func TestStandaloneInterruptActionWordIsItsOwnSlot(t *testing.T) {
 func TestStandalonePlainTextMessageReachesIntent(t *testing.T) {
 	plain := &actionPathStub{}
 	var plainOut strings.Builder
-	if err := action(context.Background(), plain, &plainOut, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "hello world"}, true, false, 100, "", "", "", "", "gen", ""); err != nil {
+	if err := action(context.Background(), plain, &plainOut, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "hello world"}, true, false, 100, "", "", "", "", "gen", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	jsonForm := &actionPathStub{}
 	var jsonOut strings.Builder
-	if err := action(context.Background(), jsonForm, &jsonOut, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", `{"text":"hello world"}`}, true, false, 100, "", "", "", "", "gen", ""); err != nil {
+	if err := action(context.Background(), jsonForm, &jsonOut, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", `{"text":"hello world"}`}, true, false, 100, "", "", "", "", "gen", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(plain.intents) != 1 || len(jsonForm.intents) != 1 {
@@ -974,7 +974,7 @@ func TestStandaloneSendWithoutTextReadsMultiLineBlock(t *testing.T) {
 	stub := &actionPathStub{}
 	var out strings.Builder
 	input := strings.NewReader("first line\nsecond line\nEOF\n")
-	if err := action(context.Background(), stub, &out, input, io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session"}, true, false, 100, "", "", "", "", "gen", ""); err != nil {
+	if err := action(context.Background(), stub, &out, input, io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session"}, true, false, 100, "", "", "", "", "gen", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(stub.intents) != 1 {
@@ -994,7 +994,7 @@ func TestStandaloneSendMultiLineEndsAtEndOfInput(t *testing.T) {
 	stub := &actionPathStub{}
 	var out strings.Builder
 	input := strings.NewReader("first\nsecond\n")
-	if err := action(context.Background(), stub, &out, input, io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session"}, true, false, 100, "", "", "", "", "", ""); err != nil {
+	if err := action(context.Background(), stub, &out, input, io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session"}, true, false, 100, "", "", "", "", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(stub.intents) != 1 {
@@ -1011,7 +1011,7 @@ func TestStandaloneSendMultiLineRejectsEmptyBlock(t *testing.T) {
 	for _, input := range []string{"EOF\n", "", "\n\nEOF\n"} {
 		stub := &actionPathStub{}
 		var out strings.Builder
-		err := action(context.Background(), stub, &out, strings.NewReader(input), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session"}, true, false, 100, "", "", "", "", "", "")
+		err := action(context.Background(), stub, &out, strings.NewReader(input), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session"}, true, false, 100, "", "", "", "", "", "", "")
 		if err == nil || err.Error() != "payload must not be empty" {
 			t.Fatalf("input=%q error=%v", input, err)
 		}
@@ -1027,7 +1027,7 @@ func TestStandaloneSendWithTextDoesNotReadInput(t *testing.T) {
 	stub := &actionPathStub{}
 	var out strings.Builder
 	input := &unreadableInput{}
-	if err := action(context.Background(), stub, &out, input, io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "hello world"}, true, false, 100, "", "", "", "", "gen", ""); err != nil {
+	if err := action(context.Background(), stub, &out, input, io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "hello world"}, true, false, 100, "", "", "", "", "gen", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if input.reads != 0 {
@@ -1058,7 +1058,7 @@ func TestStandaloneControlKeepsItsGrammar(t *testing.T) {
 	stub := &allCapabilityStub{}
 	var out strings.Builder
 	input := &unreadableInput{}
-	if err := action(context.Background(), stub, &out, input, io.Discard, tui.ColorPolicy{}, []string{"interrupt", "ep", "session"}, true, false, 100, "", "", "", "", "gen", ""); err != nil {
+	if err := action(context.Background(), stub, &out, input, io.Discard, tui.ColorPolicy{}, []string{"interrupt", "ep", "session"}, true, false, 100, "", "", "", "", "gen", "", ""); err != nil {
 		t.Fatalf("control: %v", err)
 	}
 	if input.reads != 0 {
@@ -1077,7 +1077,7 @@ func TestStandaloneContextInjectMultiLineReadsBlock(t *testing.T) {
 		stub := &allCapabilityStub{}
 		var out strings.Builder
 		input := strings.NewReader("first line\n  indented line\nEOF\n")
-		if err := action(context.Background(), stub, &out, input, io.Discard, tui.ColorPolicy{}, []string{operation, "ep", "session"}, true, false, 100, "", "", "", "", "gen", ""); err != nil {
+		if err := action(context.Background(), stub, &out, input, io.Discard, tui.ColorPolicy{}, []string{operation, "ep", "session"}, true, false, 100, "", "", "", "", "gen", "", ""); err != nil {
 			t.Fatalf("%s: %v", operation, err)
 		}
 		if len(stub.intents) != 1 {
@@ -1096,7 +1096,7 @@ func TestStandaloneContextInjectMultiLineRejectsEmptyBlock(t *testing.T) {
 		for _, input := range []string{"EOF\n", "", "\n\nEOF\n"} {
 			stub := &allCapabilityStub{}
 			var out strings.Builder
-			err := action(context.Background(), stub, &out, strings.NewReader(input), io.Discard, tui.ColorPolicy{}, []string{operation, "ep", "session"}, true, false, 100, "", "", "", "", "gen", "")
+			err := action(context.Background(), stub, &out, strings.NewReader(input), io.Discard, tui.ColorPolicy{}, []string{operation, "ep", "session"}, true, false, 100, "", "", "", "", "gen", "", "")
 			if err == nil || err.Error() != "payload must not be empty" {
 				t.Fatalf("%s input=%q error=%v", operation, input, err)
 			}
@@ -1112,7 +1112,7 @@ func TestStandaloneContextInjectMultiLineRejectsEmptyBlock(t *testing.T) {
 func TestStandaloneContextInjectMultiLineEndsAtEndOfInput(t *testing.T) {
 	stub := &allCapabilityStub{}
 	var out strings.Builder
-	if err := action(context.Background(), stub, &out, strings.NewReader("only line\n"), io.Discard, tui.ColorPolicy{}, []string{"btw", "ep", "session"}, true, false, 100, "", "", "", "", "gen", ""); err != nil {
+	if err := action(context.Background(), stub, &out, strings.NewReader("only line\n"), io.Discard, tui.ColorPolicy{}, []string{"btw", "ep", "session"}, true, false, 100, "", "", "", "", "gen", "", ""); err != nil {
 		t.Fatalf("btw: %v", err)
 	}
 	if got, want := string(stub.intents[0].Payload), `{"text":"only line"}`; got != want {
@@ -1127,7 +1127,7 @@ func TestStandaloneContextInjectWithTextDoesNotReadInput(t *testing.T) {
 		stub := &allCapabilityStub{}
 		var out strings.Builder
 		input := &unreadableInput{}
-		if err := action(context.Background(), stub, &out, input, io.Discard, tui.ColorPolicy{}, []string{operation, "ep", "session", "hello context"}, true, false, 100, "", "", "", "", "gen", ""); err != nil {
+		if err := action(context.Background(), stub, &out, input, io.Discard, tui.ColorPolicy{}, []string{operation, "ep", "session", "hello context"}, true, false, 100, "", "", "", "", "gen", "", ""); err != nil {
 			t.Fatalf("%s: %v", operation, err)
 		}
 		if input.reads != 0 {
@@ -1144,7 +1144,7 @@ func TestStandaloneContextInjectWithTextDoesNotReadInput(t *testing.T) {
 func TestStandaloneContextInjectMultiLineRejectsUnreadableInput(t *testing.T) {
 	stub := &allCapabilityStub{}
 	var out strings.Builder
-	err := action(context.Background(), stub, &out, nil, io.Discard, tui.ColorPolicy{}, []string{"btw", "ep", "session"}, true, false, 100, "", "", "", "", "gen", "")
+	err := action(context.Background(), stub, &out, nil, io.Discard, tui.ColorPolicy{}, []string{"btw", "ep", "session"}, true, false, 100, "", "", "", "", "gen", "", "")
 	if err == nil || err.Error() != "multi-line input requires a readable stream" {
 		t.Fatalf("error=%v", err)
 	}
@@ -1158,7 +1158,7 @@ func TestStandaloneContextInjectMultiLineRejectsUnreadableInput(t *testing.T) {
 func TestStandaloneSendMultiLineRejectsUnreadableInput(t *testing.T) {
 	stub := &actionPathStub{}
 	var out strings.Builder
-	err := action(context.Background(), stub, &out, nil, io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session"}, true, false, 100, "", "", "", "", "", "")
+	err := action(context.Background(), stub, &out, nil, io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session"}, true, false, 100, "", "", "", "", "", "", "")
 	if err == nil || err.Error() != "multi-line input requires a readable stream" {
 		t.Fatalf("error=%v", err)
 	}
@@ -1254,7 +1254,7 @@ func TestActionRejectsMisplacedFlag(t *testing.T) {
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			stub := &actionPathStub{}
-			err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, args, true, false, 100, "", "", "", "", "", "")
+			err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, args, true, false, 100, "", "", "", "", "", "", "")
 			if err == nil || !strings.Contains(err.Error(), "must be written before the command") {
 				t.Fatalf("err=%v", err)
 			}
@@ -1269,7 +1269,7 @@ func TestActionRejectsMisplacedFlag(t *testing.T) {
 // a message that is itself a flag token is still deliverable as a JSON object payload.
 func TestActionAcceptsDashLeadingTextThroughJSONPayload(t *testing.T) {
 	stub := &actionPathStub{}
-	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", `{"text":"--json"}`}, true, false, 100, "", "", "", "", "gen", ""); err != nil {
+	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", `{"text":"--json"}`}, true, false, 100, "", "", "", "", "gen", "", ""); err != nil {
 		t.Fatalf("err=%v", err)
 	}
 	if len(stub.intents) != 1 {
@@ -1286,7 +1286,7 @@ func TestActionAcceptsDashLeadingTextThroughJSONPayload(t *testing.T) {
 // TestActionRejectsPositionalGeneration proves a token after text cannot silently become generation.
 func TestActionRejectsPositionalGeneration(t *testing.T) {
 	stub := &actionPathStub{}
-	err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "hello", "-1"}, true, false, 100, "", "", "", "", "", "")
+	err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "hello", "-1"}, true, false, 100, "", "", "", "", "", "", "")
 	if err == nil || !strings.Contains(err.Error(), "generation is no longer positional") {
 		t.Fatalf("err=%v", err)
 	}
@@ -1297,7 +1297,7 @@ func TestActionRejectsPositionalGeneration(t *testing.T) {
 // second word became the target generation.
 func TestActionRejectsUnquotedMultiWordText(t *testing.T) {
 	stub := &actionPathStub{}
-	err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "please", "add", "to", "the", "config"}, true, false, 100, "", "", "", "", "", "")
+	err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "please", "add", "to", "the", "config"}, true, false, 100, "", "", "", "", "", "", "")
 	if err == nil || !strings.Contains(err.Error(), "quote the message text") {
 		t.Fatalf("err=%v", err)
 	}
@@ -1312,7 +1312,7 @@ func TestActionRejectsUnquotedMultiWordText(t *testing.T) {
 // TestActionAcceptsQuotedMultiWordText keeps the documented quoted form working.
 func TestActionAcceptsQuotedMultiWordText(t *testing.T) {
 	stub := &actionPathStub{}
-	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "please add to the config"}, true, false, 100, "", "", "", "", "", ""); err != nil {
+	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "please add to the config"}, true, false, 100, "", "", "", "", "", "", ""); err != nil {
 		t.Fatalf("err=%v", err)
 	}
 	if len(stub.intents) != 1 {
@@ -1326,7 +1326,7 @@ func TestActionAcceptsQuotedMultiWordText(t *testing.T) {
 // TestActionAcceptsExplicitGenerationFlag keeps the optional --generation override working.
 func TestActionAcceptsExplicitGenerationFlag(t *testing.T) {
 	stub := &actionPathStub{}
-	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "hello"}, true, false, 100, "", "", "", "", "gen-1", ""); err != nil {
+	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "hello"}, true, false, 100, "", "", "", "", "gen-1", "", ""); err != nil {
 		t.Fatalf("err=%v", err)
 	}
 	if len(stub.intents) != 1 || stub.intents[0].Target == nil || stub.intents[0].Target.ProviderGeneration != "gen-1" {
@@ -1340,7 +1340,7 @@ func TestActionAcceptsExplicitGenerationFlag(t *testing.T) {
 // TestActionAcceptsGenerationFlagWithText proves the flag form frees the generation slot.
 func TestActionAcceptsGenerationFlagWithText(t *testing.T) {
 	stub := &actionPathStub{}
-	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "hello"}, true, false, 100, "", "", "", "", "gen-1", ""); err != nil {
+	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"send", "ep", "session", "hello"}, true, false, 100, "", "", "", "", "gen-1", "", ""); err != nil {
 		t.Fatalf("err=%v", err)
 	}
 	if len(stub.intents) != 1 || stub.intents[0].Target == nil || stub.intents[0].Target.ProviderGeneration != "gen-1" {
@@ -1352,7 +1352,7 @@ func TestActionAcceptsGenerationFlagWithText(t *testing.T) {
 // proves the error does not suggest quoting a message, because stop carries no message text.
 func TestActionRejectsExtraStopPositionals(t *testing.T) {
 	stub := &actionPathStub{}
-	err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"stop", "ep", "session", "gen-1", "extra"}, true, false, 100, "", "", "", "", "", "")
+	err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"stop", "ep", "session", "gen-1", "extra"}, true, false, 100, "", "", "", "", "", "", "")
 	if err == nil || !strings.Contains(err.Error(), "unexpected arguments") {
 		t.Fatalf("err=%v", err)
 	}
@@ -1390,7 +1390,7 @@ func (s *resumeActionStub) GetCapabilities(context.Context, string) (protocol.Ca
 // halves of the target: the handle is present and the resource ID is empty.
 func TestActionResumeHandleFormCarriesHandle(t *testing.T) {
 	stub := &resumeActionStub{}
-	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"resume", "ep"}, true, false, 100, "", "", "", "", "", "sad-1"); err != nil {
+	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"resume", "ep"}, true, false, 100, "", "", "", "", "", "sad-1", ""); err != nil {
 		t.Fatalf("err=%v", err)
 	}
 	if len(stub.intents) != 1 {
@@ -1417,7 +1417,7 @@ func TestActionResumeHandleFormCarriesHandle(t *testing.T) {
 // --generation for this form.
 func TestActionResumeHandleFormRejectsPositionalResource(t *testing.T) {
 	stub := &resumeActionStub{}
-	err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"resume", "ep", "res_abc"}, true, false, 100, "", "", "", "", "", "sad-1")
+	err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"resume", "ep", "res_abc"}, true, false, 100, "", "", "", "", "", "sad-1", "")
 	if err == nil {
 		t.Fatal("expected an error for a handle plus a positional resource")
 	}
@@ -1436,7 +1436,7 @@ func TestActionResumeHandleFormRejectsPositionalResource(t *testing.T) {
 // an expected generation, through the flag rather than a positional.
 func TestActionResumeHandleFormAcceptsGenerationFlag(t *testing.T) {
 	stub := &resumeActionStub{}
-	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"resume", "ep"}, true, false, 100, "", "", "", "", "gen-1", "sad-1"); err != nil {
+	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"resume", "ep"}, true, false, 100, "", "", "", "", "gen-1", "sad-1", ""); err != nil {
 		t.Fatalf("err=%v", err)
 	}
 	if len(stub.intents) != 1 || stub.intents[0].Target == nil {
@@ -1451,7 +1451,7 @@ func TestActionResumeHandleFormAcceptsGenerationFlag(t *testing.T) {
 // TestActionResumeGenerationFlagIsHonoured proves the resource form preserves an explicit override.
 func TestActionResumeGenerationFlagIsHonoured(t *testing.T) {
 	stub := &resumeActionStub{}
-	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"resume", "ep", "res_abc"}, true, false, 100, "", "", "", "", "gen-1", ""); err != nil {
+	if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"resume", "ep", "res_abc"}, true, false, 100, "", "", "", "", "gen-1", "", ""); err != nil {
 		t.Fatalf("err=%v", err)
 	}
 	if len(stub.intents) != 1 || stub.intents[0].Target == nil {
@@ -1593,7 +1593,7 @@ func TestStandaloneCleanBuildsExactIntent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := &cleanActionStub{}
-			if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, tc.args, true, false, 100, "", "", "", "", tc.generation, ""); err != nil {
+			if err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, tc.args, true, false, 100, "", "", "", "", tc.generation, "", ""); err != nil {
 				t.Fatalf("clean: %v", err)
 			}
 			if len(stub.intents) != 1 {
@@ -1614,7 +1614,7 @@ func TestStandaloneCleanBuildsExactIntent(t *testing.T) {
 // reach admission without the shared --yes confirmation.
 func TestStandaloneCleanRequiresConfirmation(t *testing.T) {
 	stub := &cleanActionStub{}
-	err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"clean", "ep-1", "res-1"}, false, false, 100, "", "", "", "", "", "")
+	err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"clean", "ep-1", "res-1"}, false, false, 100, "", "", "", "", "", "", "")
 	if err == nil || !strings.Contains(err.Error(), "confirmation required for clean target=res-1") {
 		t.Fatalf("err=%v", err)
 	}
@@ -1627,7 +1627,7 @@ func TestStandaloneCleanRequiresConfirmation(t *testing.T) {
 // accidental argument as provider input or silently weakening exact targeting.
 func TestStandaloneCleanRejectsExtraPositionals(t *testing.T) {
 	stub := &cleanActionStub{}
-	err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"clean", "ep-1", "res-1", "gen-1", "extra"}, true, false, 100, "", "", "", "", "", "")
+	err := action(context.Background(), stub, &strings.Builder{}, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"clean", "ep-1", "res-1", "gen-1", "extra"}, true, false, 100, "", "", "", "", "", "", "")
 	if err == nil || !strings.Contains(err.Error(), "unexpected arguments") || !strings.Contains(err.Error(), "extra") {
 		t.Fatalf("err=%v", err)
 	}
@@ -1662,7 +1662,7 @@ func TestStandaloneContextInjectPrintsProviderDocumentReadable(t *testing.T) {
 	document := `{"ok": true, "action": "btw", "delivery_state": "injection_queued"}`
 	stub := &providerDocumentStub{document: document}
 	var out strings.Builder
-	if err := action(context.Background(), stub, &out, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"btw", "ep", "session", "context text"}, true, false, 100, "", "", "", "", "gen", ""); err != nil {
+	if err := action(context.Background(), stub, &out, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"btw", "ep", "session", "context text"}, true, false, 100, "", "", "", "", "gen", "", ""); err != nil {
 		t.Fatalf("btw: %v", err)
 	}
 	rendered := out.String()
@@ -1691,7 +1691,7 @@ func TestStandaloneContextInjectJSONModeKeepsTheEnvelope(t *testing.T) {
 	document := `{"ok": true, "action": "btw"}`
 	stub := &providerDocumentStub{document: document}
 	var out strings.Builder
-	if err := action(context.Background(), stub, &out, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"btw", "ep", "session", "context text"}, true, true, 100, "", "", "", "", "gen", ""); err != nil {
+	if err := action(context.Background(), stub, &out, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"btw", "ep", "session", "context text"}, true, true, 100, "", "", "", "", "gen", "", ""); err != nil {
 		t.Fatalf("btw --json: %v", err)
 	}
 	var decoded map[string]any
@@ -1708,7 +1708,7 @@ func TestStandaloneContextInjectJSONModeKeepsTheEnvelope(t *testing.T) {
 func TestStandaloneContextInjectOmitsAbsentProviderDocument(t *testing.T) {
 	stub := &providerDocumentStub{}
 	var out strings.Builder
-	if err := action(context.Background(), stub, &out, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"btw", "ep", "session", "context text"}, true, false, 100, "", "", "", "", "gen", ""); err != nil {
+	if err := action(context.Background(), stub, &out, strings.NewReader(""), io.Discard, tui.ColorPolicy{}, []string{"btw", "ep", "session", "context text"}, true, false, 100, "", "", "", "", "gen", "", ""); err != nil {
 		t.Fatalf("btw: %v", err)
 	}
 	if strings.Contains(out.String(), "provider_response") {
