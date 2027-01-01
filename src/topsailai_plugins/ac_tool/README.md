@@ -562,7 +562,7 @@ lives.
 The `+` is required. `TOPSAILAI_ENABLED_TOOLS` is an allowlist, and a bare
 `ac_tool` drops every built-in tool that is not named, leaving one tool instead
 of the default set. Append to both variables rather than overwriting them, so an
-inherited `plugin_weixin` or `plugin_ai_team` path survives.
+inherited `plugin_im` or `plugin_ai_team` path survives.
 
 The variable is read once at process startup, so a running agent must be
 restarted to pick up the new path. The package ships no `/etc/profile.d` script,

@@ -144,8 +144,8 @@ table hands you a number that no standalone command will accept. Address a sessi
 `SESSION_ID` column (`wa-...`) or by the `res_...` from `--json`; never by the row number.
 
 **A truncated path cannot be resolved by eye.** The `PROJECT_WORKSPACE` column keeps only the last
-20 columns of an over-wide path, so `/srv/work/topsailai-weixin/workspace` and
-`/data/work/topsailai-weixin/workspace` both render as `...lai-weixin/workspace` — two different
+20 columns of an over-wide path, so `/srv/work/topsailai-im/workspace` and
+`/data/work/topsailai-im/workspace` both render as `...psailai-im/workspace` — two different
 checkouts. The rendered form gives no way to tell them apart, and guessing wrong means editing or
 committing in the wrong repository. Read the full path from
 `--json` (`provider_project_workspace`) whenever the path is going to be used rather than merely
@@ -920,8 +920,8 @@ token that cannot be signed is reported as a local configuration error before an
   render, so no standalone command accepts it. Use `SESSION_ID` (`wa-...`) or the `res_...` from
   `--json`.
 - **Reading a path out of a rendered table.** Long paths keep only their last 20 columns, so
-  `/srv/work/topsailai-weixin/workspace` and `/data/work/topsailai-weixin/workspace` both render as
-  `...lai-weixin/workspace`. Read `provider_project_workspace` from `--json` before using a path for
+  `/srv/work/topsailai-im/workspace` and `/data/work/topsailai-im/workspace` both render as
+  `...psailai-im/workspace`. Read `provider_project_workspace` from `--json` before using a path for
   anything.
 - **Using a cluster resource ID where a provider session ID is required.** `messages` accepts
   only the provider session ID, because a stopped session has no cluster resource ID.

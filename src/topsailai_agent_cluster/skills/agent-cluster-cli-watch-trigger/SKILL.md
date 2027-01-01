@@ -326,7 +326,7 @@ $HOME/.topsailai/topsailai-agent-cluster.triggers/
 per-user behaviour correct, so read it before writing another one.
 
 **It reads its own configuration, because the environment carries none.** The runner
-builds the child environment from a whitelist, so no `TOPSAILAI_WEIXIN_*` variable
+builds the child environment from a whitelist, so no `TOPSAILAI_IM_*` variable
 reaches a behaviour. `weixin.conf` therefore holds the bridge socket, the recipient
 and the timeout, and the script parses that file itself. A behaviour that expects an
 inherited variable silently does nothing.
