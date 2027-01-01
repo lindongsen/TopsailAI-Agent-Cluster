@@ -143,7 +143,8 @@ A caller using the standalone CLI should identify a session by its Cluster resou
 provider session ID the session list renders, and should not have to copy the session's process
 generation into a positional argument. A provider session ID that matches exactly one inventory row
 resolves to that row's Cluster resource ID; one that matches several rows is refused with the
-candidate rows rather than guessed. For a mutation that addresses
+candidate rows rather than guessed, and the caller may narrow the candidates with `--qualifier
+<value>` instead of looking up the Cluster resource ID. For a mutation that addresses
 a live process, the CLI reads the generation from the Server's committed inventory immediately before
 submission. An explicit `--generation` remains available for automation that deliberately pins one
 observed generation.
@@ -158,6 +159,11 @@ Acceptance criteria:
 - Standalone live-process mutations accept the Endpoint and either a Cluster resource ID or a
   provider session ID without a positional generation and submit the generation from the matching
   committed inventory row; an ambiguous provider session ID is refused with its candidate rows.
+- A caller facing several candidate rows for one provider session ID narrows them with
+  `--qualifier <value>`; exactly one remaining row is selected, several remaining rows are still
+  refused with the remaining candidates, and a value no candidate carries is refused with the rows
+  that exist. Commands that address no session row, such as `drive status` and the endpoint-only
+  `exec` form, refuse the flag.
 - Former positional generation arguments are rejected as syntax, eliminating the text/generation slot
   ambiguity that could silently swap a message and a generation.
 - `--generation` overrides automatic lookup and preserves the existing explicit pinning behavior.

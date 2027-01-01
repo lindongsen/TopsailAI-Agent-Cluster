@@ -26,8 +26,13 @@ type ActionTargetCandidate struct {
 // rows; Candidates then lists them, because one provider session can own several
 // independently addressable rows and silently choosing one would address a
 // different session than the token names.
+//
+// Err reports a failed inventory read, which is a transport or Server failure.
+// Refusal reports a local refusal that is not a read failure: the token resolved
+// to rows, but none of them carries the qualifier the operator asked for.
 type ActionTargetResolution struct {
 	Err               error
+	Refusal           error
 	Found             bool
 	Ambiguous         bool
 	Candidates        []ActionTargetCandidate
@@ -45,7 +50,16 @@ type ActionTargetResolution struct {
 // a collision. A provider session ID that matches exactly one row resolves to
 // that row's cluster resource ID; several matches are reported as ambiguous with
 // the candidate rows rather than guessed; no match returns the token unchanged.
-func ResolveActionTarget(ctx context.Context, api CommandAPI, endpointID, token string) ActionTargetResolution {
+//
+// qualifier narrows the rows a provider session ID matched, because one provider
+// session can own several independently addressable rows and the qualifier is
+// what distinguishes them. An empty qualifier keeps the previous behaviour. A
+// qualifier that leaves exactly one row selects it; one that leaves several rows
+// is still ambiguous; one that leaves none is refused with the rows that exist,
+// so the operator sees which qualifiers are available. A qualifier that
+// contradicts an already exact row is refused rather than ignored, because
+// silently dropping it would address a row the operator did not ask for.
+func ResolveActionTarget(ctx context.Context, api CommandAPI, endpointID, token, qualifier string) ActionTargetResolution {
 	fallback := ActionTargetResolution{ResourceID: token, Label: sessionIdentityLabel("", "", token)}
 	if api == nil || endpointID == "" || token == "" {
 		return fallback
@@ -56,9 +70,14 @@ func ResolveActionTarget(ctx context.Context, api CommandAPI, endpointID, token 
 		return fallback
 	}
 	for _, session := range report.Sessions {
-		if session.ClusterSessionID == token {
-			return actionTargetFromSession(session)
+		if session.ClusterSessionID != token {
+			continue
 		}
+		if qualifier != "" && session.ProviderSessionQualifier != qualifier {
+			fallback.Refusal = ActionTargetQualifierError(token, endpointID, qualifier, []ActionTargetCandidate{candidateFromSession(session)})
+			return fallback
+		}
+		return actionTargetFromSession(session)
 	}
 	var matches []protocol.Session
 	for _, session := range report.Sessions {
@@ -66,23 +85,50 @@ func ResolveActionTarget(ctx context.Context, api CommandAPI, endpointID, token 
 			matches = append(matches, session)
 		}
 	}
-	switch len(matches) {
-	case 0:
+	if len(matches) == 0 {
 		return fallback
-	case 1:
-		return actionTargetFromSession(matches[0])
-	default:
-		resolution := fallback
-		resolution.Ambiguous = true
+	}
+	candidates := candidatesFromSessions(matches)
+	if qualifier != "" {
+		narrowed := make([]protocol.Session, 0, len(matches))
 		for _, match := range matches {
-			resolution.Candidates = append(resolution.Candidates, ActionTargetCandidate{
-				ResourceID:  match.ClusterSessionID,
-				Qualifier:   match.ProviderSessionQualifier,
-				State:       match.State,
-				DisplayName: match.ProviderDisplayName,
-			})
+			if match.ProviderSessionQualifier == qualifier {
+				narrowed = append(narrowed, match)
+			}
 		}
-		return resolution
+		if len(narrowed) == 0 {
+			fallback.Refusal = ActionTargetQualifierError(token, endpointID, qualifier, candidates)
+			return fallback
+		}
+		matches = narrowed
+		candidates = candidatesFromSessions(matches)
+	}
+	if len(matches) == 1 {
+		return actionTargetFromSession(matches[0])
+	}
+	resolution := fallback
+	resolution.Ambiguous = true
+	resolution.Candidates = candidates
+	return resolution
+}
+
+// candidatesFromSessions projects matched inventory rows into the candidate list
+// an ambiguity or qualifier refusal reports.
+func candidatesFromSessions(sessions []protocol.Session) []ActionTargetCandidate {
+	candidates := make([]ActionTargetCandidate, 0, len(sessions))
+	for _, session := range sessions {
+		candidates = append(candidates, candidateFromSession(session))
+	}
+	return candidates
+}
+
+// candidateFromSession projects one inventory row into a candidate entry.
+func candidateFromSession(session protocol.Session) ActionTargetCandidate {
+	return ActionTargetCandidate{
+		ResourceID:  session.ClusterSessionID,
+		Qualifier:   session.ProviderSessionQualifier,
+		State:       session.State,
+		DisplayName: session.ProviderDisplayName,
 	}
 }
 
@@ -120,7 +166,15 @@ func FormatActionTargetCandidates(candidates []ActionTargetCandidate) string {
 
 // ActionTargetAmbiguityError builds the refusal for a provider session ID that
 // matched several rows. It names the count and the candidate rows so the
-// operator can pass the cluster resource ID that selects one.
+// operator can pass the cluster resource ID that selects one, or narrow the rows
+// with the qualifier the candidate list prints.
 func ActionTargetAmbiguityError(token, endpointID string, candidates []ActionTargetCandidate) error {
-	return fmt.Errorf("provider session %q matches %d sessions on endpoint %q: %s; pass the cluster resource ID to select one", token, len(candidates), endpointID, FormatActionTargetCandidates(candidates))
+	return fmt.Errorf("provider session %q matches %d sessions on endpoint %q: %s; pass the cluster resource ID or --qualifier <value> to select one", token, len(candidates), endpointID, FormatActionTargetCandidates(candidates))
+}
+
+// ActionTargetQualifierError builds the refusal for a qualifier that selects no
+// row. It names the qualifier the operator asked for and the rows that exist, so
+// the operator can see which qualifiers are available instead of guessing.
+func ActionTargetQualifierError(token, endpointID, qualifier string, candidates []ActionTargetCandidate) error {
+	return fmt.Errorf("target %q on endpoint %q has no row with qualifier %q: %s; pass the cluster resource ID or a qualifier one of these rows carries", token, endpointID, qualifier, FormatActionTargetCandidates(candidates))
 }

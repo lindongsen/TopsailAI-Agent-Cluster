@@ -114,7 +114,19 @@ that matches exactly one inventory row is adopted as that row's cluster resource
 `send ac.topsail wa-xxx "text" --yes` works without a lookup. One provider session ID can own several
 rows (a main session plus one row per task), and that case is refused with the count and the candidate
 rows (`res_...`, qualifier, state) rather than guessed — pass the `res_...` that names the intended
-row. A token that matches no row keeps the existing `is not an exact row` refusal.
+row, or narrow the rows with `--qualifier <value>`:
+
+```bash
+agent-cluster-cli send ac.topsail wa-xxx "text" --qualifier task --yes
+```
+
+`--qualifier` keeps only the candidate rows whose provider session qualifier equals the value, so the
+candidate list's `[task]` marker is the value to pass. Exactly one row left selects it; several rows
+left is still refused with the remaining candidates; a value no row carries is refused with the rows
+that exist, so the available qualifiers are visible. A qualifier that contradicts an already exact
+`res_...` row is refused rather than ignored. `drive status` and the endpoint-only `exec` form take no
+qualifier, because neither addresses a session row. A token that matches no row keeps the existing
+`is not an exact row` refusal.
 
 `messages` prints oldest first, so the newest turn is the **last** element. Reading `.messages[0]`
 answers "how did this start", not "what just happened".
@@ -315,6 +327,7 @@ filter; `refresh` and `endpoints` also take the endpoint positionally, so either
 | `--max-chars <n>`, `-c <n>` | Maximum characters per message; ceiling `100000` |
 | `--max-tokens <n>`, `-t <n>` | Maximum tokens per message; ceiling `200000`; `0` means no bound, and an absent value uses `5000` |
 | `--generation <g>` | Explicit target-generation override. Live standalone operations resolve the verified generation from committed inventory when omitted; generation is never positional |
+| `--qualifier <value>` | Select one inventory row when the target token matches several, by the provider session qualifier the candidate list prints (such as `task`); standalone action commands only, and refused by `drive status` and the endpoint-only `exec` form |
 | `-s <id>`, `--session <id>` | Provider session identifier for `resume` |
 | `--profile <id>`, `--profile-revision <rev>` | Launch profile for `start` (both required); the id is a cluster resource ID `res_...`, see "Launching an agent non-interactively" |
 | `--folder <path>`, `--task <text>` | Working folder (required for `start`) and literal initial task for `start` |
@@ -379,6 +392,9 @@ request the caller never made, so write `--` when the payload really begins with
 
 `<resource>` in every action command above accepts either the cluster resource ID (`res_...`) or the
 provider session ID (`wa-...`); see "Action commands accept either identifier" for the ambiguity rule.
+When one provider session ID owns several rows, `--qualifier <value>` selects one of them by the
+qualifier the candidate list prints, so no `res_...` lookup is needed.
+
 ### Graceful shutdown with `/exit`
 
 `stop` sends SIGTERM and terminates the process immediately. For a graceful shutdown, send the `/exit` command to the agent instead:
@@ -766,6 +782,11 @@ reporting an error.
   first. `drive start` and `drive stop` accept either identifier too, because they share the action
   target resolver. Start resolves the live generation automatically; stop addresses the recorded
   controller through non-live authority.
+- **`--qualifier <value>` disambiguates a provider session ID that owns several rows.** The candidate
+  list prints each row's qualifier in brackets, and that value is what the flag takes. One row left
+  selects it; several left is still refused with the remaining candidates; a value no row carries is
+  refused with the rows that exist. `drive status` and the endpoint-only `exec` form refuse the flag,
+  because neither addresses a session row.
 - **`-n` and `--lines` are the same bound on both surfaces.** `logs ep res -n 3` works standalone.
   Stating both with different values is refused with `--lines 5 and -n 3 disagree; state the bound
   once`, because either choice would silently ignore a bound the operator stated.

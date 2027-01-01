@@ -158,6 +158,13 @@ func runWithIO(args []string, input io.Reader, output, errors io.Writer, termina
 	folder := flags.String("folder", "", "working folder for start")
 	task := flags.String("task", "", "literal initial task text for start; no JSON is required")
 	generation := flags.String("generation", "", "explicit target generation override; live operations resolve it from committed inventory when omitted")
+	// --qualifier narrows a target token that matches several inventory rows to
+	// the rows carrying this provider session qualifier. One provider session can
+	// own several independently addressable rows (a team session and one row per
+	// task), so the qualifier is what selects one without naming its cluster
+	// resource ID. It is a local disambiguator only and never travels in the
+	// immutable intent.
+	qualifier := flags.String("qualifier", "", "provider session qualifier that selects one row when a target token matches several; standalone action commands only")
 	// -s is the short spelling of --session, and both name the provider session
 	// identifier a resume addresses instead of a cluster resource ID. The
 	// interactive REPL accepts both spellings, so an operator who learned the form
@@ -526,7 +533,7 @@ func runWithIO(args []string, input io.Reader, output, errors io.Writer, termina
 		}
 		return status(ctx, api, output, flags.Arg(1), *jsonMode)
 	case "drive":
-		return driveWithProgress(ctx, api, output, errors, flags.Args()[1:], *confirmed, *jsonMode, *waitTimeoutMS, *generation)
+		return driveWithProgress(ctx, api, output, errors, flags.Args()[1:], *confirmed, *jsonMode, *waitTimeoutMS, *generation, *qualifier)
 	case "send", "btw", "interrupt", "start", "resume", "stop", "clean":
 		// The text slot is the fourth positional, and it may carry the "-"
 		// sentinel instead of literal text. Both hints read it, so a sentinel
@@ -555,11 +562,11 @@ func runWithIO(args []string, input io.Reader, output, errors io.Writer, termina
 		// Colour follows the output boundary, so a redirected stdout stays plain
 		// even when stdin is an interactive terminal.
 		color := tui.OutputColorPolicy(output)
-		return action(ctx, api, output, input, errors, color, flags.Args(), *confirmed, *jsonMode, *waitTimeoutMS, *profile, *profileRevision, *folder, *task, *generation, sessionHandleValue)
+		return action(ctx, api, output, input, errors, color, flags.Args(), *confirmed, *jsonMode, *waitTimeoutMS, *profile, *profileRevision, *folder, *task, *generation, sessionHandleValue, *qualifier)
 	case "ctl", "control":
-		return ctlCommandWithProgress(ctx, api, output, errors, flags.Args(), *confirmed, *jsonMode, *waitTimeoutMS, *generation)
+		return ctlCommandWithProgress(ctx, api, output, errors, flags.Args(), *confirmed, *jsonMode, *waitTimeoutMS, *generation, *qualifier)
 	case "exec":
-		return execCommandWithProgress(ctx, api, output, errors, flags.Args(), *confirmed, *jsonMode, *waitTimeoutMS, *generation)
+		return execCommandWithProgress(ctx, api, output, errors, flags.Args(), *confirmed, *jsonMode, *waitTimeoutMS, *generation, *qualifier)
 	default:
 		return fmt.Errorf("unknown command %q", flags.Arg(0))
 	}
@@ -905,7 +912,7 @@ var globalOptionNames = map[string]bool{
 	"no-progress": true, "no-truncate": true, "limit": true, "max-chars": true, "c": true,
 	"max-tokens": true, "t": true,
 	"profile": true, "profile-revision": true, "folder": true, "task": true,
-	"generation": true, "i": true, "follow": true, "f": true,
+	"generation": true, "qualifier": true, "i": true, "follow": true, "f": true,
 	"s": true, "session": true,
 }
 
@@ -1736,13 +1743,13 @@ func followLogs(ctx context.Context, api tui.CommandAPI, output io.Writer, endpo
 // drive dispatches the standalone drive surface. status is a read projection of
 // the persisted inventory; start and stop admit one durable command through the
 // same runner the interactive surface uses, so the two cannot diverge.
-func drive(ctx context.Context, api tui.CommandAPI, output io.Writer, args []string, confirmed, jsonMode bool, waitTimeoutMS int64, generationFlag string) error {
-	return driveWithProgress(ctx, api, output, nil, args, confirmed, jsonMode, waitTimeoutMS, generationFlag)
+func drive(ctx context.Context, api tui.CommandAPI, output io.Writer, args []string, confirmed, jsonMode bool, waitTimeoutMS int64, generationFlag, qualifier string) error {
+	return driveWithProgress(ctx, api, output, nil, args, confirmed, jsonMode, waitTimeoutMS, generationFlag, qualifier)
 }
 
 // driveWithProgress is drive with a diagnostics stream for progress lines. A nil
 // diagnostics stream keeps the previous silent behaviour.
-func driveWithProgress(ctx context.Context, api tui.CommandAPI, output, diagnostics io.Writer, args []string, confirmed, jsonMode bool, waitTimeoutMS int64, generationFlag string) error {
+func driveWithProgress(ctx context.Context, api tui.CommandAPI, output, diagnostics io.Writer, args []string, confirmed, jsonMode bool, waitTimeoutMS int64, generationFlag, qualifier string) error {
 	if len(args) < 1 {
 		return fmt.Errorf("usage: drive <start|stop|status> <endpoint> <session>")
 	}
@@ -1765,11 +1772,14 @@ func driveWithProgress(ctx context.Context, api tui.CommandAPI, output, diagnost
 		if generationFlag != "" {
 			return fmt.Errorf("drive status takes no generation; it reads the persisted inventory")
 		}
+		if qualifier != "" {
+			return fmt.Errorf("drive status takes no qualifier; it reads the persisted inventory; pass the cluster resource ID to select one row")
+		}
 		return legacyRunner(api).DriveStatus(ctx, output, endpointID, resourceID, jsonMode)
 	}
 	return submitActionWithProgress(ctx, api, output, diagnostics, tui.ActionRequest{
 		Operation: operation, OperationLabel: "drive " + action, EndpointID: endpointID,
-		ResourceID: resourceID, ProviderGeneration: generationFlag, Payload: json.RawMessage(`{}`),
+		ResourceID: resourceID, TargetQualifier: qualifier, ProviderGeneration: generationFlag, Payload: json.RawMessage(`{}`),
 		Confirmed: confirmed, WaitTimeoutMS: waitTimeoutMS,
 	}, jsonMode)
 }
@@ -1889,7 +1899,7 @@ func resolveActionPayload(operation, value string) (json.RawMessage, error) {
 // operator-facing guidance and the verbatim multi-line task echo, so the
 // machine-readable output stream stays clean under --json. The colour policy is
 // resolved by the caller, because only it knows whether the output is a terminal.
-func action(ctx context.Context, api tui.CommandAPI, output io.Writer, input io.Reader, diagnostics io.Writer, color tui.ColorPolicy, args []string, confirmed, jsonMode bool, waitTimeoutMS int64, profile, profileRevision, folder, task, generationFlag, sessionHandle string) error {
+func action(ctx context.Context, api tui.CommandAPI, output io.Writer, input io.Reader, diagnostics io.Writer, color tui.ColorPolicy, args []string, confirmed, jsonMode bool, waitTimeoutMS int64, profile, profileRevision, folder, task, generationFlag, sessionHandle, qualifier string) error {
 	operation := args[0]
 	// A "--" after the command word ends option parsing, so everything after it is
 	// literal data. The head is still checked for misplaced flags, because a flag
@@ -2043,7 +2053,7 @@ func action(ctx context.Context, api tui.CommandAPI, output io.Writer, input io.
 	}
 	operationValue := operationName(operation)
 	explicitGeneration := generation != ""
-	request := tui.ActionRequest{Operation: operationValue, OperationLabel: operation, EndpointID: endpointID, ResourceID: resourceID, ProviderGeneration: generation, ProviderSessionHandle: sessionHandle, Payload: payload, Confirmed: confirmed, WaitTimeoutMS: waitTimeoutMS, Profile: profile, ProfileRevision: profileRevision, Folder: folder}
+	request := tui.ActionRequest{Operation: operationValue, OperationLabel: operation, EndpointID: endpointID, ResourceID: resourceID, TargetQualifier: qualifier, ProviderGeneration: generation, ProviderSessionHandle: sessionHandle, Payload: payload, Confirmed: confirmed, WaitTimeoutMS: waitTimeoutMS, Profile: profile, ProfileRevision: profileRevision, Folder: folder}
 	if err := tui.RequireActionConfirmation(request); err != nil {
 		return err
 	}

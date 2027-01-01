@@ -80,7 +80,7 @@ func TestCtlCommandAdmitsTheAdvertisedOperation(t *testing.T) {
 	stub := ctlExecStubFor(protocol.Capability{Name: "ctl.heartbeat", Version: "2"})
 	var output strings.Builder
 	args := []string{"ctl", "ep", "session", "heartbeat", `{"note":"x"}`}
-	if err := ctlCommand(context.Background(), stub, &output, args, true, false, 100, "gen"); err != nil {
+	if err := ctlCommand(context.Background(), stub, &output, args, true, false, 100, "gen", ""); err != nil {
 		t.Fatalf("ctlCommand: %v", err)
 	}
 	if len(stub.intents) != 1 {
@@ -105,7 +105,7 @@ func TestCtlCommandAdmitsTheAdvertisedOperation(t *testing.T) {
 // object rather than an empty byte slice the Endpoint would reject.
 func TestCtlCommandDefaultsThePayload(t *testing.T) {
 	stub := ctlExecStubFor(protocol.Capability{Name: "ctl.heartbeat"})
-	if err := ctlCommand(context.Background(), stub, &strings.Builder{}, []string{"ctl", "ep", "session", "heartbeat"}, true, false, 100, "gen"); err != nil {
+	if err := ctlCommand(context.Background(), stub, &strings.Builder{}, []string{"ctl", "ep", "session", "heartbeat"}, true, false, 100, "gen", ""); err != nil {
 		t.Fatalf("ctlCommand: %v", err)
 	}
 	if got := string(stub.intents[0].Payload); got != "{}" {
@@ -117,7 +117,7 @@ func TestCtlCommandDefaultsThePayload(t *testing.T) {
 // alternative to the positional generation.
 func TestCtlCommandUsesTheGenerationFlag(t *testing.T) {
 	stub := ctlExecStubFor(protocol.Capability{Name: "ctl.heartbeat"})
-	if err := ctlCommand(context.Background(), stub, &strings.Builder{}, []string{"ctl", "ep", "session", "heartbeat"}, true, false, 100, "gen-flag"); err != nil {
+	if err := ctlCommand(context.Background(), stub, &strings.Builder{}, []string{"ctl", "ep", "session", "heartbeat"}, true, false, 100, "gen-flag", ""); err != nil {
 		t.Fatalf("ctlCommand: %v", err)
 	}
 	if got := stub.intents[0].Target.ProviderGeneration; got != "gen-flag" {
@@ -129,7 +129,7 @@ func TestCtlCommandUsesTheGenerationFlag(t *testing.T) {
 // submitted without --yes, so an unattended script cannot send a control action.
 func TestCtlCommandRequiresConfirmation(t *testing.T) {
 	stub := ctlExecStubFor(protocol.Capability{Name: "ctl.heartbeat"})
-	err := ctlCommand(context.Background(), stub, &strings.Builder{}, []string{"ctl", "ep", "session", "heartbeat"}, false, false, 100, "gen")
+	err := ctlCommand(context.Background(), stub, &strings.Builder{}, []string{"ctl", "ep", "session", "heartbeat"}, false, false, 100, "gen", "")
 	if err == nil || !strings.Contains(err.Error(), "confirmation required for ctl heartbeat") {
 		t.Fatalf("error = %v, want a confirmation requirement", err)
 	}
@@ -155,7 +155,7 @@ func TestCtlCommandRejectsMalformedArguments(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			stub := ctlExecStubFor(protocol.Capability{Name: "ctl.heartbeat"})
-			err := ctlCommand(context.Background(), stub, &strings.Builder{}, testCase.args, true, false, 100, "")
+			err := ctlCommand(context.Background(), stub, &strings.Builder{}, testCase.args, true, false, 100, "", "")
 			if err == nil || err.Error() != testCase.want {
 				t.Fatalf("error = %v, want %q", err, testCase.want)
 			}
@@ -170,7 +170,7 @@ func TestCtlCommandRejectsMalformedArguments(t *testing.T) {
 // advertise fails during preflight, before admission.
 func TestCtlCommandRejectsUnadvertisedAction(t *testing.T) {
 	stub := ctlExecStubFor(protocol.Capability{Name: "ctl.heartbeat"})
-	err := ctlCommand(context.Background(), stub, &strings.Builder{}, []string{"ctl", "ep", "session", "hard_interrupt"}, true, false, 100, "gen")
+	err := ctlCommand(context.Background(), stub, &strings.Builder{}, []string{"ctl", "ep", "session", "hard_interrupt"}, true, false, 100, "gen", "")
 	if err == nil || !strings.Contains(err.Error(), "unsupported capability") {
 		t.Fatalf("error = %v, want an unsupported-capability rejection", err)
 	}
@@ -184,7 +184,7 @@ func TestCtlCommandRejectsUnadvertisedAction(t *testing.T) {
 func TestExecCommandAdmitsTheArgvArray(t *testing.T) {
 	stub := ctlExecStubFor(protocol.Capability{Name: protocol.OperationCommandExec, Version: protocol.CommandExecPayloadVersion})
 	args := []string{"exec", "ep", "session", "--", "git", "status", "--short"}
-	if err := execCommand(context.Background(), stub, &strings.Builder{}, args, true, false, 100, "gen"); err != nil {
+	if err := execCommand(context.Background(), stub, &strings.Builder{}, args, true, false, 100, "gen", ""); err != nil {
 		t.Fatalf("execCommand: %v", err)
 	}
 	if len(stub.intents) != 1 {
@@ -220,7 +220,7 @@ func TestExecCommandAdmitsTheArgvArray(t *testing.T) {
 func TestExecCommandKeepsFlagLikeArguments(t *testing.T) {
 	stub := ctlExecStubFor(protocol.Capability{Name: protocol.OperationCommandExec, Version: protocol.CommandExecPayloadVersion})
 	args := []string{"exec", "ep", "session", "--", "ls", "-la"}
-	if err := execCommand(context.Background(), stub, &strings.Builder{}, args, true, false, 100, "gen"); err != nil {
+	if err := execCommand(context.Background(), stub, &strings.Builder{}, args, true, false, 100, "gen", ""); err != nil {
 		t.Fatalf("execCommand: %v", err)
 	}
 	var request protocol.CommandExecRequest
@@ -251,7 +251,7 @@ func TestExecCommandRejectsMalformedArguments(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			stub := ctlExecStubFor(protocol.Capability{Name: protocol.OperationCommandExec, Version: protocol.CommandExecPayloadVersion})
-			err := execCommand(context.Background(), stub, &strings.Builder{}, testCase.args, true, false, 100, "")
+			err := execCommand(context.Background(), stub, &strings.Builder{}, testCase.args, true, false, 100, "", "")
 			if err == nil || err.Error() != testCase.want {
 				t.Fatalf("error = %v, want %q", err, testCase.want)
 			}
@@ -266,7 +266,7 @@ func TestExecCommandRejectsMalformedArguments(t *testing.T) {
 // submitted without --yes.
 func TestExecCommandRequiresConfirmation(t *testing.T) {
 	stub := ctlExecStubFor(protocol.Capability{Name: protocol.OperationCommandExec, Version: protocol.CommandExecPayloadVersion})
-	err := execCommand(context.Background(), stub, &strings.Builder{}, []string{"exec", "ep", "session", "--", "ls"}, false, false, 100, "gen")
+	err := execCommand(context.Background(), stub, &strings.Builder{}, []string{"exec", "ep", "session", "--", "ls"}, false, false, 100, "gen", "")
 	if err == nil || !strings.Contains(err.Error(), "confirmation required for exec") {
 		t.Fatalf("error = %v, want a confirmation requirement", err)
 	}
@@ -296,7 +296,7 @@ func TestExecCommandRendersTheSnapshot(t *testing.T) {
 		"provider_response": string(document),
 	}
 	var output strings.Builder
-	if err := execCommand(context.Background(), stub, &output, []string{"exec", "ep", "session", "--", "echo", "hello"}, true, false, 100, "gen"); err != nil {
+	if err := execCommand(context.Background(), stub, &output, []string{"exec", "ep", "session", "--", "echo", "hello"}, true, false, 100, "gen", ""); err != nil {
 		t.Fatalf("execCommand: %v", err)
 	}
 	if !strings.Contains(output.String(), "hello") {
@@ -548,7 +548,7 @@ func TestRenderGenerationMismatchHintKeepsJSONClean(t *testing.T) {
 func TestExecCommandEndpointFormAdmitsTargetlessIntent(t *testing.T) {
 	stub := ctlExecStubFor(protocol.Capability{Name: protocol.OperationCommandExec, Version: protocol.CommandExecPayloadVersion})
 	args := []string{"exec", "ep", "--", "git", "status", "--short"}
-	if err := execCommand(context.Background(), stub, &strings.Builder{}, args, true, false, 100, ""); err != nil {
+	if err := execCommand(context.Background(), stub, &strings.Builder{}, args, true, false, 100, "", ""); err != nil {
 		t.Fatalf("execCommand: %v", err)
 	}
 	if len(stub.intents) != 1 {
@@ -588,7 +588,7 @@ func TestExecCommandEndpointFormAdmitsTargetlessIntent(t *testing.T) {
 // that was consumed as a discarded text payload.
 func TestExecCommandEndpointFormRefusesGeneration(t *testing.T) {
 	stub := ctlExecStubFor(protocol.Capability{Name: protocol.OperationCommandExec, Version: protocol.CommandExecPayloadVersion})
-	err := execCommand(context.Background(), stub, &strings.Builder{}, []string{"exec", "ep", "--", "ls"}, true, false, 100, "gen-1")
+	err := execCommand(context.Background(), stub, &strings.Builder{}, []string{"exec", "ep", "--", "ls"}, true, false, 100, "gen-1", "")
 	if err == nil || !strings.Contains(err.Error(), "takes no generation") {
 		t.Fatalf("error = %v, want a refusal that names the generation", err)
 	}
@@ -602,7 +602,7 @@ func TestExecCommandEndpointFormRefusesGeneration(t *testing.T) {
 // mistaken for a misplaced option.
 func TestExecCommandEndpointFormKeepsFlagLikeArguments(t *testing.T) {
 	stub := ctlExecStubFor(protocol.Capability{Name: protocol.OperationCommandExec, Version: protocol.CommandExecPayloadVersion})
-	if err := execCommand(context.Background(), stub, &strings.Builder{}, []string{"exec", "ep", "--", "ls", "-la"}, true, false, 100, ""); err != nil {
+	if err := execCommand(context.Background(), stub, &strings.Builder{}, []string{"exec", "ep", "--", "ls", "-la"}, true, false, 100, "", ""); err != nil {
 		t.Fatalf("execCommand: %v", err)
 	}
 	var request protocol.CommandExecRequest
@@ -622,7 +622,7 @@ func TestExecCommandEndpointFormKeepsFlagLikeArguments(t *testing.T) {
 // an empty target.
 func TestExecCommandEndpointFormRequiresConfirmation(t *testing.T) {
 	stub := ctlExecStubFor(protocol.Capability{Name: protocol.OperationCommandExec, Version: protocol.CommandExecPayloadVersion})
-	err := execCommand(context.Background(), stub, &strings.Builder{}, []string{"exec", "ep", "--", "ls"}, false, false, 100, "")
+	err := execCommand(context.Background(), stub, &strings.Builder{}, []string{"exec", "ep", "--", "ls"}, false, false, 100, "", "")
 	if err == nil || !strings.Contains(err.Error(), "confirmation required for exec") {
 		t.Fatalf("error = %v, want a confirmation requirement", err)
 	}
@@ -671,7 +671,7 @@ func TestExecHelpAdvertisesTheEndpointForm(t *testing.T) {
 // operator asked to run.
 func TestExecCommandExplainsAYesWrittenAfterTheSeparator(t *testing.T) {
 	stub := ctlExecStubFor(protocol.Capability{Name: protocol.OperationCommandExec, Version: protocol.CommandExecPayloadVersion})
-	err := execCommand(context.Background(), stub, &strings.Builder{}, []string{"exec", "ep", "--", "ls", "--yes"}, false, false, 100, "")
+	err := execCommand(context.Background(), stub, &strings.Builder{}, []string{"exec", "ep", "--", "ls", "--yes"}, false, false, 100, "", "")
 	if err == nil {
 		t.Fatal("an unconfirmed exec was accepted")
 	}
@@ -697,7 +697,7 @@ func TestExecCommandExplainsAYesWrittenAfterTheSeparator(t *testing.T) {
 // irrelevant one, and the operator would be told to move a flag they never wrote.
 func TestExecCommandKeepsTheFixedAdviceWithoutAYesInTheArgv(t *testing.T) {
 	stub := ctlExecStubFor(protocol.Capability{Name: protocol.OperationCommandExec, Version: protocol.CommandExecPayloadVersion})
-	err := execCommand(context.Background(), stub, &strings.Builder{}, []string{"exec", "ep", "--", "ls"}, false, false, 100, "")
+	err := execCommand(context.Background(), stub, &strings.Builder{}, []string{"exec", "ep", "--", "ls"}, false, false, 100, "", "")
 	if err == nil {
 		t.Fatal("an unconfirmed exec was accepted")
 	}
@@ -720,7 +720,7 @@ func TestExecCommandKeepsTheFixedAdviceWithoutAYesInTheArgv(t *testing.T) {
 func TestExecCommandKeepsAYesInTheArgvWhenConfirmed(t *testing.T) {
 	stub := ctlExecStubFor(protocol.Capability{Name: protocol.OperationCommandExec, Version: protocol.CommandExecPayloadVersion})
 	args := []string{"exec", "ep", "--", "apt-get", "install", "--yes", "pkg"}
-	if err := execCommand(context.Background(), stub, &strings.Builder{}, args, true, false, 100, ""); err != nil {
+	if err := execCommand(context.Background(), stub, &strings.Builder{}, args, true, false, 100, "", ""); err != nil {
 		t.Fatalf("execCommand: %v", err)
 	}
 	if len(stub.intents) != 1 {
@@ -757,7 +757,7 @@ func TestExecCommandReportsAWaitTimeout(t *testing.T) {
 	}
 	var output, diagnostics strings.Builder
 	args := []string{"exec", "ep", "session", "--", "git", "status"}
-	if err := execCommandWithProgress(context.Background(), stub, &output, &diagnostics, args, true, false, 50, "gen"); err != nil {
+	if err := execCommandWithProgress(context.Background(), stub, &output, &diagnostics, args, true, false, 50, "gen", ""); err != nil {
 		t.Fatalf("execCommandWithProgress: %v", err)
 	}
 	if !strings.Contains(output.String(), "endpoint_admitted") {
@@ -783,7 +783,7 @@ func TestExecCommandWaitTimeoutKeepsJSONClean(t *testing.T) {
 	}
 	var output, diagnostics strings.Builder
 	args := []string{"exec", "ep", "session", "--", "git", "status"}
-	if err := execCommandWithProgress(context.Background(), stub, &output, &diagnostics, args, true, true, 50, "gen"); err != nil {
+	if err := execCommandWithProgress(context.Background(), stub, &output, &diagnostics, args, true, true, 50, "gen", ""); err != nil {
 		t.Fatalf("execCommandWithProgress: %v", err)
 	}
 	var document map[string]any
